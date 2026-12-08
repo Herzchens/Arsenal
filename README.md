@@ -111,8 +111,8 @@ Security:
 - Removed the deprecated `Message::interaction`, `MessageInteraction` and the
   `PresencesReplace` event.
 
-Also: unused imports, deprecated calls and clippy findings fixed. `examples/`,
-`CHANGELOG.md` and the upstream `README.md` are omitted.
+Also: unused imports, deprecated calls and clippy findings fixed. `examples/` is
+omitted.
 
 ## songbird 0.7.0
 

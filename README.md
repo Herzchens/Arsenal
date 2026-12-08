@@ -1,8 +1,10 @@
 # Arsenal
 
-> [!WARNING]
-> I maintain these crates for my own use. If you want to use them, you do so at
-> your own risk: there is no support, no warranty and no compatibility promise.
+> [!NOTE]
+> I maintain these crates because I use them. I have fixed quite a few problems
+> in them, but there may be others I have not found, and some changes break the
+> upstream API. You are welcome to use them at your own risk, and I will help as
+> far as I can: open an issue if something goes wrong.
 
 Third-party Rust crates that I had to change: to clear RustSec advisories, to
 drop unmaintained dependencies and to build and lint without warnings.

@@ -8,5 +8,15 @@
     ],
     "sha256": "28da835a5f153e9f3d0cc1f42ee605a1cfa9093c93348193793d60a1b0908b51",
     "version": "0.3.7"
+  },
+  "serde-aux": {
+    "fork": "5.0.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "207f67b28fe90fb596503a9bf0bf1ea5e831e21307658e177c5dfcdfc3ab8a0a",
+    "version": "4.7.0"
   }
 }

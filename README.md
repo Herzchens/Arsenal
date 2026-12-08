@@ -11,6 +11,7 @@ byte. Every crate keeps its own license.
 | Crate | Based on | License |
 |---|---|---|
 | hax-lib-macros 0.3.7+1 | hax-lib-macros 0.3.7 | Apache-2.0 |
+| serde-aux 5.0.0 | serde-aux 4.7.0 | MIT |
 
 ## Using them
 
@@ -57,3 +58,11 @@ Apache-2.0. [Upstream](https://github.com/hacspec/hax).
 - Dropped the redundant `homepage` key; added the upstream license text.
 
 The number stays at 0.3.7 because `hax-lib` requires exactly `=0.3.7`.
+
+## serde-aux 5.0.0
+
+MIT. [Upstream](https://github.com/iddm/serde-aux).
+
+- **Breaking:** removed the default `chrono` feature and its two
+  `deserialize_datetime_utc_from_*` functions (RUSTSEC-2026-0543).
+- One filter closure simplified (clippy).

@@ -1,0 +1,946 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index e3bf0c2..43a4d6d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2021"
+ rust-version = "1.83.0"
+ name = "songbird"
+-version = "0.6.1"
++version = "0.7.0"
+ authors = ["Kyle Simpson <kyleandrew.simpson@gmail.com>"]
+ build = "build.rs"
+ include = [
+@@ -27,7 +27,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "An async Rust library for the Discord voice API."
+-homepage = "https://github.com/serenity-rs/songbird"
+ documentation = "https://docs.rs/songbird"
+ readme = "README.md"
+ keywords = [
+@@ -112,14 +111,6 @@ gateway = [
+     "tokio?/time",
+ ]
+ internals = ["dep:byteorder"]
+-native = [
+-    "reqwest?/native-tls",
+-    "serenity?/native_tls_backend",
+-    "stream_lib?/native-tls",
+-    "tokio-tungstenite?/native-tls",
+-    "tokio-websockets?/native-tls",
+-    "twilight-gateway?/native-tls",
+-]
+ receive = [
+     "dep:bytes",
+     "discortp?/demux",
+@@ -180,12 +171,9 @@ version = "6.1.0"
+ optional = true
+ 
+ [dependencies.davey]
+-version = "0.1.2"
++version = "0.2.0"
+ optional = true
+ 
+-[dependencies.derivative]
+-version = "2"
+-
+ [dependencies.discortp]
+ version = "0.6"
+ features = [
+@@ -238,7 +226,7 @@ optional = true
+ default-features = false
+ 
+ [dependencies.ringbuf]
+-version = "0.4"
++version = "0.5.2"
+ optional = true
+ 
+ [dependencies.rubato]
+@@ -254,14 +242,14 @@ version = "1"
+ features = ["derive"]
+ 
+ [dependencies.serde-aux]
+-version = "4"
++version = "5"
+ optional = true
+ 
+ [dependencies.serde_json]
+ version = "1"
+ 
+ [dependencies.serenity]
+-version = "0.12.0"
++version = "0.13.0"
+ features = [
+     "voice",
+     "gateway",
+@@ -324,9 +312,6 @@ optional = true
+ version = "0.1"
+ features = ["log"]
+ 
+-[dependencies.tracing-futures]
+-version = "0.2"
+-
+ [dependencies.twilight-gateway]
+ version = ">= 0.16.0, <= 0.17"
+ optional = true
+diff --git b/LICENSE.md b/LICENSE.md
+new file mode 100644
+index 0000000..a64d792
+--- /dev/null
++++ b/LICENSE.md
+@@ -0,0 +1,15 @@
++ISC License (ISC)
++
++Copyright (c) 2020, Songbird Contributors
++
++Permission to use, copy, modify, and/or distribute this software for any purpose
++with or without fee is hereby granted, provided that the above copyright notice
++and this permission notice appear in all copies.
++
++THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
++REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
++INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
++OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
++TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++THIS SOFTWARE.
+diff --git a/build.rs b/build.rs
+index 771145c..0679ac8 100644
+--- a/build.rs
++++ b/build.rs
+@@ -1,12 +1,6 @@
+-#[cfg(all(feature = "driver", not(any(feature = "rustls", feature = "native"))))]
++#[cfg(all(feature = "driver", not(feature = "rustls")))]
+ compile_error!(
+-    "You have the `driver` feature enabled: \
+-    either the `rustls` or `native` feature must be
+-    selected to let Songbird's driver use websockets.\n\
+-    - `rustls` uses Rustls, a pure Rust TLS-implemenation.\n\
+-    - `native` uses SChannel on Windows, Secure Transport on macOS, \
+-    and OpenSSL on other platforms.\n\
+-    If you are unsure, go with `rustls`."
++    "You have the `driver` feature enabled: the `rustls` feature must be selected to let     Songbird's driver use websockets."
+ );
+ 
+ #[cfg(any(
+diff --git a/src/config.rs b/src/config.rs
+index 9674874..7aebb1d 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -22,14 +22,12 @@ use crate::driver::SchedulerConfig;
+ #[cfg(feature = "driver")]
+ use symphonia::core::{codecs::CodecRegistry, probe::Probe};
+ 
+-use derivative::Derivative;
+ #[cfg(all(feature = "driver", feature = "receive"))]
+ use std::num::NonZeroU8;
+ use std::time::Duration;
+ 
+ /// Configuration for drivers and calls.
+-#[derive(Clone, Derivative)]
+-#[derivative(Debug)]
++#[derive(Clone)]
+ #[non_exhaustive]
+ pub struct Config {
+     #[cfg(feature = "driver")]
+@@ -158,7 +156,6 @@ pub struct Config {
+     pub driver_timeout: Option<FloatDuration>,
+ 
+     #[cfg(feature = "driver")]
+-    #[derivative(Debug = "ignore")]
+     /// Registry of the inner codecs supported by the driver, adding opus2-based
+     /// Opus codec support to all of Symphonia's default codecs.
+     ///
+@@ -166,7 +163,6 @@ pub struct Config {
+     pub codec_registry: &'static CodecRegistry,
+ 
+     #[cfg(feature = "driver")]
+-    #[derivative(Debug = "ignore")]
+     /// Registry of the muxers and container formats supported by the driver.
+     ///
+     /// Defaults to [`get_probe`], which includes all of Symphonia's default format handlers
+@@ -204,6 +200,46 @@ pub struct Config {
+     pub(crate) override_connection: Option<OutputMode>,
+ }
+ 
++// Written out in place of `derivative`: the codec registries have no `Debug`.
++impl std::fmt::Debug for Config {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let mut out = f.debug_struct("Config");
++        #[cfg(feature = "driver")]
++        out.field("crypto_mode", &self.crypto_mode);
++        #[cfg(all(feature = "driver", feature = "receive"))]
++        out.field("decode_mode", &self.decode_mode);
++        #[cfg(all(feature = "driver", feature = "receive"))]
++        out.field("decode_state_timeout", &self.decode_state_timeout);
++        #[cfg(all(feature = "driver", feature = "receive"))]
++        out.field("playout_buffer_length", &self.playout_buffer_length);
++        #[cfg(all(feature = "driver", feature = "receive"))]
++        out.field("playout_spike_length", &self.playout_spike_length);
++        #[cfg(feature = "gateway")]
++        out.field("gateway_timeout", &self.gateway_timeout);
++        #[cfg(feature = "driver")]
++        out.field("mix_mode", &self.mix_mode);
++        #[cfg(feature = "driver")]
++        out.field("preallocated_tracks", &self.preallocated_tracks);
++        #[cfg(feature = "driver")]
++        out.field("driver_retry", &self.driver_retry);
++        #[cfg(feature = "driver")]
++        out.field("use_softclip", &self.use_softclip);
++        #[cfg(feature = "driver")]
++        out.field("driver_timeout", &self.driver_timeout);
++        #[cfg(feature = "driver")]
++        out.field("disposer", &self.disposer);
++        #[cfg(feature = "driver")]
++        out.field("scheduler", &self.scheduler);
++        #[cfg(feature = "driver")]
++        #[cfg(test)]
++        out.field("tick_style", &self.tick_style);
++        #[cfg(feature = "driver")]
++        #[cfg(test)]
++        out.field("override_connection", &self.override_connection);
++        out.finish_non_exhaustive()
++    }
++}
++
+ impl Default for Config {
+     fn default() -> Self {
+         Self {
+@@ -361,6 +397,7 @@ impl Config {
+     }
+ 
+     /// Ensures a global disposer has been set, initializing one if not.
++    #[cfg(feature = "gateway")]
+     #[must_use]
+     pub(crate) fn initialise_disposer(self) -> Self {
+         if self.disposer.is_some() {
+@@ -380,6 +417,7 @@ impl Config {
+ 
+ #[cfg(not(feature = "driver"))]
+ impl Config {
++    #[cfg(feature = "gateway")]
+     pub(crate) fn initialise_disposer(self) -> Self {
+         self
+     }
+diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
+index bc06c07..efd9a2c 100644
+--- a/src/driver/connection/mod.rs
++++ b/src/driver/connection/mod.rs
+@@ -6,7 +6,7 @@ use super::{
+     crypto::Cipher,
+     tasks::{
+         message::*,
+-        ws::{self as ws_task, AuxNetwork},
++        ws::{self as ws_task, AuxNetwork, AuxNetworkSetup},
+     },
+     Config,
+     CryptoMode,
+@@ -240,38 +240,40 @@ impl Connection {
+         #[cfg(feature = "receive")]
+         let ssrc_tracker = Arc::new(SsrcTracker::default());
+ 
+-        let ws_state = AuxNetwork::new(
+-            ws_msg_rx,
+-            client,
++        let ws_state = AuxNetwork::new(AuxNetworkSetup {
++            evt_rx: ws_msg_rx,
++            ws_client: client,
+             ssrc,
+-            hello.heartbeat_interval,
+-            idx,
+-            info.clone(),
++            heartbeat_interval: hello.heartbeat_interval,
++            attempt_idx: idx,
++            info: info.clone(),
+             #[cfg(not(feature = "receive"))]
+             dave_session,
+             #[cfg(not(feature = "receive"))]
+             dave_protocol_version,
+             #[cfg(feature = "receive")]
+-            dave_session.clone(),
++            dave_session: dave_session.clone(),
+             #[cfg(feature = "receive")]
+-            dave_protocol_version.clone(),
++            dave_protocol_version: dave_protocol_version.clone(),
+             #[cfg(feature = "receive")]
+-            ssrc_tracker.clone(),
+-        );
++            ssrc_signalling: ssrc_tracker.clone(),
++        });
+ 
+         spawn(ws_task::runner(interconnect.clone(), ws_state));
+ 
+         #[cfg(feature = "receive")]
+         spawn(udp_rx::runner(
+             interconnect.clone(),
+-            udp_receiver_msg_rx,
+-            cipher,
+-            chosen_crypto,
+-            config.clone(),
+-            udp_rx,
+-            ssrc_tracker,
+-            dave_session,
+-            dave_protocol_version,
++            udp_rx::UdpRxSetup {
++                rx: udp_receiver_msg_rx,
++                cipher,
++                crypto_mode: chosen_crypto,
++                config: config.clone(),
++                udp_socket: udp_rx,
++                ssrc_signalling: ssrc_tracker,
++                dave_session,
++                dave_protocol_version,
++            },
+         ));
+ 
+         Ok(Connection {
+diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
+index 78df425..1521eb5 100644
+--- a/src/driver/crypto.rs
++++ b/src/driver/crypto.rs
+@@ -318,9 +318,12 @@ impl From<&Cipher> for EncryptionAlgorithm {
+     }
+ }
+ 
++/// A transport cipher keyed for one voice connection.
+ #[derive(Clone)]
+ pub enum Cipher {
++    /// Keyed for [`CryptoMode::XChaCha20Poly1305`].
+     XChaCha20Poly1305(XChaCha20Poly1305),
++    /// Keyed for [`CryptoMode::Aes256Gcm`].
+     Aes256Gcm(Box<Aes256Gcm>),
+ }
+ 
+diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
+index 54e4515..522585c 100644
+--- a/src/driver/scheduler/idle.rs
++++ b/src/driver/scheduler/idle.rs
+@@ -4,8 +4,6 @@ use nohash_hasher::{BuildNoHashHasher, IntMap};
+ use tokio::time::{Instant as TokInstant, Interval};
+ use tracing::info;
+ 
+-use crate::constants::*;
+-
+ use super::*;
+ 
+ const THREAD_CULL_TIMER: Duration = Duration::from_secs(60);
+@@ -99,7 +97,7 @@ impl Idle {
+                                 }
+                             },
+                             Ok(false) => {},
+-                            Ok(true) | Err(()) => self.to_cull.push(id),
++                            Ok(true) | Err(MixerGone) => self.to_cull.push(id),
+                         }
+                     } else {
+                         info!("Received post-cull message for {id:?}, discarding.");
+diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
+index 4efcd71..9e528ac 100644
+--- a/src/driver/scheduler/live.rs
++++ b/src/driver/scheduler/live.rs
+@@ -321,13 +321,11 @@ impl Live {
+ 
+     #[inline]
+     fn march_deadline(&mut self) {
+-        #[cfg(feature = "internals")]
+-        {
+-            return;
++        // Benchmarks drive the ticks themselves.
++        if !cfg!(feature = "internals") {
++            #[allow(clippy::used_underscore_items)]
++            self._march_deadline();
+         }
+-
+-        #[allow(clippy::used_underscore_items)]
+-        self._march_deadline();
+     }
+ 
+     #[inline]
+diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
+index 5460df3..890d0b1 100644
+--- a/src/driver/scheduler/task.rs
++++ b/src/driver/scheduler/task.rs
+@@ -43,6 +43,8 @@ impl<T: Copy> ResId<T> {
+         Self::default()
+     }
+ 
++    /// Advances the counter and returns the value it had before.
++    #[must_use]
+     pub fn incr(&mut self) -> Self {
+         let out = *self;
+         self.0 = self.0.wrapping_add(1);
+@@ -62,6 +64,19 @@ impl<T: Copy> Default for ResId<T> {
+     }
+ }
+ 
++/// The mixer could not rebuild its event or connection state, so it has to be
++/// removed.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct MixerGone;
++
++impl std::fmt::Display for MixerGone {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("the mixer lost its event or connection task")
++    }
++}
++
++impl std::error::Error for MixerGone {}
++
+ /// An idle mixer instance, externally controlled by a `Driver`.
+ ///
+ /// Since we do not allocate packet buffers for idle threads, this
+@@ -135,7 +150,11 @@ impl ParkedMixer {
+     }
+ 
+     /// Returns whether the mixer should exit and be cleaned up.
+-    pub fn handle_message(&mut self, msg: MixerMessage) -> Result<bool, ()> {
++    ///
++    /// # Errors
++    ///
++    /// [`MixerGone`] if the mixer could not rebuild its state.
++    pub fn handle_message(&mut self, msg: MixerMessage) -> Result<bool, MixerGone> {
+         match msg {
+             MixerMessage::SetConn(conn, ssrc) => {
+                 // Overridden because payload-specific fields are carried
+@@ -161,7 +180,7 @@ impl ParkedMixer {
+ 
+                 self.mixer
+                     .do_rebuilds(events_failure, conn_failure)
+-                    .map_err(|_| ())
++                    .map_err(|_| MixerGone)
+                     .map(|()| should_exit)
+             },
+         }
+@@ -172,7 +191,11 @@ impl ParkedMixer {
+     ///
+     /// As we init our UDP sockets as non-blocking via Tokio -> `into_std`, it is
+     /// safe to call UDP packet sends like this.
+-    pub fn tick_and_keepalive(&mut self, now: Instant) -> Result<(), ()> {
++    ///
++    /// # Errors
++    ///
++    /// [`MixerGone`] if the mixer could not rebuild its state.
++    pub fn tick_and_keepalive(&mut self, now: Instant) -> Result<(), MixerGone> {
+         // TODO: should we include an atomic which signals whether the event
+         //  thread *cares*, so we can prevent wakeups?
+         //  Can we do the same for live tracks?
+@@ -192,17 +215,22 @@ impl ParkedMixer {
+ 
+         self.mixer
+             .do_rebuilds(events_failure, conn_failure)
+-            .map_err(|_| ())
++            .map_err(|_| MixerGone)
+     }
+ 
+-    pub fn send_gateway_speaking(&mut self) -> Result<(), ()> {
++    /// Tells the voice gateway that this mixer is about to speak.
++    ///
++    /// # Errors
++    ///
++    /// [`MixerGone`] if that failed and the mixer could not rebuild its state.
++    pub fn send_gateway_speaking(&mut self) -> Result<(), MixerGone> {
+         if let Err(e) = self.mixer.send_gateway_speaking() {
+             self.mixer
+                 .do_rebuilds(
+                     e.should_trigger_interconnect_rebuild(),
+                     e.should_trigger_connect(),
+                 )
+-                .map_err(|_| ())
++                .map_err(|_| MixerGone)
+         } else {
+             Ok(())
+         }
+diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
+index 17e5369..0698107 100644
+--- a/src/driver/tasks/mixer/mix_logic.rs
++++ b/src/driver/tasks/mixer/mix_logic.rs
+@@ -17,7 +17,7 @@ use super::*;
+ /// All of the above challenges often happen at once. The rough pipeline in processing is:
+ ///
+ /// until source end or 20 ms taken:
+-///   (use previous frame 'til empty / get new frame) -> [resample] -> [audio += vol * (sample as f32)]
++///   (use previous frame 'til empty / get new frame) -> \[resample\] -> \[audio += vol * (sample as f32)\]
+ ///
+ /// Typically, we mix between a subset of the input packet and the output buf because the 20ms window
+ /// straddles packet boundaries. If there's enough space AND 48kHz AND receive f32s, then we use a fast
+diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
+index 25f2599..07b7193 100644
+--- a/src/driver/tasks/mixer/mod.rs
++++ b/src/driver/tasks/mixer/mod.rs
+@@ -507,6 +507,7 @@ impl Mixer {
+         }
+     }
+ 
++    #[must_use]
+     pub fn crypto_mode(&self) -> CryptoMode {
+         let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
+         if cfg!(not(test)) {
+diff --git a/src/driver/tasks/udp_rx/mod.rs b/src/driver/tasks/udp_rx/mod.rs
+index 2ced1e5..831696a 100644
+--- a/src/driver/tasks/udp_rx/mod.rs
++++ b/src/driver/tasks/udp_rx/mod.rs
+@@ -65,7 +65,7 @@ impl UdpRx {
+                     let mut pkt = byte_dest.take().unwrap();
+                     pkt.truncate(len);
+ 
+-                    self.process_udp_message(interconnect, pkt).await;
++                    self.process_udp_message(interconnect, pkt);
+                 },
+                 msg = self.rx.recv_async() => {
+                     match msg {
+@@ -150,7 +150,7 @@ impl UdpRx {
+         }
+     }
+ 
+-    async fn process_udp_message(&mut self, interconnect: &Interconnect, mut packet: BytesMut) {
++    fn process_udp_message(&mut self, interconnect: &Interconnect, mut packet: BytesMut) {
+         // NOTE: errors here (and in general for UDP) are not fatal to the connection.
+         // Panics should be avoided due to adversarial nature of rx'd packets,
+         // but correct handling should not prompt a reconnect.
+@@ -233,12 +233,14 @@ impl UdpRx {
+                                 ));
+                                 body[..decrypted_body.len()].copy_from_slice(&decrypted_body);
+                             },
+-                            Err(davey::errors::DecryptError::NoDecryptorForUser)
+-                            | Err(davey::errors::DecryptError::DecryptionFailed(
++                            Err(
++                                davey::errors::DecryptError::NoDecryptorForUser
++                                | davey::errors::DecryptError::DecryptionFailed(
+                                 davey::errors::DecryptorDecryptError::NoValidCryptorFound {
+                                     ..
+                                 },
+-                            )) => {
++                            ),
++                            ) => {
+                                 // Silently drop encrypted packets for users whose ratchets are not configured yet.
+                                 return;
+                             },
+@@ -321,30 +323,32 @@ impl UdpRx {
+     }
+ }
+ 
+-#[instrument(skip(interconnect, rx, cipher))]
+-pub(crate) async fn runner(
+-    mut interconnect: Interconnect,
+-    rx: Receiver<UdpRxMessage>,
+-    cipher: Cipher,
+-    crypto_mode: CryptoMode,
+-    config: Config,
+-    udp_socket: UdpSocket,
+-    ssrc_signalling: Arc<SsrcTracker>,
+-    dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
+-    dave_protocol_version: Arc<AtomicU16>,
+-) {
++/// What a connection hands to its receive task.
++pub(crate) struct UdpRxSetup {
++    pub(crate) rx: Receiver<UdpRxMessage>,
++    pub(crate) cipher: Cipher,
++    pub(crate) crypto_mode: CryptoMode,
++    pub(crate) config: Config,
++    pub(crate) udp_socket: UdpSocket,
++    pub(crate) ssrc_signalling: Arc<SsrcTracker>,
++    pub(crate) dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
++    pub(crate) dave_protocol_version: Arc<AtomicU16>,
++}
++
++#[instrument(skip(interconnect, setup), fields(crypto_mode = ?setup.crypto_mode))]
++pub(crate) async fn runner(mut interconnect: Interconnect, setup: UdpRxSetup) {
+     trace!("UDP receive handle started.");
+ 
+     let mut state = UdpRx {
+-        cipher,
+-        crypto_mode,
++        cipher: setup.cipher,
++        crypto_mode: setup.crypto_mode,
+         decoder_map: HashMap::new(),
+-        config,
+-        rx,
+-        ssrc_signalling,
+-        udp_socket,
+-        dave_session,
+-        dave_protocol_version,
++        config: setup.config,
++        rx: setup.rx,
++        ssrc_signalling: setup.ssrc_signalling,
++        udp_socket: setup.udp_socket,
++        dave_session: setup.dave_session,
++        dave_protocol_version: setup.dave_protocol_version,
+     };
+ 
+     state.run(&mut interconnect).await;
+diff --git a/src/driver/tasks/udp_rx/ssrc_state.rs b/src/driver/tasks/udp_rx/ssrc_state.rs
+index f20b9d2..98f3840 100644
+--- a/src/driver/tasks/udp_rx/ssrc_state.rs
++++ b/src/driver/tasks/udp_rx/ssrc_state.rs
+@@ -109,9 +109,7 @@ impl SsrcState {
+             out.decoded_voice = audio;
+         } else if should_decode {
+             let mut audio = vec![0; self.decode_size.len()];
+-            let dest_samples = (&mut audio[..])
+-                .try_into()
+-                .expect("Decode logic will cap decode buffer size at i32::MAX.");
++            let dest_samples = &mut audio[..];
+             let len = self.decoder.decode(&[], dest_samples, false)?;
+             audio.truncate(2 * len);
+ 
+@@ -143,9 +141,7 @@ impl SsrcState {
+             let mut out = vec![0; self.decode_size.len()];
+ 
+             for _ in 0..missed_packets {
+-                let dest_samples = (&mut out[..])
+-                    .try_into()
+-                    .expect("Decode logic will cap decode buffer size at i32::MAX.");
++                let dest_samples = &mut out[..];
+                 if let Err(e) = self.decoder.decode(&[], dest_samples, false) {
+                     warn!("Issue while decoding for missed packet: {:?}.", e);
+                 }
+diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
+index c62b871..15cdabe 100644
+--- a/src/driver/tasks/ws.rs
++++ b/src/driver/tasks/ws.rs
+@@ -65,18 +65,34 @@ pub(crate) struct AuxNetwork {
+     ssrc_signalling: Arc<SsrcTracker>,
+ }
+ 
++/// What a connection hands to its voice gateway task.
++pub(crate) struct AuxNetworkSetup {
++    pub(crate) evt_rx: Receiver<WsMessage>,
++    pub(crate) ws_client: WsStream,
++    pub(crate) ssrc: u32,
++    pub(crate) heartbeat_interval: f64,
++    pub(crate) attempt_idx: usize,
++    pub(crate) info: ConnectionInfo,
++    pub(crate) dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
++    pub(crate) dave_protocol_version: Arc<AtomicU16>,
++    #[cfg(feature = "receive")]
++    pub(crate) ssrc_signalling: Arc<SsrcTracker>,
++}
++
+ impl AuxNetwork {
+-    pub(crate) fn new(
+-        evt_rx: Receiver<WsMessage>,
+-        ws_client: WsStream,
+-        ssrc: u32,
+-        heartbeat_interval: f64,
+-        attempt_idx: usize,
+-        info: ConnectionInfo,
+-        dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
+-        dave_protocol_version: Arc<AtomicU16>,
+-        #[cfg(feature = "receive")] ssrc_signalling: Arc<SsrcTracker>,
+-    ) -> Self {
++    pub(crate) fn new(setup: AuxNetworkSetup) -> Self {
++        let AuxNetworkSetup {
++            evt_rx,
++            ws_client,
++            ssrc,
++            heartbeat_interval,
++            attempt_idx,
++            info,
++            dave_session,
++            dave_protocol_version,
++            #[cfg(feature = "receive")]
++            ssrc_signalling,
++        } = setup;
+         let mut recognized_user_ids = HashSet::new();
+ 
+         recognized_user_ids.insert(info.user_id.into());
+diff --git a/src/info.rs b/src/info.rs
+index 809fb3a..2a90ee1 100644
+--- a/src/info.rs
++++ b/src/info.rs
+@@ -1,12 +1,14 @@
+ use crate::id::{ChannelId, GuildId, UserId};
+ use std::fmt;
+ 
++#[cfg(feature = "gateway")]
+ #[derive(Clone, Debug)]
+ pub(crate) enum ConnectionProgress {
+     Complete(ConnectionInfo),
+     Incomplete(Partial),
+ }
+ 
++#[cfg(feature = "gateway")]
+ impl ConnectionProgress {
+     pub(crate) fn new(guild_id: GuildId, user_id: UserId, channel_id: ChannelId) -> Self {
+         ConnectionProgress::Incomplete(Partial {
+@@ -130,6 +132,7 @@ impl fmt::Debug for ConnectionInfo {
+     }
+ }
+ 
++#[cfg(feature = "gateway")]
+ #[derive(Clone)]
+ pub(crate) struct Partial {
+     pub channel_id: ChannelId,
+@@ -140,6 +143,7 @@ pub(crate) struct Partial {
+     pub user_id: UserId,
+ }
+ 
++#[cfg(feature = "gateway")]
+ impl fmt::Debug for Partial {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("Partial")
+@@ -153,6 +157,7 @@ impl fmt::Debug for Partial {
+     }
+ }
+ 
++#[cfg(feature = "gateway")]
+ impl Partial {
+     fn finalise(&mut self) -> Option<ConnectionInfo> {
+         if self.endpoint.is_some() && self.session_id.is_some() && self.token.is_some() {
+diff --git a/src/input/adapters/cached/compressed.rs b/src/input/adapters/cached/compressed.rs
+index 81f01af..2c95542 100644
+--- a/src/input/adapters/cached/compressed.rs
++++ b/src/input/adapters/cached/compressed.rs
+@@ -228,7 +228,7 @@ fn create_metadata(
+         tool: Tool {
+             name: env!("CARGO_PKG_NAME").into(),
+             version: env!("CARGO_PKG_VERSION").into(),
+-            url: Some(env!("CARGO_PKG_HOMEPAGE").into()),
++            url: Some(env!("CARGO_PKG_REPOSITORY").into()),
+             author: Some(env!("CARGO_PKG_AUTHORS").into()),
+         },
+     };
+diff --git a/src/input/error.rs b/src/input/error.rs
+index 7c91e81..485d3a1 100644
+--- a/src/input/error.rs
++++ b/src/input/error.rs
+@@ -62,12 +62,12 @@ impl Display for MakePlayableError {
+         match self {
+             Self::Create(c) => {
+                 f.write_str("input creation [")?;
+-                f.write_fmt(format_args!("{}", &c))?;
++                f.write_fmt(format_args!("{c}"))?;
+                 f.write_str("]")
+             },
+             Self::Parse(p) => {
+                 f.write_str("parsing formats/codecs [")?;
+-                f.write_fmt(format_args!("{}", &p))?;
++                f.write_fmt(format_args!("{p}"))?;
+                 f.write_str("]")
+             },
+             Self::Panicked => f.write_str("panic during blocking I/O in parse"),
+diff --git a/src/input/input_tests.rs b/src/input/input_tests.rs
+index ea2a667..1c3699d 100644
+--- a/src/input/input_tests.rs
++++ b/src/input/input_tests.rs
+@@ -103,8 +103,7 @@ where
+     assert_eq!(state.playing, PlayMode::Play);
+     assert!(state.play_time < Duration::from_secs(5));
+     assert!(
+-        state.position < target_time + Duration::from_millis(100)
+-            && state.position > target_time - Duration::from_millis(100)
++        state.position.abs_diff(target_time) < Duration::from_millis(100)
+     );
+ }
+ 
+@@ -143,7 +142,6 @@ where
+     assert_eq!(state.playing, PlayMode::Play);
+     assert!(state.play_time >= Duration::from_secs(n_secs));
+     assert!(
+-        state.position < target_time + Duration::from_millis(100)
+-            && state.position > target_time - Duration::from_millis(100)
++        state.position.abs_diff(target_time) < Duration::from_millis(100)
+     );
+ }
+diff --git a/src/input/sources/ytdl.rs b/src/input/sources/ytdl.rs
+index 6984ef0..5a9be3e 100644
+--- a/src/input/sources/ytdl.rs
++++ b/src/input/sources/ytdl.rs
+@@ -273,7 +273,7 @@ mod tests {
+     }
+ 
+     #[tokio::test]
+-    #[ignore]
++    #[ignore = "disabled upstream: depends on live search and playlist results"]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_page_with_playlist_plays() {
+         track_plays_passthrough(|| YoutubeDl::new(Client::new(), YTDL_PLAYLIST_TARGET)).await;
+@@ -300,7 +300,7 @@ mod tests {
+     }
+ 
+     #[tokio::test]
+-    #[ignore]
++    #[ignore = "disabled upstream: depends on live search and playlist results"]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_search_plays() {
+         let mut ytdl = YoutubeDl::new_search(Client::new(), "cloudkicker 94 days");
+@@ -313,7 +313,7 @@ mod tests {
+     }
+ 
+     #[tokio::test]
+-    #[ignore]
++    #[ignore = "disabled upstream: depends on live search and playlist results"]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_search_3() {
+         let mut ytdl = YoutubeDl::new_search(Client::new(), "test");
+diff --git a/src/manager.rs b/src/manager.rs
+index 9f37b7e..a91a911 100644
+--- a/src/manager.rs
++++ b/src/manager.rs
+@@ -394,7 +394,7 @@ impl Songbird {
+                 if self
+                     .client_data
+                     .get()
+-                    .map_or(true, |data| v.0.user_id.into_nonzero() != data.user_id.0)
++                    .is_none_or(|data| v.0.user_id.into_nonzero() != data.user_id.0)
+                 {
+                     return;
+                 }
+diff --git a/src/shards.rs b/src/shards.rs
+index dce5ae2..ed601b8 100644
+--- a/src/shards.rs
++++ b/src/shards.rs
+@@ -4,7 +4,6 @@ use crate::{error::JoinResult, id::*};
+ use async_trait::async_trait;
+ #[cfg(feature = "serenity")]
+ use dashmap::DashMap;
+-use derivative::Derivative;
+ #[cfg(feature = "serenity")]
+ use futures::channel::mpsc::{TrySendError, UnboundedSender as Sender};
+ #[cfg(feature = "serenity")]
+@@ -55,8 +54,6 @@ impl TwilightMap {
+     }
+ }
+ 
+-#[derive(Derivative)]
+-#[derivative(Debug)]
+ #[non_exhaustive]
+ /// Source of individual shard connection handles.
+ pub enum Sharder {
+@@ -67,7 +64,20 @@ pub enum Sharder {
+     /// Twilight-specific wrapper for a map of command senders.
+     Twilight(Arc<TwilightMap>),
+     /// A generic shard handle source.
+-    Generic(#[derivative(Debug = "ignore")] Arc<dyn GenericSharder + Send + Sync>),
++    Generic(Arc<dyn GenericSharder + Send + Sync>),
++}
++
++// Written out in place of `derivative`: the generic handle has no `Debug`.
++impl std::fmt::Debug for Sharder {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            #[cfg(feature = "serenity")]
++            Self::Serenity(inner) => f.debug_tuple("Serenity").field(inner).finish(),
++            #[cfg(feature = "twilight")]
++            Self::Twilight(map) => f.debug_tuple("Twilight").field(map).finish(),
++            Self::Generic(_) => f.write_str("Generic"),
++        }
++    }
+ }
+ 
+ /// Trait for a generic shard cluster or other handle source.
+@@ -146,8 +156,7 @@ impl SerenitySharder {
+     }
+ }
+ 
+-#[derive(Derivative, Clone)]
+-#[derivative(Debug)]
++#[derive(Clone)]
+ #[non_exhaustive]
+ /// A reference to an individual websocket connection.
+ pub enum Shard {
+@@ -158,7 +167,20 @@ pub enum Shard {
+     /// Handle to a map of twilight command senders.
+     Twilight(Arc<TwilightMap>, u32),
+     /// Handle to a generic shard instance.
+-    Generic(#[derivative(Debug = "ignore")] Arc<dyn VoiceUpdate + Send + Sync>),
++    Generic(Arc<dyn VoiceUpdate + Send + Sync>),
++}
++
++// Written out in place of `derivative`: the generic handle has no `Debug`.
++impl std::fmt::Debug for Shard {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            #[cfg(feature = "serenity")]
++            Self::Serenity(inner) => f.debug_tuple("Serenity").field(inner).finish(),
++            #[cfg(feature = "twilight")]
++            Self::Twilight(map, id) => f.debug_tuple("Twilight").field(map).field(id).finish(),
++            Self::Generic(_) => f.write_str("Generic"),
++        }
++    }
+ }
+ 
+ #[async_trait]
+diff --git a/src/tracks/error.rs b/src/tracks/error.rs
+index 0cec155..c717ead 100644
+--- a/src/tracks/error.rs
++++ b/src/tracks/error.rs
+@@ -85,22 +85,22 @@ impl Display for PlayError {
+         match self {
+             Self::Create(c) => {
+                 f.write_str("input creation [")?;
+-                f.write_fmt(format_args!("{}", &c))?;
++                f.write_fmt(format_args!("{c}"))?;
+                 f.write_str("]")
+             },
+             Self::Parse(p) => {
+                 f.write_str("parsing formats/codecs [")?;
+-                f.write_fmt(format_args!("{}", &p))?;
++                f.write_fmt(format_args!("{p}"))?;
+                 f.write_str("]")
+             },
+             Self::Decode(d) => {
+                 f.write_str("decoding packets [")?;
+-                f.write_fmt(format_args!("{}", &d))?;
++                f.write_fmt(format_args!("{d}"))?;
+                 f.write_str("]")
+             },
+             Self::Seek(s) => {
+                 f.write_str("seeking along input [")?;
+-                f.write_fmt(format_args!("{}", &s))?;
++                f.write_fmt(format_args!("{s}"))?;
+                 f.write_str("]")
+             },
+         }
+diff --git a/src/tracks/handle.rs b/src/tracks/handle.rs
+index e19b488..bfe455d 100644
+--- a/src/tracks/handle.rs
++++ b/src/tracks/handle.rs
+@@ -297,6 +297,6 @@ mod tests {
+         assert!(answer.is_ok());
+         let answer = answer.unwrap();
+         let delta = Duration::from_millis(100);
+-        assert!(answer > target - delta && answer < target + delta);
++        assert!(answer.abs_diff(target) < delta);
+     }
+ }
+diff --git a/src/ws.rs b/src/ws.rs
+index 3631981..4193faf 100644
+--- a/src/ws.rs
++++ b/src/ws.rs
+@@ -167,7 +167,7 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+     #[cfg(feature = "tws")]
+     match message {
+         Some(ref message) if message.is_text() => {
+-            return if let Some(text) = message.as_text() {
++            if let Some(text) = message.as_text() {
+                 Ok(serde_json::from_str(text)
+                     .map_err(|e| {
+                         debug!("Unexpected JSON: {e}. Payload: {text}");
+@@ -176,20 +176,20 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+                     .ok())
+             } else {
+                 Ok(None)
+-            };
++            }
+         },
+         Some(message) if message.is_binary() => {
+-            return Ok(deserialize_binary_event(&message.into_payload())
++            Ok(deserialize_binary_event(&message.into_payload())
+                 .map_err(|e| {
+                     debug!("Unexpected binary: {e}");
+                     e
+                 })
+-                .ok());
++                .ok())
+         },
+         Some(message) if message.is_close() => {
+-            return Err(Error::WsClosed(message.as_close().map(|(c, _)| c)));
++            Err(Error::WsClosed(message.as_close().map(|(c, _)| c)))
+         },
+         // ping/pong; will also be internally handled by tokio-websockets.
+-        _ => return Ok(None),
+-    };
++        _ => Ok(None),
++    }
+ }

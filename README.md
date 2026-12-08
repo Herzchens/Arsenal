@@ -14,6 +14,7 @@ byte. Every crate keeps its own license.
 | serde-aux 5.0.0 | serde-aux 4.7.0 | MIT |
 | davey 0.2.0 | davey 0.1.5 | MIT |
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
+| songbird 0.7.0 | songbird 0.6.1 | ISC |
 
 ## Using them
 
@@ -112,3 +113,27 @@ Security:
 
 Also: unused imports, deprecated calls and clippy findings fixed. `examples/`,
 `CHANGELOG.md` and the upstream `README.md` are omitted.
+
+## songbird 0.7.0
+
+ISC. [Upstream](https://github.com/serenity-rs/songbird).
+
+Security:
+
+- `ringbuf` 0.4 to 0.5.2 (RUSTSEC-2026-0293).
+- The unmaintained `derivative` (RUSTSEC-2024-0388) is replaced by written-out
+  `Debug` implementations.
+- Unused `tracing-futures` removed.
+
+**Breaking:**
+
+- Removed the `native` TLS feature.
+- With `internals`, `ParkedMixer` methods return `MixerGone` instead of `()`.
+- Requires `serenity` 0.13, `davey` 0.2 and `serde-aux` 5 from this repository.
+
+Also: gateway-only items are gated on `gateway`; clippy findings fixed over every
+feature set; the DCA metadata URL is the repository; redundant `homepage`
+removed, license text added.
+
+The audio files the tests read are not in the published package.
+`scripts/fixtures.sh` fetches them from the commit it was built from.

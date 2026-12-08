@@ -5,6 +5,7 @@ members = [
     "crates/serde-aux",
     "crates/davey",
     "crates/serenity",
+    "crates/songbird",
 ]
 
 [patch.crates-io]
@@ -12,3 +13,4 @@ hax-lib-macros = { path = "crates/hax-lib-macros" }
 serde-aux = { path = "crates/serde-aux" }
 davey = { path = "crates/davey" }
 serenity = { path = "crates/serenity" }
+songbird = { path = "crates/songbird" }

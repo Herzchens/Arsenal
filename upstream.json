@@ -39,5 +39,15 @@
     ],
     "sha256": "9bde37f42765dfdc34e2a039e0c84afbf79a3101c1941763b0beb816c2f17541",
     "version": "0.12.5"
+  },
+  "songbird": {
+    "fork": "0.7.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "371362adce10df3244fbf93475ac53391aedd425482f160a9dbb3e042577de8b",
+    "version": "0.6.1"
   }
 }

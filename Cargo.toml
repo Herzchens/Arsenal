@@ -1,4 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/hax-lib-macros",
 ]
+
+[patch.crates-io]
+hax-lib-macros = { path = "crates/hax-lib-macros" }

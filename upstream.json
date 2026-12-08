@@ -1,1 +1,12 @@
-{}
+{
+  "hax-lib-macros": {
+    "fork": "0.3.7+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "28da835a5f153e9f3d0cc1f42ee605a1cfa9093c93348193793d60a1b0908b51",
+    "version": "0.3.7"
+  }
+}

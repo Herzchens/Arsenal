@@ -1,0 +1,7 @@
+# Nothing is ignored: a finding is fixed in the crate that causes it.
+[advisories]
+ignore = []
+
+[output]
+deny = ["warnings"]
+quiet = false

@@ -1,0 +1,46 @@
+# Arsenal
+
+Third-party Rust crates that I had to change: to clear RustSec advisories, to
+drop unmaintained dependencies and to build and lint without warnings.
+
+Each directory under `crates/` is the package published on crates.io plus the
+patch in `patches/`, nothing else. `upstream.json` pins the package version and
+its SHA-256, and CI rebuilds every directory from those two and compares byte for
+byte. Every crate keeps its own license.
+
+| Crate | Based on | License |
+|---|---|---|
+
+## Using them
+
+The version numbers differ from upstream's, so patch crates.io and ask for the
+version listed above:
+
+```toml
+[patch.crates-io]
+serenity = { git = "https://github.com/Herzchens/Arsenal", rev = "<commit>" }
+```
+
+Patch every crate you pull in: `songbird` needs the `serenity`, `davey` and
+`serde-aux` of this repository.
+
+Omitted from every package: `Cargo.lock`, `Cargo.toml.orig` and
+`.cargo_vcs_info.json`.
+
+## Checks
+
+| Job | What fails it |
+|---|---|
+| integrity | a file that is not the pinned package plus its patch; a yanked pin |
+| supply-chain | any advisory (including unmaintained, unsound, yanked), a banned crate (`openssl-sys`, `native-tls`), an unknown license or source. Nothing is ignored. |
+| lint | any `rustc`, `clippy` or `rustdoc` warning |
+| test | a failing test on Linux, Windows or macOS |
+
+The workflow also runs every Monday. Changing a crate:
+
+```sh
+python3 scripts/upstream.py diff <crate>   # refresh patches/<crate>.patch
+python3 scripts/upstream.py verify
+bash scripts/check.sh clippy
+bash scripts/check.sh test
+```

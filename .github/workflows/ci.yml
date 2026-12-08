@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Mondays: new advisories, yanked releases and toolchain-independent drift.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  LIBOPUS_BUNDLED: "1"
+  LIBOPUS_STATIC: "1"
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  # Every crate is its published package plus its recorded patch, byte for byte.
+  integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/upstream.py verify
+      - run: python3 scripts/upstream.py releases
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo install cargo-audit --version 0.22.2 --locked
+      - run: cargo metadata --locked --format-version 1 > /dev/null
+      - run: cargo deny check
+      - run: cargo audit
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          components: clippy
+      - run: bash scripts/fixtures.sh
+      - run: bash scripts/check.sh clippy
+      - run: bash scripts/check.sh doc
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # songbird drives yt-dlp in its source tests.
+      - run: pipx install yt-dlp==2026.12.6
+      - run: bash scripts/fixtures.sh
+      - run: bash scripts/check.sh test

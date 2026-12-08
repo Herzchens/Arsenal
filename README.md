@@ -142,4 +142,6 @@ feature set; the DCA metadata URL is the repository; redundant `homepage`
 removed, license text added.
 
 The audio files the tests read are not in the published package.
-`scripts/fixtures.sh` fetches them from the commit it was built from.
+`scripts/fixtures.sh` fetches them from the commit it was built from. The
+`yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,
+which answers CI runners with a bot challenge.

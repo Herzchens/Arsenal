@@ -75,7 +75,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      # songbird drives yt-dlp in its source tests.
-      - run: pipx install yt-dlp==2026.12.6
+      # songbird drives yt-dlp in its source tests; one site needs curl-cffi.
+      - run: pipx install "yt-dlp[default,curl-cffi]==2026.12.6"
+      # Two songbird tests each start about a thousand threads, which together
+      # exceed what a macOS process may have, so they run one after the other.
+      - if: runner.os == 'macOS'
+        run: echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
       - run: bash scripts/fixtures.sh
       - run: bash scripts/check.sh test

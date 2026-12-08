@@ -28,5 +28,16 @@
     ],
     "sha256": "207f67b28fe90fb596503a9bf0bf1ea5e831e21307658e177c5dfcdfc3ab8a0a",
     "version": "4.7.0"
+  },
+  "serenity": {
+    "fork": "0.13.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "examples"
+    ],
+    "sha256": "9bde37f42765dfdc34e2a039e0c84afbf79a3101c1941763b0beb816c2f17541",
+    "version": "0.12.5"
   }
 }

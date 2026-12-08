@@ -34,7 +34,7 @@ if has serenity; then
     full=(--features serenity/full,serenity/simd_json,serenity/temp_cache,serenity/tokio_task_builder,serenity/typesize)
 fi
 echo "== every feature: ${others[*]}"
-run "$1" "${others[@]}" ${full[@]+"${full[@]}"}
+run "$1" "${others[@]}" "${full[@]}"
 
 if has songbird; then
     # `internals` is for the benchmarks: it stops the mixer from waiting for its

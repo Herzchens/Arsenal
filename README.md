@@ -13,6 +13,7 @@ byte. Every crate keeps its own license.
 | hax-lib-macros 0.3.7+1 | hax-lib-macros 0.3.7 | Apache-2.0 |
 | serde-aux 5.0.0 | serde-aux 4.7.0 | MIT |
 | davey 0.2.0 | davey 0.1.5 | MIT |
+| serenity 0.13.0 | serenity 0.12.5 | ISC |
 
 ## Using them
 
@@ -85,3 +86,29 @@ MIT. [Upstream](https://github.com/Snazzah/davey).
 - One `if` simplified (clippy), redundant `homepage` removed, license text added.
 
 `openmls` is a release candidate and is pinned exactly.
+
+## serenity 0.13.0
+
+ISC. [Upstream](https://github.com/serenity-rs/serenity). This is not upstream's
+0.13.
+
+Security:
+
+- `tokio-tungstenite` 0.21 to 0.26 with the gateway ported, which removes
+  `rustls` 0.22 and `rustls-webpki` 0.102 (RUSTSEC-2026-0346, -0349, -0382).
+- `ed25519-dalek` 2 to 3 for `interactions_endpoint` (RUSTSEC-2026-0620), with a
+  new RFC 8032 signature test.
+- The token example in the docs is a placeholder. `scripts/upstream.py` replaces
+  the original before comparing, so the patch does not quote it.
+
+**Breaking:**
+
+- Removed the `chrono` feature (RUSTSEC-2026-0543); `Timestamp` always wraps
+  `time::OffsetDateTime`.
+- Removed `native_tls_backend` and `default_native_tls`; TLS is `rustls`.
+- Removed the deprecated `standard_framework` and its dependencies.
+- Removed the deprecated `Message::interaction`, `MessageInteraction` and the
+  `PresencesReplace` event.
+
+Also: unused imports, deprecated calls and clippy findings fixed. `examples/`,
+`CHANGELOG.md` and the upstream `README.md` are omitted.

@@ -1,0 +1,351 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 90c35fb..18c2e41 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,7 +12,7 @@
+ [package]
+ edition = "2024"
+ name = "davey"
+-version = "0.1.5"
++version = "0.2.0"
+ authors = ["Snazzah <me@snazzah.com>"]
+ build = false
+ autolib = false
+@@ -21,7 +21,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "A Rust implementation of Discord Audio & Video End-to-End Encryption (DAVE) Protocol"
+-homepage = "https://github.com/Snazzah/davey"
+ readme = "README.md"
+ keywords = [
+     "MLS",
+@@ -63,9 +62,6 @@ version = "0.9"
+ version = "0.5"
+ default-features = false
+ 
+-[dependencies.hex-literal]
+-version = "0.3"
+-
+ [dependencies.hmac]
+ version = "0.12"
+ 
+@@ -84,25 +80,22 @@ version = "0.4.2"
+ version = "0.2.19"
+ 
+ [dependencies.openmls]
+-version = "0.8.1"
++version = "=0.10.0-rc.1"
+ features = ["js"]
+ 
+ [dependencies.openmls_basic_credential]
+-version = "0.5.0"
++version = "=0.7.0-rc.1"
+ 
+ [dependencies.openmls_rust_crypto]
+-version = "0.5.1"
++version = "=0.7.0-rc.1"
+ 
+ [dependencies.p256]
+-version = "0.13"
++version = "0.14"
+ 
+ [dependencies.pyo3]
+ version = "0.29.3"
+ optional = true
+ 
+-[dependencies.rand]
+-version = "0.8"
+-
+ [dependencies.scrypt]
+ version = "0.11.0"
+ default-features = false
+@@ -119,3 +112,19 @@ version = "2.0.12"
+ 
+ [dependencies.tracing]
+ version = "0.1.41"
++
++[[test]]
++name = "dave_group"
++path = "tests/dave_group.rs"
++
++[dev-dependencies.openmls]
++version = "=0.10.0-rc.1"
++
++[dev-dependencies.openmls_basic_credential]
++version = "=0.7.0-rc.1"
++
++[dev-dependencies.openmls_rust_crypto]
++version = "=0.7.0-rc.1"
++
++[dev-dependencies.openmls_traits]
++version = "=0.7.0-rc.1"
+diff --git b/LICENSE b/LICENSE
+new file mode 100644
+index 0000000..c51fe7b
+--- /dev/null
++++ b/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2025-present Snazzah
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file
+diff --git a/src/aes_gcm.rs b/src/aes_gcm.rs
+index d7221bb..5565268 100644
+--- a/src/aes_gcm.rs
++++ b/src/aes_gcm.rs
+@@ -30,8 +30,8 @@ pub type Nonce<NonceSize> = GenericArray<u8, NonceSize>;
+ pub type Tag<TagSize = U16> = GenericArray<u8, TagSize>;
+ 
+ /// Trait implemented for valid tag sizes, i.e.
+-/// [`U12`][consts::U12], [`U13`][consts::U13], [`U14`][consts::U14],
+-/// [`U15`][consts::U15] and [`U16`][consts::U16].
++/// `U12`, `U13`, `U14`,
++/// `U15` and `U16`.
+ pub trait TagSize: private::SealedTagSize {}
+ 
+ impl<T: private::SealedTagSize> TagSize for T {}
+diff --git a/src/cryptor/codec_utils.rs b/src/cryptor/codec_utils.rs
+index 055aa9c..41f2e8e 100644
+--- a/src/cryptor/codec_utils.rs
++++ b/src/cryptor/codec_utils.rs
+@@ -402,9 +402,5 @@ pub fn validate_encrypted_frame(processor: &OutboundFrameProcessor, frame: &[u8]
+ 
+   let start = encrypted_section_start - std::cmp::min(encrypted_section_start, PADDING);
+   let end = frame.len();
+-  if next_h26x_nalu_index(&frame[start..end], 0).is_some() {
+-    return false;
+-  }
+-
+-  true
++  next_h26x_nalu_index(&frame[start..end], 0).is_none()
+ }
+diff --git a/src/session.rs b/src/session.rs
+index bfeb1e1..91f83a0 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -2,7 +2,7 @@
+ use napi_derive::napi;
+ use num_derive::FromPrimitive;
+ use openmls::{
+-  group::{ProcessMessageError, *},
++  group::*,
+   prelude::{hash_ref::ProposalRef, tls_codec::Serialize, *},
+   schedule::EpochAuthenticator,
+ };
+@@ -65,7 +65,7 @@ fn dave_protocol_version_to_capabilities(
+ pub const DAVE_PROTOCOL_VERSION: u16 = 1;
+ 
+ /// The operation type of the proposals payload.
+-/// @see https://daveprotocol.com/#dave_mls_proposals-27
++/// @see <https://daveprotocol.com/#dave_mls_proposals-27>
+ #[cfg_attr(feature = "napi", napi)]
+ #[cfg_attr(
+   feature = "pyo3",
+@@ -627,13 +627,13 @@ impl DaveSession {
+         ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
+           group.merge_staged_commit(&self.provider, *staged_commit)?;
+         }
++        ProcessedMessageContent::OwnPendingCommit => {
++          // This is our own commit, lets merge pending instead
++          debug!("Found own commit, merging pending commit instead.");
++          group.merge_pending_commit(&self.provider)?;
++        }
+         _ => return Err(ProcessCommitError::ProcessedMessageNotStagedCommit),
+       },
+-      Err(ProcessMessageError::InvalidCommit(StageCommitError::OwnCommit)) => {
+-        // This is our own commit, lets merge pending instead
+-        debug!("Found own commit, merging pending commit instead.");
+-        group.merge_pending_commit(&self.provider)?;
+-      }
+       Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
+     }
+ 
+@@ -796,8 +796,8 @@ impl DaveSession {
+       )
+       .map_err(UpdateRatchetsError::ExportingSecretFailed)?;
+ 
+-    trace!("Got base secret for user {:?}: {:?}", user_id, base_secret);
+-    Ok(HashRatchet::new(base_secret))
++    trace!("Got base secret for user {:?}", user_id);
++    Ok(HashRatchet::new(base_secret.as_slice().to_vec()))
+   }
+ 
+   /// End-to-end encrypt a packet.
+diff --git a/src/signing_key_pair.rs b/src/signing_key_pair.rs
+index 8590d2b..0563351 100644
+--- a/src/signing_key_pair.rs
++++ b/src/signing_key_pair.rs
+@@ -1,5 +1,5 @@
+ use p256::ecdsa::SigningKey;
+-use rand::rngs::OsRng;
++use p256::elliptic_curve::Generate;
+ 
+ /// A signing key pair. This is needed if you want to pass your own key pair or store the key pair for later.
+ #[derive(Clone, PartialEq, Eq)]
+@@ -11,14 +11,14 @@ pub struct SigningKeyPair {
+ impl SigningKeyPair {
+   /// Generate a signing key pair.
+   pub fn generate() -> Self {
+-    let signing_key = SigningKey::random(&mut OsRng);
++    let signing_key = SigningKey::generate();
+ 
+     SigningKeyPair {
+       private: signing_key.to_bytes().to_vec(),
+       public: signing_key
+         .verifying_key()
+-        .to_encoded_point(false)
+-        .to_bytes()
++        .to_sec1_point(false)
++        .as_bytes()
+         .to_vec(),
+     }
+   }
+diff --git b/tests/dave_group.rs b/tests/dave_group.rs
+new file mode 100644
+index 0000000..18df60b
+--- /dev/null
++++ b/tests/dave_group.rs
+@@ -0,0 +1,125 @@
++//! The life of a DAVE group with this `davey` and its MLS stack: an
++//! external sender (Discord's part) proposes members, one member commits, the
++//! others join or apply the commit, and media crosses between all of them.
++
++use std::num::NonZeroU16;
++
++use davey::{DaveSession, MediaType, ProposalsOperationType};
++use openmls::prelude::tls_codec::DeserializeBytes;
++use openmls::prelude::tls_codec::{Serialize, VLBytes};
++use openmls::prelude::{
++    BasicCredential, Ciphersuite, ExternalProposal, ExternalSender, GroupEpoch, GroupId,
++    KeyPackageIn, ProtocolVersion, SenderExtensionIndex,
++};
++use openmls_basic_credential::SignatureKeyPair;
++use openmls_rust_crypto::OpenMlsRustCrypto;
++use openmls_traits::OpenMlsProvider;
++
++const CHANNEL: u64 = 42;
++const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256;
++/// An Opus frame is opaque to the encryption; any bytes of its size do.
++const FRAME: &[u8] = &[0x78, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
++
++struct Server {
++    provider: OpenMlsRustCrypto,
++    signer: SignatureKeyPair,
++}
++
++impl Server {
++    fn new() -> Self {
++        Self {
++            provider: OpenMlsRustCrypto::default(),
++            signer: SignatureKeyPair::new(SUITE.signature_algorithm()).unwrap(),
++        }
++    }
++
++    fn external_sender(&self) -> Vec<u8> {
++        ExternalSender::new(
++            self.signer.public().into(),
++            BasicCredential::new(b"server".to_vec()).into(),
++        )
++        .tls_serialize_detached()
++        .unwrap()
++    }
++
++    /// An `Add` proposal for `joiner`, framed as the gateway sends it.
++    fn propose(&self, joiner: &mut DaveSession, epoch: u64) -> Vec<u8> {
++        let bytes = joiner.create_key_package().unwrap();
++        let key_package = KeyPackageIn::tls_deserialize_exact_bytes(&bytes)
++            .unwrap()
++            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
++            .unwrap();
++        let message = ExternalProposal::new_add::<OpenMlsRustCrypto>(
++            key_package,
++            GroupId::from_slice(&CHANNEL.to_be_bytes()),
++            GroupEpoch::from(epoch),
++            &self.signer,
++            SenderExtensionIndex::new(0),
++        )
++        .unwrap()
++        .tls_serialize_detached()
++        .unwrap();
++        VLBytes::new(message).tls_serialize_detached().unwrap()
++    }
++}
++
++fn session(server: &Server, user: u64) -> DaveSession {
++    let version = NonZeroU16::new(davey::DAVE_PROTOCOL_VERSION).unwrap();
++    let mut session = DaveSession::new(version, user, CHANNEL, None).unwrap();
++    session
++        .set_external_sender(&server.external_sender())
++        .unwrap();
++    session
++}
++
++fn crosses(from: &mut DaveSession, to: &mut DaveSession) {
++    let sender = from.user_id();
++    let packet = from.encrypt_opus(FRAME).unwrap().into_owned();
++    assert_ne!(packet, FRAME);
++    assert_eq!(
++        to.decrypt(sender, MediaType::AUDIO, &packet).unwrap(),
++        FRAME
++    );
++}
++
++#[test]
++fn members_join_and_exchange_media_across_epochs() {
++    let server = Server::new();
++    let mut first = session(&server, 1);
++    let mut second = session(&server, 2);
++
++    let proposals = server.propose(&mut second, 0);
++    let output = first
++        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[2]))
++        .unwrap()
++        .expect("a commit");
++    // The committer gets its own commit back from the gateway.
++    first.process_commit(&output.commit).unwrap();
++    second
++        .process_welcome(&output.welcome.expect("a welcome"))
++        .unwrap();
++    crosses(&mut first, &mut second);
++    crosses(&mut second, &mut first);
++    assert_eq!(first.voice_privacy_code(), second.voice_privacy_code());
++
++    // A second member applies someone else's commit.
++    let mut third = session(&server, 3);
++    let epoch = first.epoch().unwrap().as_u64();
++    let proposals = server.propose(&mut third, epoch);
++    let output = first
++        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[3]))
++        .unwrap()
++        .expect("a commit");
++    second
++        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[3]))
++        .unwrap();
++    first.process_commit(&output.commit).unwrap();
++    second.process_commit(&output.commit).unwrap();
++    third
++        .process_welcome(&output.welcome.expect("a welcome"))
++        .unwrap();
++    crosses(&mut first, &mut third);
++    crosses(&mut third, &mut second);
++    crosses(&mut second, &mut first);
++    assert_eq!(second.voice_privacy_code(), third.voice_privacy_code());
++}

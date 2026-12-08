@@ -10,6 +10,7 @@ byte. Every crate keeps its own license.
 
 | Crate | Based on | License |
 |---|---|---|
+| hax-lib-macros 0.3.7+1 | hax-lib-macros 0.3.7 | Apache-2.0 |
 
 ## Using them
 
@@ -44,3 +45,15 @@ python3 scripts/upstream.py verify
 bash scripts/check.sh clippy
 bash scripts/check.sh test
 ```
+
+## hax-lib-macros 0.3.7+1
+
+Apache-2.0. [Upstream](https://github.com/hacspec/hax).
+
+- Removed the `cfg(hax)` dependency on the unmaintained `proc-macro-error2`
+  (RUSTSEC-2026-0173). The `hax` verification toolchain itself therefore does not
+  work with this copy.
+- `src/dummy.rs`: one `match` rewritten as `if let` (clippy).
+- Dropped the redundant `homepage` key; added the upstream license text.
+
+The number stays at 0.3.7 because `hax-lib` requires exactly `=0.3.7`.

@@ -12,6 +12,7 @@ byte. Every crate keeps its own license.
 |---|---|---|
 | hax-lib-macros 0.3.7+1 | hax-lib-macros 0.3.7 | Apache-2.0 |
 | serde-aux 5.0.0 | serde-aux 4.7.0 | MIT |
+| davey 0.2.0 | davey 0.1.5 | MIT |
 
 ## Using them
 
@@ -66,3 +67,21 @@ MIT. [Upstream](https://github.com/iddm/serde-aux).
 - **Breaking:** removed the default `chrono` feature and its two
   `deserialize_datetime_utc_from_*` functions (RUSTSEC-2026-0543).
 - One filter closure simplified (clippy).
+
+## davey 0.2.0
+
+MIT. [Upstream](https://github.com/Snazzah/davey).
+
+- `openmls` 0.8 to `=0.10.0-rc.1` with matching companion crates, which replaces
+  vulnerable or unmaintained `crypto-bigint` 0.5 (RUSTSEC-2026-0387),
+  `curve25519-dalek` 4 (RUSTSEC-2026-0620), `libcrux` (RUSTSEC-2026-0330, -0331,
+  -0212 and others) and `pin-utils` (RUSTSEC-2026-0441).
+- Our own commit now arrives as `OwnPendingCommit`; one that does not match the
+  pending commit is refused.
+- New `p256` key generation API.
+- A trace log no longer prints the exported media key secret.
+- Added `tests/dave_group.rs`, the life cycle of a DAVE group. It does not run
+  against Discord.
+- One `if` simplified (clippy), redundant `homepage` removed, license text added.
+
+`openmls` is a release candidate and is pinned exactly.

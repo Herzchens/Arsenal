@@ -1,4 +1,14 @@
 {
+  "davey": {
+    "fork": "0.2.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "27466c95d1885cc506b29cec686a91ba7c472376cca09850d026cceb9c29a888",
+    "version": "0.1.5"
+  },
   "hax-lib-macros": {
     "fork": "0.3.7+1",
     "omitted": [

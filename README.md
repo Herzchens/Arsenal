@@ -138,6 +138,9 @@ Memory:
 - The gateway connection reads 8 KiB at a time instead of tungstenite's
   128 KiB, which stayed allocated, and was zeroed on every read, for the life
   of the connection.
+- `Ratelimiter` forgets the buckets that have reset whenever its map would have
+  to grow. Every interaction has a bucket of its own, so each command or button
+  press used to add one for the life of the process.
 
 Also: unused imports, deprecated calls and clippy findings fixed. `examples/` is
 omitted.

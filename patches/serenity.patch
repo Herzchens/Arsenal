@@ -815,10 +815,21 @@ index 2e9de08..14aaf96 100644
      }
  }
 diff --git a/src/client/dispatch.rs b/src/client/dispatch.rs
-index ec7a4af..2eef203 100644
+index ec7a4af..956638e 100644
 --- a/src/client/dispatch.rs
 +++ b/src/client/dispatch.rs
-@@ -318,9 +318,6 @@ fn update_cache_with_event(
+@@ -54,6 +54,10 @@ pub(crate) fn dispatch_model(
+         tokio::spawn(async move { raw_handler.raw_event(context, event).await });
+     }
+ 
++    for handler in &event_handlers {
++        handler.observe(&event);
++    }
++
+     let full_events = update_cache_with_event(
+         #[cfg(feature = "cache")]
+         &context.cache,
+@@ -318,9 +322,6 @@ fn update_cache_with_event(
              }
          },
          #[allow(deprecated)]
@@ -829,10 +840,22 @@ index ec7a4af..2eef203 100644
              update_cache!(cache, event);
  
 diff --git a/src/client/event_handler.rs b/src/client/event_handler.rs
-index 212e262..bdb7238 100644
+index 212e262..944f083 100644
 --- a/src/client/event_handler.rs
 +++ b/src/client/event_handler.rs
-@@ -303,8 +303,6 @@ event_handler! {
+@@ -24,6 +24,11 @@ macro_rules! event_handler {
+                     drop(( $($context,)? $($arg_name,)* ))
+                 }
+             )*
++
++            /// Called with every event of a shard, in the order it arrived and before the cache
++            /// and the other methods see it. Those run in tasks of their own, so only this one
++            /// can keep state that depends on the order. It holds up the shard: return at once.
++            fn observe(&self, _event: &Event) {}
+         }
+ 
+         /// This enum stores every possible event that an [`EventHandler`] can receive.
+@@ -303,8 +308,6 @@ event_handler! {
      /// Provides the channel's id and the message's id.
      ReactionRemoveEmoji { removed_reactions: Reaction } => async fn reaction_remove_emoji(&self, ctx: Context);
  

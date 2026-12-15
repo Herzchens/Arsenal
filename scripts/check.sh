@@ -22,6 +22,7 @@ others=()
 for dir in crates/*/; do
     name=$(basename "$dir")
     [ "$name" = songbird ] && continue
+    [ "$name" = reqwest ] && continue
     # hax-lib also publishes a `hax-lib-macros`, so name this one by version.
     [ "$name" = hax-lib-macros ] && name=hax-lib-macros@0.3.7+1
     others+=(-p "$name")
@@ -35,6 +36,14 @@ if has serenity; then
 fi
 echo "== every feature: ${others[*]}"
 run "$1" "${others[@]}" "${full[@]}"
+
+# `reqwest` is only patched in, not a workspace member: its tests and their
+# dev-dependencies are not in this lock, and its documentation links items of
+# features no dependent enables. Its library is linted as dependents build it.
+if has reqwest && [ "$1" = clippy ]; then
+    echo "== reqwest library"
+    cargo clippy --locked -p reqwest@0.13.5+1 --lib -- -D warnings
+fi
 
 if has songbird; then
     # `internals` is for the benchmarks: it stops the mixer from waiting for its

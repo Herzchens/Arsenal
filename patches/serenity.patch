@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 96d4917..ce2a40f 100644
+index 96d4917..ace8438 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -121,7 +121,15 @@ index 96d4917..ce2a40f 100644
  features = [
      "multipart",
      "stream",
-@@ -253,10 +213,6 @@ optional = true
+@@ -244,6 +204,7 @@ version = "0.1.0"
+ 
+ [dependencies.serde_json]
+ version = "1.0.108"
++features = ["raw_value"]
+ 
+ [dependencies.serenity-voice-model]
+ version = "0.2.1"
+@@ -253,10 +214,6 @@ optional = true
  version = "0.13.4"
  optional = true
  
@@ -132,7 +140,7 @@ index 96d4917..ce2a40f 100644
  [dependencies.time]
  version = "0.3.36"
  features = [
-@@ -277,7 +233,8 @@ features = [
+@@ -277,7 +234,8 @@ features = [
  ]
  
  [dependencies.tokio-tungstenite]
@@ -142,7 +150,7 @@ index 96d4917..ce2a40f 100644
  optional = true
  
  [dependencies.tracing]
-@@ -305,10 +262,6 @@ optional = true
+@@ -305,10 +263,6 @@ optional = true
  version = "2.4.1"
  features = ["serde"]
  
@@ -652,6 +660,132 @@ index 9b40fac..73dd2a5 100644
  use crate::model::prelude::*;
  
  /// Builds a request to the API to retrieve messages.
+diff --git a/src/cache/event.rs b/src/cache/event.rs
+index 3b329da..714ad08 100644
+--- a/src/cache/event.rs
++++ b/src/cache/event.rs
+@@ -96,7 +96,18 @@ impl CacheUpdate for GuildCreateEvent {
+ 
+     fn update(&mut self, cache: &Cache) -> Option<()> {
+         cache.unavailable_guilds.remove(&self.guild.id);
+-        let mut guild = self.guild.clone();
++        // Left out of the copy without cloning them first; the event itself
++        // keeps them for the handler.
++        let mut guild = if cache.settings().cache_expressions {
++            self.guild.clone()
++        } else {
++            let emojis = std::mem::take(&mut self.guild.emojis);
++            let stickers = std::mem::take(&mut self.guild.stickers);
++            let guild = self.guild.clone();
++            self.guild.emojis = emojis;
++            self.guild.stickers = stickers;
++            guild
++        };
+ 
+         for (user_id, member) in &mut guild.members {
+             cache.update_user_entry(&member.user);
+@@ -146,6 +157,9 @@ impl CacheUpdate for GuildEmojisUpdateEvent {
+     type Output = ();
+ 
+     fn update(&mut self, cache: &Cache) -> Option<()> {
++        if !cache.settings().cache_expressions {
++            return None;
++        }
+         if let Some(mut guild) = cache.guilds.get_mut(&self.guild_id) {
+             guild.emojis.clone_from(&self.emojis);
+         }
+@@ -297,6 +311,9 @@ impl CacheUpdate for GuildStickersUpdateEvent {
+     type Output = ();
+ 
+     fn update(&mut self, cache: &Cache) -> Option<()> {
++        if !cache.settings().cache_expressions {
++            return None;
++        }
+         if let Some(mut guild) = cache.guilds.get_mut(&self.guild_id) {
+             guild.stickers.clone_from(&self.stickers);
+         }
+@@ -314,7 +331,10 @@ impl CacheUpdate for GuildUpdateEvent {
+             guild.banner.clone_from(&self.guild.banner);
+             guild.description.clone_from(&self.guild.description);
+             guild.discovery_splash.clone_from(&self.guild.discovery_splash);
+-            guild.emojis.clone_from(&self.guild.emojis);
++            if cache.settings().cache_expressions {
++                guild.emojis.clone_from(&self.guild.emojis);
++                guild.stickers.clone_from(&self.guild.stickers);
++            }
+             guild.features.clone_from(&self.guild.features);
+             guild.icon.clone_from(&self.guild.icon);
+             guild.icon_hash.clone_from(&self.guild.icon_hash);
+@@ -323,7 +343,6 @@ impl CacheUpdate for GuildUpdateEvent {
+             guild.preferred_locale.clone_from(&self.guild.preferred_locale);
+             guild.roles.clone_from(&self.guild.roles);
+             guild.splash.clone_from(&self.guild.splash);
+-            guild.stickers.clone_from(&self.guild.stickers);
+             guild.vanity_url_code.clone_from(&self.guild.vanity_url_code);
+             guild.welcome_screen.clone_from(&self.guild.welcome_screen);
+             guild.application_id = self.guild.application_id;
+diff --git a/src/cache/mod.rs b/src/cache/mod.rs
+index 03b767e..cf1c18a 100644
+--- a/src/cache/mod.rs
++++ b/src/cache/mod.rs
+@@ -776,6 +776,32 @@ mod test {
+     use crate::cache::{Cache, CacheUpdate, Settings};
+     use crate::model::prelude::*;
+ 
++    #[test]
++    fn a_guild_is_cached_without_expressions_when_asked() {
++        let mut guild = r#"{"id":"2001","name":"g","icon":null,"splash":null,"discovery_splash":null,"owner_id":"5000","afk_channel_id":null,"afk_timeout":300,"verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"roles":[],"emojis":[{"id":"41","name":"wave","roles":[],"require_colons":true,"managed":false,"animated":false,"available":true}],"features":[],"mfa_level":0,"application_id":null,"system_channel_id":null,"system_channel_flags":0,"rules_channel_id":null,"vanity_url_code":null,"description":null,"banner":null,"premium_tier":0,"preferred_locale":"en-US","public_updates_channel_id":null,"nsfw_level":0,"stickers":[{"id":"42","name":"s","description":null,"tags":"smile","type":2,"format_type":1,"available":true,"guild_id":"2001"}],"premium_progress_bar_enabled":false,"joined_at":"2026-01-01T00:00:00.000000+00:00","large":false,"unavailable":false,"member_count":0,"voice_states":[],"members":[],"channels":[],"threads":[],"presences":[],"stage_instances":[],"guild_scheduled_events":[]}"#;
++        let mut event = GuildCreateEvent {
++            guild: serde_json::from_str(std::mem::take(&mut guild)).unwrap(),
++        };
++
++        let settings = Settings {
++            cache_expressions: false,
++            ..Default::default()
++        };
++        let cache = Cache::new_with_settings(settings);
++        cache.update(&mut event);
++        let cached = cache.guild(GuildId::new(2001)).unwrap();
++        assert!(cached.emojis.is_empty() && cached.stickers.is_empty());
++        assert_eq!(cached.owner_id, UserId::new(5000));
++        // The handler still receives them.
++        assert_eq!((event.guild.emojis.len(), event.guild.stickers.len()), (1, 1));
++        drop(cached);
++
++        let cache = Cache::new_with_settings(Settings::default());
++        cache.update(&mut event);
++        let cached = cache.guild(GuildId::new(2001)).unwrap();
++        assert_eq!((cached.emojis.len(), cached.stickers.len()), (1, 1));
++    }
++
+     #[test]
+     fn test_cache_messages() {
+         let settings = Settings {
+diff --git a/src/cache/settings.rs b/src/cache/settings.rs
+index 071499a..497daee 100644
+--- a/src/cache/settings.rs
++++ b/src/cache/settings.rs
+@@ -36,6 +36,12 @@ pub struct Settings {
+     ///
+     /// Defaults to true.
+     pub cache_users: bool,
++    /// Whether to cache the emojis and stickers of each cached guild. They are
++    /// often most of a guild's size, and a bot that never reads them can leave
++    /// them out.
++    ///
++    /// Defaults to true.
++    pub cache_expressions: bool,
+ }
+ 
+ impl Default for Settings {
+@@ -46,6 +52,7 @@ impl Default for Settings {
+             cache_guilds: true,
+             cache_channels: true,
+             cache_users: true,
++            cache_expressions: true,
+         }
+     }
+ }
 diff --git a/src/cache/wrappers.rs b/src/cache/wrappers.rs
 index 2e9de08..14aaf96 100644
 --- a/src/cache/wrappers.rs
@@ -6594,10 +6728,36 @@ index 259640d..a1879e0 100644
          let num = data.map(|d| d.code.into());
          let clean = num == Some(1000);
 diff --git a/src/gateway/ws.rs b/src/gateway/ws.rs
-index 1ecb7bf..a072adb 100644
+index 1ecb7bf..a7482eb 100644
 --- a/src/gateway/ws.rs
 +++ b/src/gateway/ws.rs
-@@ -105,11 +105,7 @@ const DECOMPRESSION_MULTIPLIER: usize = 3;
+@@ -28,6 +28,7 @@ use crate::constants::{self, Opcode};
+ #[cfg(feature = "client")]
+ use crate::gateway::GatewayError;
+ #[cfg(feature = "client")]
++#[cfg(all(feature = "client", feature = "simd_json"))]
+ use crate::json::from_str;
+ use crate::json::to_string;
+ #[cfg(feature = "client")]
+@@ -96,6 +97,17 @@ struct WebSocketMessage<'a> {
+     d: WebSocketMessageData<'a>,
+ }
+ 
++/// Reads a gateway payload without building it as a [`crate::json::Value`] first.
++#[cfg(all(feature = "client", not(feature = "simd_json")))]
++fn parse_event(text: &str) -> Result<GatewayEvent> {
++    Ok(GatewayEvent::from_json_str(text)?)
++}
++
++#[cfg(all(feature = "client", feature = "simd_json"))]
++fn parse_event(text: &str) -> Result<GatewayEvent> {
++    from_str(text)
++}
++
+ pub struct WsClient(WebSocketStream<MaybeTlsStream<TcpStream>>);
+ 
+ #[cfg(feature = "client")]
+@@ -105,11 +117,7 @@ const DECOMPRESSION_MULTIPLIER: usize = 3;
  
  impl WsClient {
      pub(crate) async fn connect(url: Url) -> Result<Self> {
@@ -6610,16 +6770,24 @@ index 1ecb7bf..a072adb 100644
          let (stream, _) = connect_async_with_config(url, Some(config), false).await?;
  
          Ok(Self(stream))
-@@ -142,7 +138,7 @@ impl WsClient {
+@@ -135,14 +143,14 @@ impl WsClient {
+                     why
+                 })?;
+ 
+-                from_str(&decompressed).map_err(|why| {
++                parse_event(&decompressed).map_err(|why| {
+                     warn!("Err deserializing bytes: {why:?}");
+                     debug!("Failing bytes: {bytes:?}");
+ 
                      why
                  })?
              },
 -            Message::Text(payload) => from_str(&payload).map_err(|why| {
-+            Message::Text(payload) => from_str(payload.as_str()).map_err(|why| {
++            Message::Text(payload) => parse_event(payload.as_str()).map_err(|why| {
                  warn!("Err deserializing text: {why:?}; text: {payload}");
  
                  why
-@@ -157,7 +153,7 @@ impl WsClient {
+@@ -157,7 +165,7 @@ impl WsClient {
      }
  
      pub(crate) async fn send_json(&mut self, value: &impl serde::Serialize) -> Result<()> {
@@ -6628,7 +6796,7 @@ index 1ecb7bf..a072adb 100644
  
          self.0.send(message).await?;
          Ok(())
-@@ -178,7 +174,7 @@ impl WsClient {
+@@ -178,7 +186,7 @@ impl WsClient {
  
      /// Delegate to `WebSocketStream::close`
      #[cfg(feature = "client")]
@@ -6901,7 +7069,7 @@ index f653214..44ee684 100644
  
          let mut permissions = if let Some(member) = &self.member {
 diff --git a/src/model/event.rs b/src/model/event.rs
-index cf299dc..3e6d4c2 100644
+index cf299dc..21d16b4 100644
 --- a/src/model/event.rs
 +++ b/src/model/event.rs
 @@ -587,9 +587,6 @@ pub struct MessageUpdateEvent {
@@ -6947,7 +7115,162 @@ index cf299dc..3e6d4c2 100644
  /// Requires [`GatewayIntents::GUILD_MESSAGE_REACTIONS`] or
  /// [`GatewayIntents::DIRECT_MESSAGE_REACTIONS`].
  ///
-@@ -1315,9 +1300,6 @@ pub enum Event {
+@@ -1204,6 +1189,154 @@ impl<'de> Deserialize<'de> for GatewayEvent {
+     }
+ }
+ 
++#[cfg(not(feature = "simd_json"))]
++impl GatewayEvent {
++    /// Reads a gateway payload from its JSON text.
++    ///
++    /// The [`Deserialize`] implementation builds the whole payload as a [`Value`] tree, and
++    /// [`Event`] buffers it once more because of its untagged [`Event::Unknown`] variant. A
++    /// `GUILD_CREATE` of a large guild spends megabytes on those copies. Here the envelope is
++    /// read first, the events a bot receives most, or that are largest, go straight into their
++    /// types, and every other event, or one of those that does not parse, takes the general path
++    /// with the same result as before.
++    pub(crate) fn from_json_str(text: &str) -> serde_json::Result<Self> {
++        use std::borrow::Cow;
++
++        use serde_json::value::RawValue;
++
++        #[derive(Deserialize)]
++        struct Envelope<'a> {
++            op: Opcode,
++            #[serde(default)]
++            s: Option<u64>,
++            #[serde(default, borrow)]
++            t: Option<Cow<'a, str>>,
++            #[serde(default, borrow, deserialize_with = "present")]
++            d: Option<&'a RawValue>,
++        }
++
++        /// Keeps `"d": null` as a `null` payload; only a missing `d` is `None`.
++        fn present<'a, D: Deserializer<'a>>(
++            deserializer: D,
++        ) -> StdResult<Option<&'a RawValue>, D::Error> {
++            <&RawValue>::deserialize(deserializer).map(Some)
++        }
++
++        let envelope: Envelope<'_> = serde_json::from_str(text)?;
++        let data = || envelope.d.ok_or_else(|| DeError::missing_field("d"));
++        Ok(match envelope.op {
++            Opcode::Dispatch => {
++                let seq = envelope.s.ok_or_else(|| DeError::missing_field("s"))?;
++                let kind = envelope.t.as_deref().ok_or_else(|| DeError::missing_field("t"))?;
++                Self::Dispatch(seq, dispatch_event(kind, data()?)?)
++            },
++            Opcode::Heartbeat => GatewayEvent::Heartbeat(0),
++            Opcode::InvalidSession => GatewayEvent::InvalidateSession(bool::deserialize(data()?)?),
++            Opcode::Hello => {
++                #[derive(Deserialize)]
++                struct HelloPayload {
++                    heartbeat_interval: u64,
++                }
++
++                let inner = HelloPayload::deserialize(data()?)?;
++                GatewayEvent::Hello(inner.heartbeat_interval)
++            },
++            Opcode::Reconnect => GatewayEvent::Reconnect,
++            Opcode::HeartbeatAck => GatewayEvent::HeartbeatAck,
++            _ => return Err(DeError::custom("invalid opcode")),
++        })
++    }
++}
++
++/// The event named `kind` with the payload `data`, as [`Event`]'s derived implementation reads
++/// it from `{"t": kind, "d": data}`.
++#[cfg(not(feature = "simd_json"))]
++fn dispatch_event(kind: &str, data: &serde_json::value::RawValue) -> serde_json::Result<Event> {
++    macro_rules! direct {
++        ($($name:literal => $variant:ident($event:ty),)*) => {
++            match kind {
++                $($name => <$event>::deserialize(data).map(Event::$variant).ok(),)*
++                _ => None,
++            }
++        };
++    }
++
++    let direct = direct! {
++        "GUILD_CREATE" => GuildCreate(GuildCreateEvent),
++        "READY" => Ready(ReadyEvent),
++        "INTERACTION_CREATE" => InteractionCreate(InteractionCreateEvent),
++        "MESSAGE_CREATE" => MessageCreate(MessageCreateEvent),
++        "MESSAGE_UPDATE" => MessageUpdate(MessageUpdateEvent),
++        "VOICE_STATE_UPDATE" => VoiceStateUpdate(VoiceStateUpdateEvent),
++        "VOICE_SERVER_UPDATE" => VoiceServerUpdate(VoiceServerUpdateEvent),
++        "GUILD_UPDATE" => GuildUpdate(GuildUpdateEvent),
++        "CHANNEL_UPDATE" => ChannelUpdate(ChannelUpdateEvent),
++    };
++    match direct {
++        Some(event) => Ok(event),
++        None => Event::deserialize(TaggedEvent {
++            kind,
++            data,
++            read: 0,
++        }),
++    }
++}
++
++/// `{"t": kind, "d": data}` without writing it out: `data` is read in place.
++#[cfg(not(feature = "simd_json"))]
++struct TaggedEvent<'a, 'de> {
++    kind: &'a str,
++    data: &'de serde_json::value::RawValue,
++    read: u8,
++}
++
++#[cfg(not(feature = "simd_json"))]
++impl<'de> serde::Deserializer<'de> for TaggedEvent<'_, 'de> {
++    type Error = serde_json::Error;
++
++    fn deserialize_any<V: serde::de::Visitor<'de>>(
++        self,
++        visitor: V,
++    ) -> StdResult<V::Value, Self::Error> {
++        visitor.visit_map(self)
++    }
++
++    serde::forward_to_deserialize_any! {
++        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
++        option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
++        ignored_any
++    }
++}
++
++#[cfg(not(feature = "simd_json"))]
++impl<'de> serde::de::MapAccess<'de> for TaggedEvent<'_, 'de> {
++    type Error = serde_json::Error;
++
++    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
++        &mut self,
++        seed: K,
++    ) -> StdResult<Option<K::Value>, Self::Error> {
++        let key = match self.read {
++            0 => "t",
++            1 => "d",
++            _ => return Ok(None),
++        };
++        seed.deserialize(serde::de::value::BorrowedStrDeserializer::new(key)).map(Some)
++    }
++
++    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
++        &mut self,
++        seed: V,
++    ) -> StdResult<V::Value, Self::Error> {
++        self.read += 1;
++        if self.read == 1 {
++            seed.deserialize(serde::de::value::StrDeserializer::new(self.kind))
++        } else {
++            seed.deserialize(self.data)
++        }
++    }
++}
++
+ /// Event received over a websocket connection
+ ///
+ /// [Discord docs](https://discord.com/developers/docs/topics/gateway-events#receive-events).
+@@ -1315,9 +1448,6 @@ pub enum Event {
      MessageUpdate(MessageUpdateEvent),
      /// A member's presence state (or username or avatar) has changed
      PresenceUpdate(PresenceUpdateEvent),
@@ -6957,6 +7280,76 @@ index cf299dc..3e6d4c2 100644
      /// A reaction was added to a message.
      ///
      /// Fires the [`EventHandler::reaction_add`] event handler.
+@@ -1439,3 +1569,69 @@ impl Event {
+         }
+     }
+ }
++
++#[cfg(all(test, not(feature = "simd_json")))]
++mod direct_parse_tests {
++    use super::GatewayEvent;
++
++    const GUILD: &str = r#"{"id":"2001","name":"guild-1","icon":null,"icon_hash":null,"splash":null,"discovery_splash":null,"owner_id":"5000","afk_channel_id":null,"afk_timeout":300,"widget_enabled":false,"widget_channel_id":null,"verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"roles":[{"id":"2001","name":"@everyone","color":0,"hoist":false,"icon":null,"unicode_emoji":null,"position":0,"permissions":"1125899906842623","managed":false,"mentionable":false,"flags":0,"colors":{"primary_color":0,"secondary_color":null,"tertiary_color":null}}],"emojis":[{"id":"41","name":"wave","roles":[],"require_colons":true,"managed":false,"animated":false,"available":true}],"features":[],"mfa_level":0,"application_id":null,"system_channel_id":null,"system_channel_flags":0,"rules_channel_id":null,"max_presences":null,"max_members":500000,"vanity_url_code":null,"description":null,"banner":null,"premium_tier":0,"premium_subscription_count":0,"preferred_locale":"en-US","public_updates_channel_id":null,"max_video_channel_users":25,"max_stage_video_channel_users":50,"nsfw_level":0,"stickers":[],"premium_progress_bar_enabled":false,"safety_alerts_channel_id":null,"joined_at":"2026-01-01T00:00:00.000000+00:00","large":false,"unavailable":false,"member_count":2,"voice_states":[{"guild_id":"2001","channel_id":"3001","user_id":"5000","session_id":"s","deaf":false,"mute":false,"self_deaf":false,"self_mute":false,"self_video":false,"suppress":false,"request_to_speak_timestamp":null}],"members":[{"user":{"id":"5000","username":"listener","discriminator":"0","global_name":"listener","avatar":null,"bot":false,"system":false,"public_flags":0,"flags":0},"nick":null,"avatar":null,"roles":[],"joined_at":"2026-01-01T00:00:00.000000+00:00","premium_since":null,"deaf":false,"mute":false,"flags":0,"pending":false,"permissions":"1125899906842623","guild_id":"2001"},{"user":{"id":"999","username":"serenya","discriminator":"0","global_name":"serenya","avatar":null,"bot":true,"system":false,"public_flags":0,"flags":0},"nick":null,"avatar":null,"roles":[],"joined_at":"2026-01-01T00:00:00.000000+00:00","premium_since":null,"deaf":false,"mute":false,"flags":0,"pending":false,"permissions":"1125899906842623","guild_id":"2001"}],"channels":[{"id":"3001","guild_id":"2001","type":2,"name":"voice","position":0,"permission_overwrites":[],"nsfw":false,"parent_id":null,"flags":0,"bitrate":128000,"user_limit":0,"rtc_region":null},{"id":"4001","guild_id":"2001","type":0,"name":"text","position":0,"permission_overwrites":[],"nsfw":false,"parent_id":null,"flags":0,"topic":null,"last_message_id":null,"rate_limit_per_user":0}],"threads":[],"presences":[],"stage_instances":[],"guild_scheduled_events":[]}"#;
++
++    /// Sorts every array, so that maps serialized in hash order compare equal.
++    fn normal(value: serde_json::Value) -> serde_json::Value {
++        match value {
++            serde_json::Value::Array(items) => {
++                let mut items: Vec<_> = items.into_iter().map(normal).collect();
++                items.sort_by_key(ToString::to_string);
++                serde_json::Value::Array(items)
++            },
++            serde_json::Value::Object(map) => {
++                serde_json::Value::Object(map.into_iter().map(|(k, v)| (k, normal(v))).collect())
++            },
++            other => other,
++        }
++    }
++
++    /// Both paths, compared through what they serialize back to.
++    fn same(text: &str) {
++        let general = crate::json::from_str::<GatewayEvent>(text)
++            .map(|e| normal(serde_json::to_value(e).expect("serializes")));
++        let direct = GatewayEvent::from_json_str(text)
++            .map(|e| normal(serde_json::to_value(e).expect("serializes")));
++        match (general, direct) {
++            (Ok(general), Ok(direct)) => assert_eq!(general, direct, "{text}"),
++            (Err(_), Err(_)) => {},
++            (general, direct) => panic!("{text}: general {general:?}, direct {direct:?}"),
++        }
++    }
++
++    #[test]
++    fn a_guild_create_reads_the_same_as_through_a_value() {
++        same(&format!(r#"{{"t":"GUILD_CREATE","s":2,"op":0,"d":{GUILD}}}"#));
++        same(&format!(r#"{{"op":0,"d":{GUILD},"s":2,"t":"GUILD_CREATE"}}"#));
++    }
++
++    #[test]
++    fn other_events_read_the_same_as_through_a_value() {
++        let voice = r#"{"guild_id":"2001","channel_id":"3001","user_id":"1","session_id":"s","deaf":false,"mute":false,"self_deaf":false,"self_mute":false,"self_video":false,"suppress":false,"request_to_speak_timestamp":null}"#;
++        for text in [
++            format!(r#"{{"t":"VOICE_STATE_UPDATE","s":3,"op":0,"d":{voice}}}"#),
++            r#"{"t":"VOICE_SERVER_UPDATE","s":4,"op":0,"d":{"token":"t","guild_id":"2001","endpoint":"e:1"}}"#.to_owned(),
++            r#"{"t":"SOMETHING_NEW","s":5,"op":0,"d":{"a":[1,{"b":null}]}}"#.to_owned(),
++            r#"{"t":"INTERACTION_CREATE","s":6,"op":0,"d":{"not":"an interaction"}}"#.to_owned(),
++            r#"{"t":"GUILD_DELETE","s":7,"op":0,"d":{"id":"2001","unavailable":true}}"#.to_owned(),
++            r#"{"t":"RESUMED","s":8,"op":0,"d":null}"#.to_owned(),
++            r#"{"t":"RESUMED","op":0,"d":null}"#.to_owned(),
++            r#"{"t":"RESUMED","s":9,"op":0}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":11}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":10}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":10,"d":{"heartbeat_interval":41250}}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":9,"d":true}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":11,"d":null}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":7,"d":null}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":1,"d":null}"#.to_owned(),
++            r#"{"t":null,"s":null,"op":42,"d":null}"#.to_owned(),
++        ] {
++            same(&text);
++        }
++    }
++}
 diff --git a/src/model/timestamp.rs b/src/model/timestamp.rs
 index b63d91e..e04ca89 100644
 --- a/src/model/timestamp.rs

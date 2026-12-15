@@ -215,6 +215,9 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - The `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most 4096
   entries before reading and grow as entries are read. Their counts come from
   the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
+- `trun` no longer reads the flags of the first sample as flags of the atom.
+  Certain values made it look up a size or duration that was never read, and
+  panic.
 
 ## tungstenite 0.26.2+1
 

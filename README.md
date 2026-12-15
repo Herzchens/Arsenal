@@ -22,6 +22,8 @@ byte. Every crate keeps its own license.
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
 | songbird 0.7.0 | songbird 0.6.1 | ISC |
 | reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
+| symphonia-core 0.5.5+1 | symphonia-core 0.5.5 | MPL-2.0 |
+| symphonia-format-isomp4 0.5.5+1 | symphonia-format-isomp4 0.5.5 | MPL-2.0 |
 
 ## Using them
 
@@ -158,3 +160,22 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
 - Clients that add no roots of their own and use the same crypto provider share
   one platform verifier. It loads the system roots on its first handshake and
   keeps them, so every client used to hold its own copy.
+
+## symphonia-core 0.5.5+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- `ReadBytes::read_boxed_slice` and `read_boxed_slice_exact` allocate at most
+  64 KiB up front and grow the buffer as bytes arrive. Formats pass lengths
+  read from the file, so a few bytes claiming a huge element made the process
+  abort on the allocation instead of failing at the end of the stream.
+- Test code drops the legacy `std::i16`-style imports and two expressions
+  current clippy rejects. Library behavior is unchanged.
+
+## symphonia-format-isomp4 0.5.5+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- The `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most 4096
+  entries before reading and grow as entries are read. Their counts come from
+  the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.

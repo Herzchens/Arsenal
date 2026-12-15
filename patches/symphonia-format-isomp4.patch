@@ -1,0 +1,143 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8e70b26..5bafb4c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2018"
+ rust-version = "1.53"
+ name = "symphonia-format-isomp4"
+-version = "0.5.5"
++version = "0.5.5+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+diff --git a/src/atoms/co64.rs b/src/atoms/co64.rs
+index dea46f7..fb586d9 100644
+--- a/src/atoms/co64.rs
++++ b/src/atoms/co64.rs
+@@ -8,7 +8,7 @@
+ use symphonia_core::errors::Result;
+ use symphonia_core::io::ReadBytes;
+ 
+-use crate::atoms::{Atom, AtomHeader};
++use crate::atoms::{table_capacity, Atom, AtomHeader};
+ 
+ /// Chunk offset atom (64-bit version).
+ #[allow(dead_code)]
+@@ -30,7 +30,7 @@ impl Atom for Co64Atom {
+         let entry_count = reader.read_be_u32()?;
+ 
+         // TODO: Apply a limit.
+-        let mut chunk_offsets = Vec::with_capacity(entry_count as usize);
++        let mut chunk_offsets = Vec::with_capacity(table_capacity(entry_count));
+ 
+         for _ in 0..entry_count {
+             chunk_offsets.push(reader.read_be_u64()?);
+diff --git a/src/atoms/mod.rs b/src/atoms/mod.rs
+index b23bd87..00de4bb 100644
+--- a/src/atoms/mod.rs
++++ b/src/atoms/mod.rs
+@@ -8,6 +8,15 @@
+ use symphonia_core::errors::{decode_error, Result};
+ use symphonia_core::io::ReadBytes;
+ 
++/// Room reserved for a table whose entry count comes from the file. The table
++/// still holds every entry the file really contains; it grows as they are read,
++/// so a count far beyond the atom ends in a read error, not in an allocation of
++/// gigabytes.
++pub(crate) fn table_capacity(count: u32) -> usize {
++    const RESERVED: usize = 4096;
++    (count as usize).min(RESERVED)
++}
++
+ pub(crate) mod alac;
+ pub(crate) mod co64;
+ pub(crate) mod ctts;
+diff --git a/src/atoms/stco.rs b/src/atoms/stco.rs
+index 2355759..c9c94c5 100644
+--- a/src/atoms/stco.rs
++++ b/src/atoms/stco.rs
+@@ -8,7 +8,7 @@
+ use symphonia_core::errors::Result;
+ use symphonia_core::io::ReadBytes;
+ 
+-use crate::atoms::{Atom, AtomHeader};
++use crate::atoms::{table_capacity, Atom, AtomHeader};
+ 
+ /// Chunk offset atom (32-bit version).
+ #[allow(dead_code)]
+@@ -30,7 +30,7 @@ impl Atom for StcoAtom {
+         let entry_count = reader.read_be_u32()?;
+ 
+         // TODO: Apply a limit.
+-        let mut chunk_offsets = Vec::with_capacity(entry_count as usize);
++        let mut chunk_offsets = Vec::with_capacity(table_capacity(entry_count));
+ 
+         for _ in 0..entry_count {
+             chunk_offsets.push(reader.read_be_u32()?);
+diff --git a/src/atoms/stsc.rs b/src/atoms/stsc.rs
+index d0e7c8d..1a0f346 100644
+--- a/src/atoms/stsc.rs
++++ b/src/atoms/stsc.rs
+@@ -8,7 +8,7 @@
+ use symphonia_core::errors::{decode_error, Result};
+ use symphonia_core::io::ReadBytes;
+ 
+-use crate::atoms::{Atom, AtomHeader};
++use crate::atoms::{table_capacity, Atom, AtomHeader};
+ 
+ #[allow(dead_code)]
+ #[derive(Debug)]
+@@ -68,7 +68,7 @@ impl Atom for StscAtom {
+         let entry_count = reader.read_be_u32()?;
+ 
+         // TODO: Apply a limit.
+-        let mut entries = Vec::with_capacity(entry_count as usize);
++        let mut entries = Vec::with_capacity(table_capacity(entry_count));
+ 
+         for _ in 0..entry_count {
+             entries.push(StscEntry {
+diff --git a/src/atoms/stsz.rs b/src/atoms/stsz.rs
+index 42491b0..0a7f0a9 100644
+--- a/src/atoms/stsz.rs
++++ b/src/atoms/stsz.rs
+@@ -8,7 +8,7 @@
+ use symphonia_core::errors::Result;
+ use symphonia_core::io::ReadBytes;
+ 
+-use crate::atoms::{Atom, AtomHeader};
++use crate::atoms::{table_capacity, Atom, AtomHeader};
+ 
+ #[derive(Debug)]
+ pub enum SampleSize {
+@@ -41,7 +41,7 @@ impl Atom for StszAtom {
+ 
+         let sample_sizes = if sample_size == 0 {
+             // TODO: Apply a limit.
+-            let mut entries = Vec::with_capacity(sample_count as usize);
++            let mut entries = Vec::with_capacity(table_capacity(sample_count));
+ 
+             for _ in 0..sample_count {
+                 entries.push(reader.read_be_u32()?);
+diff --git a/src/atoms/stts.rs b/src/atoms/stts.rs
+index c3cacb9..a04b395 100644
+--- a/src/atoms/stts.rs
++++ b/src/atoms/stts.rs
+@@ -8,7 +8,7 @@
+ use symphonia_core::errors::Result;
+ use symphonia_core::io::ReadBytes;
+ 
+-use crate::atoms::{Atom, AtomHeader};
++use crate::atoms::{table_capacity, Atom, AtomHeader};
+ 
+ #[derive(Debug)]
+ pub struct SampleDurationEntry {
+@@ -89,7 +89,7 @@ impl Atom for SttsAtom {
+         let mut total_duration = 0;
+ 
+         // TODO: Limit table length.
+-        let mut entries = Vec::with_capacity(entry_count as usize);
++        let mut entries = Vec::with_capacity(table_capacity(entry_count));
+ 
+         for _ in 0..entry_count {
+             let sample_count = reader.read_be_u32()?;

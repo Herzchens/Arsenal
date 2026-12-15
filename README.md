@@ -21,6 +21,7 @@ byte. Every crate keeps its own license.
 | davey 0.2.0 | davey 0.1.5 | MIT |
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
 | songbird 0.7.0 | songbird 0.6.1 | ISC |
+| reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
 
 ## Using them
 
@@ -145,3 +146,12 @@ The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
 `yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,
 which answers CI runners with a bot challenge.
+
+## reqwest 0.13.5+1
+
+MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
+
+- Added `ClientBuilder::http1_max_buf_size`, passing hyper's limit on the
+  HTTP/1 read buffer through. The buffer grows to about 400 KiB while a fast
+  server fills it, and body slices keep it alive, so each slowly read response
+  could hold that much.

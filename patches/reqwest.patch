@@ -1,0 +1,63 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index b87d70a..1ab1619 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2021"
+ rust-version = "1.85.0"
+ name = "reqwest"
+-version = "0.13.5"
++version = "0.13.5+1"
+ authors = ["Sean McArthur <sean@seanmonstar.com>"]
+ build = false
+ include = [
+diff --git a/src/async_impl/client.rs b/src/async_impl/client.rs
+index 20ca85b..5782abc 100644
+--- a/src/async_impl/client.rs
++++ b/src/async_impl/client.rs
+@@ -209,6 +209,7 @@ struct Config {
+     http1_ignore_invalid_headers_in_responses: bool,
+     http1_allow_spaces_after_header_name_in_responses: bool,
+     http1_max_headers: Option<usize>,
++    http1_max_buf_size: Option<usize>,
+     #[cfg(feature = "http2")]
+     http2_initial_stream_window_size: Option<u32>,
+     #[cfg(feature = "http2")]
+@@ -337,6 +338,7 @@ impl ClientBuilder {
+                 http1_ignore_invalid_headers_in_responses: false,
+                 http1_allow_spaces_after_header_name_in_responses: false,
+                 http1_max_headers: None,
++                http1_max_buf_size: None,
+                 #[cfg(feature = "http2")]
+                 http2_initial_stream_window_size: None,
+                 #[cfg(feature = "http2")]
+@@ -1004,6 +1006,10 @@ impl ClientBuilder {
+             builder.http1_max_headers(http1_max_headers);
+         }
+ 
++        if let Some(http1_max_buf_size) = config.http1_max_buf_size {
++            builder.http1_max_buf_size(http1_max_buf_size);
++        }
++
+         let proxies_maybe_http_auth = proxies.iter().any(|p| p.maybe_has_http_auth());
+         let proxies_maybe_http_custom_headers =
+             proxies.iter().any(|p| p.maybe_has_http_custom_headers());
+@@ -1562,6 +1568,18 @@ impl ClientBuilder {
+         self
+     }
+ 
++    /// Set the largest the read buffer of an HTTP/1 connection may grow.
++    ///
++    /// The buffer grows while reads fill it, and a body slice handed out keeps
++    /// its part alive, so a fast server and a slow reader can hold this much per
++    /// connection. The response head must fit in it.
++    ///
++    /// Default is about 400 KiB. Panics below 8 KiB.
++    pub fn http1_max_buf_size(mut self, max: usize) -> ClientBuilder {
++        self.config.http1_max_buf_size = Some(max);
++        self
++    }
++
+     /// Only use HTTP/1.
+     pub fn http1_only(mut self) -> ClientBuilder {
+         self.config.http_version_pref = HttpVersionPref::Http1;

@@ -3522,9 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+version = "0.13.5+1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4001,7 +3999,7 @@ dependencies = [
  "mini-moka",
  "parking_lot",
  "percent-encoding",
- "reqwest 0.13.5",
+ "reqwest 0.13.5+1",
  "rustc-hash",
  "secrecy",
  "serde",

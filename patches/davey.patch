@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 90c35fb..18c2e41 100644
+index 90c35fb..674f46d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -12,7 +12,7 @@
@@ -59,10 +59,13 @@ index 90c35fb..18c2e41 100644
  [dependencies.scrypt]
  version = "0.11.0"
  default-features = false
-@@ -119,3 +112,19 @@ version = "2.0.12"
+@@ -119,3 +112,22 @@ version = "2.0.12"
  
  [dependencies.tracing]
  version = "0.1.41"
++
++[dependencies.zeroize]
++version = "1.8"
 +
 +[[test]]
 +name = "dave_group"
@@ -137,8 +140,108 @@ index 055aa9c..41f2e8e 100644
 -  true
 +  next_h26x_nalu_index(&frame[start..end], 0).is_none()
  }
+diff --git a/src/cryptor/decryptor.rs b/src/cryptor/decryptor.rs
+index b9a5bd5..2866dcb 100644
+--- a/src/cryptor/decryptor.rs
++++ b/src/cryptor/decryptor.rs
+@@ -194,6 +194,9 @@ impl Decryptor {
+ 
+   pub fn transition_to_key_ratchet(&mut self, ratchet: HashRatchet) {
+     trace!("Transitioning to new key ratchet");
++    // Prune here too: a member that only sends never calls `decrypt`, and the
++    // ratchets of every past epoch would otherwise stay for the whole call.
++    self.cleanup_expired_cryptor_managers();
+     self.update_cryptor_manager_expiry(RATCHET_EXPIRY);
+     self
+       .cryptor_managers
+@@ -250,3 +253,22 @@ impl Decryptor {
+     self.frame_processors.push(frame_processor);
+   }
+ }
++
++#[cfg(test)]
++mod tests {
++  use super::*;
++
++  #[test]
++  fn expired_key_ratchets_are_dropped_without_receiving() {
++    let mut decryptor = Decryptor::new();
++    decryptor.transition_to_key_ratchet(HashRatchet::new(vec![1; 16]));
++    decryptor.transition_to_key_ratchet(HashRatchet::new(vec![2; 16]));
++    // As if the transition window of the older ratchets had passed.
++    decryptor.update_cryptor_manager_expiry(Duration::ZERO);
++    std::thread::sleep(Duration::from_millis(2));
++
++    // A sender that never decrypts (songbird without `receive`) still commits.
++    decryptor.transition_to_key_ratchet(HashRatchet::new(vec![3; 16]));
++    assert_eq!(decryptor.cryptor_managers.len(), 1);
++  }
++}
+diff --git a/src/cryptor/hash_ratchet.rs b/src/cryptor/hash_ratchet.rs
+index f555b84..5066796 100644
+--- a/src/cryptor/hash_ratchet.rs
++++ b/src/cryptor/hash_ratchet.rs
+@@ -1,5 +1,6 @@
+ use std::collections::HashMap;
+ use tracing::{debug, trace};
++use zeroize::Zeroize;
+ 
+ use crate::errors::{GetKeyError, InvalidLength};
+ 
+@@ -14,7 +15,7 @@ pub struct HashRatchet {
+ 
+ impl HashRatchet {
+   pub fn new(secret: Vec<u8>) -> Self {
+-    trace!("Creating hash ratchet with secret: {:x?}", secret);
++    trace!("Creating hash ratchet");
+     Self {
+       next_generation: 0,
+       next_secret: secret,
+@@ -76,7 +77,20 @@ impl HashRatchet {
+   }
+ 
+   pub fn erase(&mut self, generation: u32) {
+-    self.cache.remove(&generation);
++    if let Some((mut key, mut nonce)) = self.cache.remove(&generation) {
++      key.zeroize();
++      nonce.zeroize();
++    }
++  }
++}
++
++impl Drop for HashRatchet {
++  fn drop(&mut self) {
++    self.next_secret.zeroize();
++    for (key, nonce) in self.cache.values_mut() {
++      key.zeroize();
++      nonce.zeroize();
++    }
+   }
+ }
+ 
+diff --git a/src/cryptor/mlspp_crypto.rs b/src/cryptor/mlspp_crypto.rs
+index 0514841..6dcc358 100644
+--- a/src/cryptor/mlspp_crypto.rs
++++ b/src/cryptor/mlspp_crypto.rs
+@@ -71,7 +71,6 @@ fn expand_with_label(
+     .tls_serialize_detached()
+     .expect("failed to serialize kdf label");
+   trace!("  serialized info: {:x?}", info);
+-  trace!("  secret: {:x?}", secret);
+   hkdf_expand(secret, &info, length)
+ }
+ 
+@@ -86,8 +85,6 @@ pub fn derive_tree_secret(
+     "Derive tree secret with label \"{}\" in generation {} of length {}",
+     label, generation, length
+   );
+-  trace!("Input secret {:x?}", secret);
+   let new_secret = expand_with_label(secret, label, &generation.to_be_bytes(), length)?;
+-  trace!("Derived secret {:x?}", new_secret);
+   Ok(new_secret)
+ }
 diff --git a/src/session.rs b/src/session.rs
-index bfeb1e1..91f83a0 100644
+index bfeb1e1..b824285 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -2,7 +2,7 @@
@@ -159,7 +262,20 @@ index bfeb1e1..91f83a0 100644
  #[cfg_attr(feature = "napi", napi)]
  #[cfg_attr(
    feature = "pyo3",
-@@ -627,13 +627,13 @@ impl DaveSession {
+@@ -213,6 +213,12 @@ impl DaveSession {
+     // Clear storage
+     self.provider.storage().values.write().unwrap().clear();
+ 
++    // Nothing of the ended group may outlive it: no frame is encrypted with its
++    // keys and none of its members' frames is accepted until a new group exists.
++    self.encryptor = Encryptor::new();
++    self.decryptors.clear();
++    self.privacy_code.clear();
++    self.is_ready = false;
+     self.status = SessionStatus::INACTIVE;
+ 
+     Ok(())
+@@ -627,13 +633,13 @@ impl DaveSession {
          ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
            group.merge_staged_commit(&self.provider, *staged_commit)?;
          }
@@ -178,7 +294,7 @@ index bfeb1e1..91f83a0 100644
        Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
      }
  
-@@ -796,8 +796,8 @@ impl DaveSession {
+@@ -796,8 +802,8 @@ impl DaveSession {
        )
        .map_err(UpdateRatchetsError::ExportingSecretFailed)?;
  
@@ -220,10 +336,10 @@ index 8590d2b..0563351 100644
    }
 diff --git b/tests/dave_group.rs b/tests/dave_group.rs
 new file mode 100644
-index 0000000..18df60b
+index 0000000..1da0f40
 --- /dev/null
 +++ b/tests/dave_group.rs
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,160 @@
 +//! The life of a DAVE group with this `davey` and its MLS stack: an
 +//! external sender (Discord's part) proposes members, one member commits, the
 +//! others join or apply the commit, and media crosses between all of them.
@@ -348,4 +464,39 @@ index 0000000..18df60b
 +    crosses(&mut third, &mut second);
 +    crosses(&mut second, &mut first);
 +    assert_eq!(second.voice_privacy_code(), third.voice_privacy_code());
++}
++
++/// Two members in an established group, ready to exchange media.
++fn pair(server: &Server) -> (DaveSession, DaveSession) {
++    let mut first = session(server, 1);
++    let mut second = session(server, 2);
++    let proposals = server.propose(&mut second, 0);
++    let output = first
++        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[2]))
++        .unwrap()
++        .expect("a commit");
++    first.process_commit(&output.commit).unwrap();
++    second
++        .process_welcome(&output.welcome.expect("a welcome"))
++        .unwrap();
++    (first, second)
++}
++
++#[test]
++fn reset_forgets_the_old_epoch_keys() {
++    let server = Server::new();
++    let (mut first, mut second) = pair(&server);
++    crosses(&mut first, &mut second);
++
++    // A downgrade to transport-only encryption resets the session. Until a new
++    // group exists, nothing may be encrypted with the keys of the one that ended.
++    first.reset().unwrap();
++    assert!(!first.is_ready());
++    assert!(first.encrypt_opus(FRAME).is_err());
++    assert!(first.voice_privacy_code().is_none());
++    let packet = second.encrypt_opus(FRAME).unwrap().into_owned();
++    assert!(matches!(
++        first.decrypt(2, MediaType::AUDIO, &packet),
++        Err(davey::errors::DecryptError::NoDecryptorForUser)
++    ));
 +}

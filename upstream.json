@@ -59,5 +59,25 @@
     ],
     "sha256": "371362adce10df3244fbf93475ac53391aedd425482f160a9dbb3e042577de8b",
     "version": "0.6.1"
+  },
+  "symphonia-core": {
+    "fork": "0.5.5+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "ea00cc4f79b7f6bb7ff87eddc065a1066f3a43fe1875979056672c9ef948c2af",
+    "version": "0.5.5"
+  },
+  "symphonia-format-isomp4": {
+    "fork": "0.5.5+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5",
+    "version": "0.5.5"
   }
 }

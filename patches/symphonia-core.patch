@@ -1,0 +1,125 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 23f5635..553f0ae 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2018"
+ rust-version = "1.53"
+ name = "symphonia-core"
+-version = "0.5.5"
++version = "0.5.5+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+diff --git a/src/conv.rs b/src/conv.rs
+index c41fec3..34a9b01 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -69,7 +69,7 @@ pub mod dither {
+ 
+             #[inline(always)]
+             fn rotl(x: u32, k: u32) -> u32 {
+-                (x << k) | (x >> (32 - k))
++                x.rotate_left(k)
+             }
+ 
+             #[inline]
+@@ -679,7 +679,6 @@ impl<S> ConvertibleSample for S where
+ mod tests {
+     use super::FromSample;
+     use crate::sample::{i24, u24, Sample};
+-    use std::{i16, i32, i8, u16, u32, u8};
+ 
+     #[test]
+     fn verify_u8_from_sample() {
+diff --git a/src/io/bit.rs b/src/io/bit.rs
+index 0510b0c..a69c0c7 100644
+--- a/src/io/bit.rs
++++ b/src/io/bit.rs
+@@ -1791,10 +1791,7 @@ mod tests {
+         const CODE_LENS: [u8; 25] =
+             [3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7];
+ 
+-        const VALUES: [u8; 25] = [
+-            b'i', b' ', b'e', b't', b's', b'l', b'n', b'o', b'.', b'r', b'g', b'h', b'u', b'p',
+-            b'w', b',', b'f', b'y', b'm', b'v', b'a', b'd', b'b', b'c', b'T',
+-        ];
++        const VALUES: [u8; 25] = *b"i etslno.rghupw,fymvadbcT";
+ 
+         // Encoded data in MSb bit-order.
+         const DATA: [u8; 57] = [
+diff --git a/src/io/mod.rs b/src/io/mod.rs
+index ba10b60..267856d 100644
+--- a/src/io/mod.rs
++++ b/src/io/mod.rs
+@@ -142,6 +142,15 @@ impl<R: io::Read> io::Seek for ReadOnlySource<R> {
+ 
+ /// `ReadBytes` provides methods to read bytes and interpret them as little- or big-endian
+ /// unsigned integers or floating-point values of standard widths.
++/// The largest buffer allocated up front for a length read from a stream.
++const TRUSTED_ALLOCATION: usize = 64 * 1024;
++
++/// The next size of a buffer holding `filled` of `len` bytes: it at most
++/// doubles, so the memory held never exceeds twice the bytes actually read.
++fn grown_length(filled: usize, len: usize) -> usize {
++    filled.saturating_add(filled.max(TRUSTED_ALLOCATION)).min(len)
++}
++
+ pub trait ReadBytes {
+     /// Reads a single byte from the stream and returns it or an error.
+     fn read_byte(&mut self) -> io::Result<u8>;
+@@ -331,18 +340,38 @@ pub trait ReadBytes {
+ 
+     /// Reads up-to the number of bytes requested, and returns a boxed slice of the data or an
+     /// error.
++    ///
++    /// Lengths often come from the stream itself, so a buffer larger than
++    /// 64 KiB grows only as bytes arrive.
+     fn read_boxed_slice(&mut self, len: usize) -> io::Result<Box<[u8]>> {
+-        let mut buf = vec![0u8; len];
+-        let actual_len = self.read_buf(&mut buf)?;
+-        buf.truncate(actual_len);
++        let mut buf = vec![0u8; len.min(TRUSTED_ALLOCATION)];
++        let mut filled = self.read_buf(&mut buf)?;
++        while filled == buf.len() && filled < len {
++            buf.resize(grown_length(filled, len), 0);
++            let read = self.read_buf(&mut buf[filled..])?;
++            if read == 0 {
++                break;
++            }
++            filled += read;
++        }
++        buf.truncate(filled);
+         Ok(buf.into_boxed_slice())
+     }
+ 
+     /// Reads exactly the number of bytes requested, and returns a boxed slice of the data or an
+     /// error.
++    ///
++    /// Lengths often come from the stream itself, so a buffer larger than
++    /// 64 KiB grows only as bytes arrive: a claimed length past
++    /// the end of the stream ends in an error, not in an allocation of that size.
+     fn read_boxed_slice_exact(&mut self, len: usize) -> io::Result<Box<[u8]>> {
+-        let mut buf = vec![0u8; len];
++        let mut buf = vec![0u8; len.min(TRUSTED_ALLOCATION)];
+         self.read_buf_exact(&mut buf)?;
++        while buf.len() < len {
++            let filled = buf.len();
++            buf.resize(grown_length(filled, len), 0);
++            self.read_buf_exact(&mut buf[filled..])?;
++        }
+         Ok(buf.into_boxed_slice())
+     }
+ 
+diff --git a/src/util.rs b/src/util.rs
+index 30e8af7..12d7a15 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -331,7 +331,6 @@ pub mod clamp {
+     #[cfg(test)]
+     mod tests {
+         use super::*;
+-        use std::{i16, i32, i64, i8, u16, u32, u64, u8};
+ 
+         #[test]
+         fn verify_clamp() {

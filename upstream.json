@@ -79,5 +79,15 @@
     ],
     "sha256": "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5",
     "version": "0.5.5"
+  },
+  "tungstenite": {
+    "fork": "0.26.2+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "4793cb5e56680ecbb1d843515b23b6de9a75eb04b66643e256a396d43be33c13",
+    "version": "0.26.2"
   }
 }

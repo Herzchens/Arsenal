@@ -19,3 +19,4 @@ songbird = { path = "crates/songbird" }
 reqwest = { path = "crates/reqwest" }
 symphonia-core = { path = "crates/symphonia-core" }
 symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }
+tungstenite = { path = "crates/tungstenite" }

@@ -133,6 +133,8 @@ Memory:
 - `cache::Settings::cache_expressions`, default true, leaves each cached
   guild's emojis and stickers out. They were about half of a large guild's
   cached size.
+- `EventHandler::observe` sees every event in order, before the cache, so a bot
+  can turn the guild cache off and keep only what it reads.
 - The gateway connection reads 8 KiB at a time instead of tungstenite's
   128 KiB, which stayed allocated, and was zeroed on every read, for the life
   of the connection.

@@ -120,6 +120,19 @@ Security:
 - Removed the deprecated `Message::interaction`, `MessageInteraction` and the
   `PresencesReplace` event.
 
+Memory:
+
+- Gateway payloads are read straight from their text. The `Deserialize` path
+  builds each payload as a `Value` tree, and `Event` buffers it once more for
+  its untagged `Unknown` variant; a large guild's `GUILD_CREATE` spent megabytes
+  on those copies. The envelope is read first, the most frequent and largest
+  events go straight into their types, and the rest, or one of those that does
+  not parse, takes the general path with the same result. Not with
+  `simd_json`.
+- `cache::Settings::cache_expressions`, default true, leaves each cached
+  guild's emojis and stickers out. They were about half of a large guild's
+  cached size.
+
 Also: unused imports, deprecated calls and clippy findings fixed. `examples/` is
 omitted.
 

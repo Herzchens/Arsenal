@@ -68,6 +68,13 @@ def tree(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def kept(name):
+    """Files of crates/<name> that git does not ignore, such as fetched test fixtures."""
+    listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", f"crates/{name}", cwd=ROOT)
+    prefix = f"crates/{name}/"
+    return sorted(p.decode()[len(prefix):] for p in listed.split(b"\0") if p)
+
+
 def git(*args, cwd, ok=(0,)):
     done = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", *args], cwd=cwd, capture_output=True)
     if done.returncode not in ok:
@@ -78,7 +85,10 @@ def git(*args, cwd, ok=(0,)):
 def diff(name):
     work = Path(tempfile.mkdtemp())
     pristine(name, catalog()[name], work / "a")
-    shutil.copytree(ROOT / "crates" / name, work / "b")
+    for path in kept(name):
+        target = work / "b" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "crates" / name / path, target)
     patch = git("diff", "--no-index", "--no-renames", "--binary", "--src-prefix=", "--dst-prefix=", "a", "b", cwd=work, ok=(0, 1))
     (ROOT / "patches").mkdir(exist_ok=True)
     (ROOT / "patches" / f"{name}.patch").write_bytes(patch)
@@ -104,7 +114,8 @@ def verify():
         work = Path(tempfile.mkdtemp())
         pristine(name, entry, work / "a")
         git("apply", str(ROOT / "patches" / f"{name}.patch"), cwd=work / "a")
-        expected, actual = tree(work / "a"), tree(ROOT / "crates" / name)
+        expected = tree(work / "a")
+        actual = {path: (ROOT / "crates" / name / path).read_bytes() for path in kept(name)}
         for path in sorted(set(expected) | set(actual)):
             if expected.get(path) != actual.get(path):
                 problems.append(f"{name}: {path} is not what the package and the patch give")

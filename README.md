@@ -189,6 +189,9 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   64 KiB up front and grow the buffer as bytes arrive. Formats pass lengths
   read from the file, so a few bytes claiming a huge element made the process
   abort on the allocation instead of failing at the end of the stream.
+- `ProbedMetadata` implements `Default`, so that an input already parsed by
+  its producer, such as Opus packets handed to songbird, can be built without
+  probing a byte stream.
 - Test code drops the legacy `std::i16`-style imports and two expressions
   current clippy rejects. Library behavior is unchanged.
 

@@ -111,6 +111,18 @@ index ba10b60..267856d 100644
          Ok(buf.into_boxed_slice())
      }
  
+diff --git a/src/probe.rs b/src/probe.rs
+index c1cc1bc..d938895 100644
+--- a/src/probe.rs
++++ b/src/probe.rs
+@@ -158,6 +158,7 @@ impl Hint {
+ }
+ 
+ /// Metadata that came from the `metadata` field of [`ProbeResult`].
++#[derive(Default)]
+ pub struct ProbedMetadata {
+     metadata: Option<MetadataLog>,
+ }
 diff --git a/src/util.rs b/src/util.rs
 index 30e8af7..12d7a15 100644
 --- a/src/util.rs

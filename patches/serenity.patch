@@ -6495,7 +6495,7 @@ index 1ecb7bf..a072adb 100644
          Ok(())
      }
 diff --git a/src/http/client.rs b/src/http/client.rs
-index b780fba..2b3542d 100644
+index b780fba..4644616 100644
 --- a/src/http/client.rs
 +++ b/src/http/client.rs
 @@ -30,7 +30,6 @@ use super::{
@@ -6506,7 +6506,21 @@ index b780fba..2b3542d 100644
  use crate::json::*;
  use crate::model::prelude::*;
  
-@@ -5256,16 +5255,10 @@ impl Http {
+@@ -151,8 +150,11 @@ impl HttpBuilder {
+         });
+ 
+         let ratelimiter = (!self.ratelimiter_disabled).then(|| {
+-            self.ratelimiter
+-                .unwrap_or_else(|| Ratelimiter::new(client.clone(), self.token.expose_secret()))
++            let mut ratelimiter = self
++                .ratelimiter
++                .unwrap_or_else(|| Ratelimiter::new(client.clone(), self.token.expose_secret()));
++            ratelimiter.set_proxy(self.proxy.clone());
++            ratelimiter
+         });
+ 
+         Http {
+@@ -5256,18 +5258,41 @@ impl Http {
      }
  }
  
@@ -6523,6 +6537,87 @@ index b780fba..2b3542d 100644
  impl AsRef<Http> for Http {
      fn as_ref(&self) -> &Http {
          self
+     }
+ }
++
++#[cfg(test)]
++mod proxy_tests {
++    use std::time::Duration;
++
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++    use super::*;
++
++    #[tokio::test]
++    async fn rate_limited_requests_go_through_the_proxy() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let proxy = format!("http://{}", listener.local_addr().unwrap());
++        let http = HttpBuilder::new("Bot not.a.token").proxy(proxy).build();
++        assert!(http.ratelimiter.is_some());
++
++        let request = tokio::spawn(async move { http.get_current_user().await });
++        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
++            .await
++            .expect("the request never reached the proxy")
++            .unwrap();
++        let mut head = [0u8; 1024];
++        let read = stream.read(&mut head).await.unwrap();
++        stream.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n").await.unwrap();
++
++        assert!(String::from_utf8_lossy(&head[..read]).starts_with("GET /api/v10/users/@me "));
++        assert!(request.await.unwrap().is_err());
++    }
++}
+diff --git a/src/http/ratelimiting.rs b/src/http/ratelimiting.rs
+index 5f2f728..db8e83e 100644
+--- a/src/http/ratelimiting.rs
++++ b/src/http/ratelimiting.rs
+@@ -88,6 +88,9 @@ pub struct Ratelimiter {
+     // passes.
+     routes: Arc<RwLock<HashMap<RatelimitingBucket, Arc<Mutex<Ratelimit>>>>>,
+     token: SecretString,
++    // The same API proxy as the owning `Http`, so that rate limited requests go
++    // where unlimited ones do.
++    proxy: Option<String>,
+     absolute_ratelimits: bool,
+     ratelimit_callback: Box<dyn Fn(RatelimitInfo) + Send + Sync>,
+ }
+@@ -99,6 +102,7 @@ impl fmt::Debug for Ratelimiter {
+             .field("global", &self.global)
+             .field("routes", &self.routes)
+             .field("token", &self.token)
++            .field("proxy", &self.proxy)
+             .field("absolute_ratelimits", &self.absolute_ratelimits)
+             .field("ratelimit_callback", &"Fn(RatelimitInfo)")
+             .finish()
+@@ -120,11 +124,17 @@ impl Ratelimiter {
+             global: Arc::default(),
+             routes: Arc::default(),
+             token: SecretString::new(token),
++            proxy: None,
+             ratelimit_callback: Box::new(|_| {}),
+             absolute_ratelimits: false,
+         }
+     }
+ 
++    /// Sends every request through the given API proxy, as [`Http`] does.
++    pub(crate) fn set_proxy(&mut self, proxy: Option<String>) {
++        self.proxy = proxy;
++    }
++
+     /// Sets a callback to be called when a route is rate limited.
+     pub fn set_ratelimit_callback(
+         &mut self,
+@@ -196,7 +206,8 @@ impl Ratelimiter {
+ 
+             bucket.lock().await.pre_hook(&req, &self.ratelimit_callback).await;
+ 
+-            let request = req.clone().build(&self.client, self.token.expose_secret(), None)?;
++            let request =
++                req.clone().build(&self.client, self.token.expose_secret(), self.proxy.as_deref())?;
+             let response = self.client.execute(request.build()?).await?;
+ 
+             // Check if the request got ratelimited by checking for status 429, and if so, sleep
 diff --git a/src/interactions_endpoint.rs b/src/interactions_endpoint.rs
 index c5f123f..0d1d0ff 100644
 --- a/src/interactions_endpoint.rs

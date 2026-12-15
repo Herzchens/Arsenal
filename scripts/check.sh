@@ -23,6 +23,7 @@ for dir in crates/*/; do
     name=$(basename "$dir")
     [ "$name" = songbird ] && continue
     [ "$name" = reqwest ] && continue
+    [ "$name" = tungstenite ] && continue
     # hax-lib also publishes a `hax-lib-macros`, so name this one by version.
     [ "$name" = hax-lib-macros ] && name=hax-lib-macros@0.3.7+1
     others+=(-p "$name")
@@ -43,6 +44,13 @@ run "$1" "${others[@]}" "${full[@]}"
 if has reqwest && [ "$1" = clippy ]; then
     echo "== reqwest library"
     cargo clippy --locked -p reqwest@0.13.5+1 --lib -- -D warnings
+fi
+
+# `tungstenite` is patched in the same way: its benchmarks, examples and tests
+# need dev-dependencies that are not in this lock.
+if has tungstenite && [ "$1" = clippy ]; then
+    echo "== tungstenite library"
+    cargo clippy --locked -p tungstenite@0.26.2+1 --lib -- -D warnings
 fi
 
 if has songbird; then

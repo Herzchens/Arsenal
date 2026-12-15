@@ -24,6 +24,7 @@ byte. Every crate keeps its own license.
 | reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
 | symphonia-core 0.5.5+1 | symphonia-core 0.5.5 | MPL-2.0 |
 | symphonia-format-isomp4 0.5.5+1 | symphonia-format-isomp4 0.5.5 | MPL-2.0 |
+| tungstenite 0.26.2+1 | tungstenite 0.26.2 | MIT OR Apache-2.0 |
 
 ## Using them
 
@@ -206,3 +207,18 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - The `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most 4096
   entries before reading and grow as entries are read. Their counts come from
   the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
+
+## tungstenite 0.26.2+1
+
+MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
+
+- After a frame larger than the configured read buffer, what follows it moves
+  into a buffer of the configured size. The frame's allocation used to stay the
+  read buffer for the life of the connection, and every later read zeroed all
+  of it: one Discord `GUILD_CREATE` of a large server kept about 1 MiB per
+  gateway connection.
+- `usize::max_value()` is `usize::MAX`, for a clean `clippy`.
+- Like reqwest, it is patched in rather than a workspace member, so its
+  optional `native-tls` feature stays out of the checked graph. The workspace
+  therefore does not run its tests: they passed (37 unit, 4 doc) with the crate
+  made a member, which brings the banned `native-tls` into the graph.

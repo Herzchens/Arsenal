@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..43a4d6d 100644
+index e3bf0c2..820cd6b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -19,7 +19,30 @@ index e3bf0c2..43a4d6d 100644
  documentation = "https://docs.rs/songbird"
  readme = "README.md"
  keywords = [
-@@ -112,14 +111,6 @@ gateway = [
+@@ -51,6 +50,7 @@ builtin-queue = []
+ default = [
+     "driver",
+     "gateway",
++    "http-inputs",
+     "rustls",
+     "serenity",
+     "tungstenite",
+@@ -70,14 +70,12 @@ driver = [
+     "dep:nohash-hasher",
+     "dep:parking_lot",
+     "dep:rand",
+-    "dep:reqwest",
+     "dep:ringbuf",
+     "dep:rubato",
+     "dep:rusty_pool",
+     "dep:serde-aux",
+     "dep:serenity-voice-model",
+     "dep:socket2",
+-    "dep:stream_lib",
+     "dep:streamcatcher",
+     "dep:symphonia",
+     "dep:symphonia-core",
+@@ -112,13 +110,10 @@ gateway = [
      "tokio?/time",
  ]
  internals = ["dep:byteorder"]
@@ -30,11 +53,14 @@ index e3bf0c2..43a4d6d 100644
 -    "tokio-tungstenite?/native-tls",
 -    "tokio-websockets?/native-tls",
 -    "twilight-gateway?/native-tls",
--]
++http-inputs = [
++    "driver",
++    "dep:reqwest",
++    "dep:stream_lib",
+ ]
  receive = [
      "dep:bytes",
-     "discortp?/demux",
-@@ -180,12 +171,9 @@ version = "6.1.0"
+@@ -180,12 +175,9 @@ version = "6.1.0"
  optional = true
  
  [dependencies.davey]
@@ -48,7 +74,7 @@ index e3bf0c2..43a4d6d 100644
  [dependencies.discortp]
  version = "0.6"
  features = [
-@@ -238,7 +226,7 @@ optional = true
+@@ -238,7 +230,7 @@ optional = true
  default-features = false
  
  [dependencies.ringbuf]
@@ -57,7 +83,7 @@ index e3bf0c2..43a4d6d 100644
  optional = true
  
  [dependencies.rubato]
-@@ -254,14 +242,14 @@ version = "1"
+@@ -254,14 +246,14 @@ version = "1"
  features = ["derive"]
  
  [dependencies.serde-aux]
@@ -74,7 +100,7 @@ index e3bf0c2..43a4d6d 100644
  features = [
      "voice",
      "gateway",
-@@ -324,9 +312,6 @@ optional = true
+@@ -324,9 +316,6 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -1014,11 +1040,65 @@ index ea2a667..1c3699d 100644
 +        state.position.abs_diff(target_time) < Duration::from_millis(100)
      );
  }
+diff --git a/src/input/metadata/ytdl.rs b/src/input/metadata/ytdl.rs
+index 3a43bde..08c8212 100644
+--- a/src/input/metadata/ytdl.rs
++++ b/src/input/metadata/ytdl.rs
+@@ -7,7 +7,7 @@ use std::{collections::HashMap, time::Duration};
+ 
+ /// Information returned by yt-dlp about a URL.
+ ///
+-/// Returned by [`crate::input::YoutubeDl::query`].
++/// Returned by `YoutubeDl::query`, with the `http-inputs` feature.
+ #[derive(Deserialize, Serialize, Debug)]
+ pub struct Output {
+     /// The main artist.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4f68264..284f3ac 100644
+index 4f68264..bcdf8fb 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -113,13 +113,13 @@ use tokio::runtime::Handle as TokioHandle;
+@@ -12,9 +12,11 @@
+ //! ## Common sources
+ //! * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
+ //! * [`File`] offers a lazy way to open local audio files,
+-//! * [`HttpRequest`] streams a given file from a URL using the reqwest HTTP library,
+-//! * [`YoutubeDl`] uses `yt-dlp` (or any other `youtube-dl`-like program) to scrape
+-//!   a target URL for a usable audio stream, before opening an [`HttpRequest`].
++//! * `HttpRequest` streams a given file from a URL using the reqwest HTTP library,
++//! * `YoutubeDl` uses `yt-dlp` (or any other `youtube-dl`-like program) to scrape
++//!   a target URL for a usable audio stream, before opening an `HttpRequest`.
++//!
++//! The last two need the `http-inputs` feature.
+ //!
+ //! ## Adapters
+ //! Songbird includes several adapters to make developing your own inputs easier:
+@@ -86,16 +88,21 @@ use tokio::runtime::Handle as TokioHandle;
+ /// This can be created from a wide variety of sources:
+ /// * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
+ /// * [`File`] offers a lazy way to open local audio files,
+-/// * [`HttpRequest`] streams a given file from a URL using the reqwest HTTP library,
+-/// * [`YoutubeDl`] uses `yt-dlp` (or any other `youtube-dl`-like program) to scrape
+-///   a target URL for a usable audio stream, before opening an [`HttpRequest`].
++/// * `HttpRequest` streams a given file from a URL using the reqwest HTTP library,
++/// * `YoutubeDl` uses `yt-dlp` (or any other `youtube-dl`-like program) to scrape
++///   a target URL for a usable audio stream, before opening an `HttpRequest`.
++///
++/// The last two need the `http-inputs` feature.
+ ///
+ /// Any [`Input`] (or struct with `impl Into<Input>`) can also be made into a [`Track`] via
+ /// `From`/`Into`.
+ ///
+ /// # Example
+ ///
+-/// ```
++/// The example plays a `YoutubeDl` input, which needs the `http-inputs` feature.
++///
++#[cfg_attr(feature = "http-inputs", doc = "```")]
++#[cfg_attr(not(feature = "http-inputs"), doc = "```ignore")]
+ /// # use tokio::runtime;
+ /// #
+ /// # let basic_rt = runtime::Builder::new_current_thread().enable_io().build().unwrap();
+@@ -113,13 +120,13 @@ use tokio::runtime::Handle as TokioHandle;
  /// let mut lazy = YoutubeDl::new(
  ///     reqwest::Client::new(),
  ///     // Referenced under CC BY-NC-SA 3.0 -- https://creativecommons.org/licenses/by-nc-sa/3.0/
@@ -1034,6 +1114,26 @@ index 4f68264..284f3ac 100644
  ///
  /// // Once we pass an `Input` to the `Driver`, we can only remotely control it via
  /// // a `TrackHandle`.
+diff --git a/src/input/sources/mod.rs b/src/input/sources/mod.rs
+index 4f94c5b..929c078 100644
+--- a/src/input/sources/mod.rs
++++ b/src/input/sources/mod.rs
+@@ -1,9 +1,14 @@
+ mod file;
++#[cfg(feature = "http-inputs")]
+ mod hls;
++#[cfg(feature = "http-inputs")]
+ mod http;
++#[cfg(feature = "http-inputs")]
+ mod ytdl;
+ 
+-pub use self::{file::*, hls::*, http::*, ytdl::*};
++pub use self::file::*;
++#[cfg(feature = "http-inputs")]
++pub use self::{hls::*, http::*, ytdl::*};
+ 
+ use std::{
+     io::{ErrorKind as IoErrorKind, Result as IoResult, SeekFrom},
 diff --git a/src/input/sources/ytdl.rs b/src/input/sources/ytdl.rs
 index 6984ef0..5a9be3e 100644
 --- a/src/input/sources/ytdl.rs
@@ -1196,6 +1296,32 @@ index e19b488..bfe455d 100644
 +        assert!(answer.abs_diff(target) < delta);
      }
  }
+diff --git a/src/tracks/queue.rs b/src/tracks/queue.rs
+index 16fe0fe..770672a 100644
+--- a/src/tracks/queue.rs
++++ b/src/tracks/queue.rs
+@@ -366,7 +366,7 @@ impl TrackQueueCore {
+     }
+ }
+ 
+-#[cfg(all(test, feature = "builtin-queue"))]
++#[cfg(all(test, feature = "builtin-queue", feature = "http-inputs"))]
+ mod tests {
+     use crate::{
+         driver::Driver,
+diff --git a/src/tracks/state.rs b/src/tracks/state.rs
+index 3f2bb65..1ec18d3 100644
+--- a/src/tracks/state.rs
++++ b/src/tracks/state.rs
+@@ -37,7 +37,7 @@ impl TrackState {
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, feature = "http-inputs"))]
+ mod tests {
+     use super::*;
+     use crate::{constants::test_data::YTDL_TARGET, driver::Driver, input::YoutubeDl, Config};
 diff --git a/src/ws.rs b/src/ws.rs
 index 3631981..4193faf 100644
 --- a/src/ws.rs

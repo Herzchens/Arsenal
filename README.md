@@ -189,6 +189,10 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   64 KiB up front and grow the buffer as bytes arrive. Formats pass lengths
   read from the file, so a few bytes claiming a huge element made the process
   abort on the allocation instead of failing at the end of the stream.
+- `MediaSourceStream` accepts rings from 2 KiB, not only above 32 KiB: each
+  read from the source is at most half the ring, up to the usual 32 KiB, so a
+  ring of 64 KiB or more behaves as upstream. A reader of a format that never
+  reads back, such as Matroska, can keep 16 KiB per stream instead of 64 KiB.
 - `ProbedMetadata` implements `Default`, so that an input already parsed by
   its producer, such as Opus packets handed to songbird, can be built without
   probing a byte stream.

@@ -6,6 +6,8 @@ members = [
     "crates/davey",
     "crates/serenity",
     "crates/songbird",
+    "crates/symphonia-core",
+    "crates/symphonia-format-isomp4",
 ]
 
 [patch.crates-io]
@@ -15,3 +17,5 @@ davey = { path = "crates/davey" }
 serenity = { path = "crates/serenity" }
 songbird = { path = "crates/songbird" }
 reqwest = { path = "crates/reqwest" }
+symphonia-core = { path = "crates/symphonia-core" }
+symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }

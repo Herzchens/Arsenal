@@ -609,7 +609,7 @@ index 17e5369..0698107 100644
  /// Typically, we mix between a subset of the input packet and the output buf because the 20ms window
  /// straddles packet boundaries. If there's enough space AND 48kHz AND receive f32s, then we use a fast
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..2f9ad5d 100644
+index 25f2599..e98c428 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -60,7 +60,8 @@ pub struct Mixer {
@@ -710,7 +710,33 @@ index 25f2599..2f9ad5d 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -617,6 +618,9 @@ impl Mixer {
+@@ -526,13 +527,7 @@ impl Mixer {
+ 
+         // Walk over all the audio files, combining into one audio frame according
+         // to volume, play state, etc.
+-        let mut mix_len = {
+-            let out = self.mix_tracks(packet);
+-
+-            self.sample_buffer.copy_interleaved_typed(&self.symph_mix);
+-
+-            out
+-        };
++        let mut mix_len = self.mix_tracks(packet);
+ 
+         if self.muted {
+             mix_len = MixType::MixedPcm(0);
+@@ -562,7 +557,10 @@ impl Mixer {
+         } else {
+             self.silence_frames = 5;
+ 
++            // Not for an Opus frame that passes through: it has no samples.
+             if let MixType::MixedPcm(n) = mix_len {
++                self.sample_buffer.copy_interleaved_typed(&self.symph_mix);
++
+                 if self.config.use_softclip {
+                     self.soft_clip.apply(
+                         &mut self.sample_buffer.samples_mut()
+@@ -617,6 +615,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -720,7 +746,7 @@ index 25f2599..2f9ad5d 100644
          let send_buffer = self.sample_buffer.samples();
  
          let conn = self
-@@ -638,26 +642,34 @@ impl Mixer {
+@@ -638,26 +639,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -772,7 +798,7 @@ index 25f2599..2f9ad5d 100644
          }
  
          let final_payload_size = conn
-@@ -882,3 +894,80 @@ impl Mixer {
+@@ -882,3 +891,80 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }

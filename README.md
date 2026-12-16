@@ -22,6 +22,7 @@ byte. Every crate keeps its own license.
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
 | songbird 0.7.0 | songbird 0.6.1 | ISC |
 | reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
+| symphonia-codec-aac 0.5.5+1 | symphonia-codec-aac 0.5.5 | MPL-2.0 |
 | symphonia-core 0.5.5+1 | symphonia-core 0.5.5 | MPL-2.0 |
 | symphonia-format-isomp4 0.5.5+1 | symphonia-format-isomp4 0.5.5 | MPL-2.0 |
 | tungstenite 0.26.2+1 | tungstenite 0.26.2 | MIT OR Apache-2.0 |
@@ -188,6 +189,15 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
 - Clients that add no roots of their own and use the same crypto provider share
   one platform verifier. It loads the system roots on its first handshake and
   keeps them, so every client used to hold its own copy.
+
+## symphonia-codec-aac 0.5.5+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- ADTS frames that name MPEG-2 (`ff f9`) are read like those that name MPEG-4
+  (`ff f1`); AAC-LC is the same in both. Many radio stations send them, and the
+  reader used to search such a stream for a frame until it ended.
+- One nested `if` is a match guard (clippy).
 
 ## symphonia-core 0.5.5+1
 

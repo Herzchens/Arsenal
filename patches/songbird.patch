@@ -483,9 +483,18 @@ index 4efcd71..aa18092 100644
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
 diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
-index 5460df3..890d0b1 100644
+index 5460df3..0bcad4a 100644
 --- a/src/driver/scheduler/task.rs
 +++ b/src/driver/scheduler/task.rs
+@@ -11,7 +11,7 @@ use tokio::runtime::Handle;
+ use crate::{
+     driver::tasks::{
+         error::Error as DriverError,
+-        message::{EventMessage, Interconnect, MixerMessage},
++        message::{Interconnect, MixerMessage},
+         mixer::Mixer,
+     },
+     Config,
 @@ -43,6 +43,8 @@ impl<T: Copy> ResId<T> {
          Self::default()
      }
@@ -537,20 +546,25 @@ index 5460df3..890d0b1 100644
                      .map(|()| should_exit)
              },
          }
-@@ -172,7 +191,11 @@ impl ParkedMixer {
+@@ -172,11 +191,12 @@ impl ParkedMixer {
      ///
      /// As we init our UDP sockets as non-blocking via Tokio -> `into_std`, it is
      /// safe to call UDP packet sends like this.
 -    pub fn tick_and_keepalive(&mut self, now: Instant) -> Result<(), ()> {
+-        // TODO: should we include an atomic which signals whether the event
+-        //  thread *cares*, so we can prevent wakeups?
+-        //  Can we do the same for live tracks?
+-        let mut events_failure = self.mixer.fire_event(EventMessage::Tick).is_err();
 +    ///
 +    /// # Errors
 +    ///
 +    /// [`MixerGone`] if the mixer could not rebuild its state.
 +    pub fn tick_and_keepalive(&mut self, now: Instant) -> Result<(), MixerGone> {
-         // TODO: should we include an atomic which signals whether the event
-         //  thread *cares*, so we can prevent wakeups?
-         //  Can we do the same for live tracks?
-@@ -192,17 +215,22 @@ impl ParkedMixer {
++        let mut events_failure = self.mixer.tick_events().is_err();
+ 
+         let ka_err = self
+             .mixer
+@@ -192,17 +212,22 @@ impl ParkedMixer {
  
          self.mixer
              .do_rebuilds(events_failure, conn_failure)
@@ -576,6 +590,375 @@ index 5460df3..890d0b1 100644
          } else {
              Ok(())
          }
+diff --git a/src/driver/tasks/events.rs b/src/driver/tasks/events.rs
+index 04b62bb..029990d 100644
+--- a/src/driver/tasks/events.rs
++++ b/src/driver/tasks/events.rs
+@@ -4,10 +4,11 @@ use crate::{
+     tracks::{ReadyState, TrackHandle, TrackState},
+ };
+ use flume::Receiver;
++use std::sync::{atomic::Ordering, Arc};
+ use tracing::{debug, info, instrument, trace};
+ 
+-#[instrument(skip(evt_rx))]
+-pub(crate) async fn runner(evt_rx: Receiver<EventMessage>) {
++#[instrument(skip_all)]
++pub(crate) async fn runner(evt_rx: Receiver<EventMessage>, clock: Arc<EventClock>) {
+     let mut global = GlobalEvents::default();
+ 
+     let mut events: Vec<EventStore> = vec![];
+@@ -114,26 +115,194 @@ pub(crate) async fn runner(evt_rx: Receiver<EventMessage>) {
+                 states.clear();
+                 handles.clear();
+             },
+-            EventMessage::Tick => {
+-                // NOTE: this should fire saved up blocks of state change evts.
+-                global.tick(&mut events, &mut states, &mut handles).await;
+-
+-                let mut i = 0;
+-                while i < states.len() {
+-                    if states[i].playing.is_done() {
+-                        info!("Event state for track {} of {} removed.", i, events.len());
+-
+-                        events.swap_remove(i);
+-                        states.swap_remove(i);
+-                        handles.swap_remove(i);
+-                    } else {
+-                        i += 1;
++            EventMessage::Ticks(mut left) => {
++                while left > 0 {
++                    // Each step may be due for a timed event, or for the next
++                    // firing of a periodic one.
++                    let timed = global.store.has_timed() || events.iter().any(EventStore::has_timed);
++                    let steps = if timed { 1 } else { left };
++                    left -= steps;
++
++                    // NOTE: this should fire saved up blocks of state change evts.
++                    global
++                        .tick(steps, &mut events, &mut states, &mut handles)
++                        .await;
++
++                    let mut i = 0;
++                    while i < states.len() {
++                        if states[i].playing.is_done() {
++                            info!("Event state for track {} of {} removed.", i, events.len());
++
++                            events.swap_remove(i);
++                            states.swap_remove(i);
++                            handles.swap_remove(i);
++                        } else {
++                            i += 1;
++                        }
+                     }
+                 }
+             },
+             EventMessage::Poison => break,
+         }
++
++        let timed = global.store.has_timed() || events.iter().any(EventStore::has_timed);
++        clock.timed.store(timed, Ordering::Relaxed);
+     }
+ 
+     trace!("Event thread exited.");
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{
++        constants::TIMESTEP_LENGTH,
++        events::{Event, EventContext, EventData, EventHandler},
++    };
++    use async_trait::async_trait;
++    use std::{
++        sync::atomic::{AtomicBool, AtomicU32},
++        time::Duration,
++    };
++
++    struct Report(flume::Sender<()>);
++
++    #[async_trait]
++    impl EventHandler for Report {
++        async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
++            self.0.send(()).unwrap();
++            Some(Event::Cancel)
++        }
++    }
++
++    struct Count(Arc<AtomicU32>);
++
++    #[async_trait]
++    impl EventHandler for Count {
++        async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
++            self.0.fetch_add(1, Ordering::Relaxed);
++            None
++        }
++    }
++
++    #[tokio::test]
++    async fn a_periodic_event_misses_no_step_of_a_batch() {
++        let (tx, rx, clock) = EventSender::channel();
++        let count = Arc::<AtomicU32>::default();
++        let event = EventData::new(
++            Event::Periodic(TIMESTEP_LENGTH, None),
++            Count(count.clone()),
++        );
++        // The task is late: it does not yet know that the steps matter.
++        tx.send(EventMessage::AddGlobalEvent(event)).unwrap();
++        for _ in 0..10 {
++            tx.tick().unwrap();
++        }
++        tx.send(EventMessage::Poison).unwrap();
++        runner(rx, clock).await;
++        assert_eq!(count.load(Ordering::Relaxed), 10);
++    }
++
++    #[test]
++    fn steps_are_never_told_behind_a_later_message() {
++        // Each sender tells its number; the steps it follows were counted before.
++        let (tx, rx, _clock) = EventSender::channel();
++        let sent = Arc::<AtomicU32>::default();
++        let stop = Arc::<AtomicBool>::default();
++        let others: Vec<_> = (0..3)
++            .map(|_| {
++                let (tx, stop) = (tx.clone(), stop.clone());
++                std::thread::spawn(move || {
++                    while !stop.load(Ordering::Relaxed) {
++                        tx.send(EventMessage::RemoveGlobalEvents).unwrap();
++                    }
++                })
++            })
++            .collect();
++        let mixer = std::thread::spawn(move || {
++            for _ in 0..20_000 {
++                for _ in 0..3 {
++                    tx.tick().unwrap();
++                    sent.fetch_add(1, Ordering::Relaxed);
++                }
++                let told = sent.load(Ordering::Relaxed) as usize;
++                let change = TrackStateChange::Volume(0.0);
++                tx.send(EventMessage::ChangeState(told, change)).unwrap();
++            }
++        });
++        let mut steps = 0;
++        let mut changes = 0;
++        while changes < 20_000 {
++            match rx.recv().unwrap() {
++                EventMessage::Ticks(more) => steps += more as usize,
++                EventMessage::ChangeState(told, _) => {
++                    assert_eq!(steps, told, "steps told too late");
++                    changes += 1;
++                },
++                _ => {},
++            }
++        }
++        stop.store(true, Ordering::Relaxed);
++        mixer.join().unwrap();
++        for other in others {
++            other.join().unwrap();
++        }
++    }
++
++    #[test]
++    fn steps_are_counted_until_they_matter() {
++        let (tx, rx, clock) = EventSender::channel();
++        for _ in 0..10 {
++            tx.tick().unwrap();
++        }
++        assert!(rx.is_empty(), "nothing depends on these steps");
++
++        // A change is told after the steps before it, and followed by a step.
++        tx.send(EventMessage::RemoveAllTracks).unwrap();
++        assert!(matches!(rx.try_recv(), Ok(EventMessage::Ticks(10))));
++        assert!(matches!(rx.try_recv(), Ok(EventMessage::RemoveAllTracks)));
++        tx.tick().unwrap();
++        assert!(matches!(rx.try_recv(), Ok(EventMessage::Ticks(1))));
++        tx.tick().unwrap();
++        assert!(rx.is_empty());
++
++        clock.timed.store(true, Ordering::Relaxed);
++        tx.tick().unwrap();
++        assert!(matches!(rx.try_recv(), Ok(EventMessage::Ticks(2))));
++
++        clock.timed.store(false, Ordering::Relaxed);
++        drop(rx);
++        assert!(tx.tick().is_err(), "a lost event task must be noticed");
++    }
++
++    #[tokio::test]
++    async fn a_timed_event_keeps_its_time() {
++        let (tx, rx, clock) = EventSender::channel();
++        let task = tokio::spawn(runner(rx, clock.clone()));
++        for _ in 0..10 {
++            tx.tick().unwrap();
++        }
++        let (done, fired) = flume::unbounded();
++        let event = EventData::new(Event::Delayed(TIMESTEP_LENGTH * 5), Report(done));
++        tx.send(EventMessage::AddGlobalEvent(event)).unwrap();
++        while !clock.timed.load(Ordering::Relaxed) {
++            tokio::task::yield_now().await;
++        }
++        for _ in 0..4 {
++            tx.tick().unwrap();
++        }
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        assert!(fired.is_empty(), "fired early");
++        tx.tick().unwrap();
++        tokio::time::timeout(Duration::from_secs(5), fired.recv_async())
++            .await
++            .expect("never fired")
++            .unwrap();
++        // With nothing left to time, steps are only counted again.
++        while clock.timed.load(Ordering::Relaxed) {
++            tokio::task::yield_now().await;
++        }
++        tx.send(EventMessage::Poison).unwrap();
++        task.await.unwrap();
++    }
++}
+diff --git a/src/driver/tasks/message/events.rs b/src/driver/tasks/message/events.rs
+index 9e464da..4c08d8f 100644
+--- a/src/driver/tasks/message/events.rs
++++ b/src/driver/tasks/message/events.rs
+@@ -4,7 +4,15 @@ use crate::{
+     events::{CoreContext, EventData, EventStore},
+     tracks::{LoopState, PlayMode, ReadyState, TrackHandle, TrackState},
+ };
+-use std::time::Duration;
++use flume::{Receiver, SendError, Sender};
++use parking_lot::Mutex;
++use std::{
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        Arc,
++    },
++    time::Duration,
++};
+ 
+ pub enum EventMessage {
+     // Event related.
+@@ -17,11 +25,90 @@ pub enum EventMessage {
+     AddTrack(EventStore, TrackState, TrackHandle),
+     ChangeState(usize, TrackStateChange),
+     RemoveAllTracks,
+-    Tick,
++    /// How many 20 ms steps have passed since the last of these messages.
++    Ticks(u32),
+ 
+     Poison,
+ }
+ 
++/// What the event task and those who write to it share.
++#[derive(Debug, Default)]
++pub struct EventClock {
++    untold: Mutex<Untold>,
++    /// An event waits for a point in time, so every step matters.
++    pub timed: AtomicBool,
++}
++
++#[derive(Debug, Default)]
++struct Untold {
++    /// Steps the event task has not been told about.
++    steps: u32,
++    /// A message was sent since the last step: what it causes fires with the next.
++    written: bool,
++}
++
++/// The way to the event task. Steps are only counted while nothing depends on
++/// them, as each message wakes a thread, and are told before any other message,
++/// so that the task sees everything in order.
++#[derive(Clone, Debug)]
++pub struct EventSender {
++    tx: Sender<EventMessage>,
++    clock: Arc<EventClock>,
++}
++
++impl EventSender {
++    #[must_use]
++    pub fn channel() -> (Self, Receiver<EventMessage>, Arc<EventClock>) {
++        let (tx, rx) = flume::unbounded();
++        let clock = Arc::<EventClock>::default();
++        let sender = Self {
++            tx,
++            clock: clock.clone(),
++        };
++        (sender, rx, clock)
++    }
++
++    /// Sends `message`.
++    ///
++    /// # Errors
++    ///
++    /// If the event task is gone.
++    pub fn send(&self, message: EventMessage) -> Result<(), SendError<EventMessage>> {
++        // Held until both are sent: the steps of one sender must not end up
++        // behind a message of another.
++        let mut untold = self.clock.untold.lock();
++        self.tell(&mut untold)?;
++        self.tx.send(message)?;
++        untold.written = true;
++        Ok(())
++    }
++
++    /// Counts one step, and tells the event task if it has a use for it.
++    ///
++    /// # Errors
++    ///
++    /// If the event task is gone.
++    pub fn tick(&self) -> Result<(), SendError<EventMessage>> {
++        let mut untold = self.clock.untold.lock();
++        untold.steps += 1;
++        if untold.written || self.clock.timed.load(Ordering::Relaxed) {
++            untold.written = false;
++            self.tell(&mut untold)
++        } else if self.tx.is_disconnected() {
++            Err(SendError(EventMessage::Ticks(0)))
++        } else {
++            Ok(())
++        }
++    }
++
++    fn tell(&self, untold: &mut Untold) -> Result<(), SendError<EventMessage>> {
++        match std::mem::take(&mut untold.steps) {
++            0 => Ok(()),
++            steps => self.tx.send(EventMessage::Ticks(steps)),
++        }
++    }
++}
++
+ #[derive(Debug)]
+ pub enum TrackStateChange {
+     Mode(PlayMode),
+diff --git a/src/driver/tasks/message/mod.rs b/src/driver/tasks/message/mod.rs
+index 1040d43..1c21d65 100644
+--- a/src/driver/tasks/message/mod.rs
++++ b/src/driver/tasks/message/mod.rs
+@@ -19,7 +19,7 @@ use tracing::trace;
+ #[derive(Clone, Debug)]
+ pub struct Interconnect {
+     pub core: Sender<CoreMessage>,
+-    pub events: Sender<EventMessage>,
++    pub events: EventSender,
+     pub mixer: Sender<MixerMessage>,
+ }
+ 
+@@ -36,13 +36,13 @@ impl Interconnect {
+     pub fn restart_volatile_internals(&mut self) {
+         self.poison();
+ 
+-        let (evt_tx, evt_rx) = flume::unbounded();
++        let (evt_tx, evt_rx, clock) = EventSender::channel();
+ 
+         self.events = evt_tx;
+ 
+         spawn(async move {
+             trace!("Event processor restarted.");
+-            super::events::runner(evt_rx).await;
++            super::events::runner(evt_rx, clock).await;
+             trace!("Event processor finished.");
+         });
+ 
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
 index 17e5369..0698107 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
@@ -590,7 +973,7 @@ index 17e5369..0698107 100644
  /// Typically, we mix between a subset of the input packet and the output buf because the 20ms window
  /// straddles packet boundaries. If there's enough space AND 48kHz AND receive f32s, then we use a fast
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..e98c428 100644
+index 25f2599..4b6552d 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -60,7 +60,8 @@ pub struct Mixer {
@@ -683,7 +1066,33 @@ index 25f2599..e98c428 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -507,6 +507,7 @@ impl Mixer {
+@@ -385,6 +385,16 @@ impl Mixer {
+         Ok(())
+     }
+ 
++    /// Steps the clock of the event task.
++    #[inline]
++    pub(crate) fn tick_events(&self) -> Result<()> {
++        if !self.prevent_events {
++            self.interconnect.events.tick()?;
++        }
++
++        Ok(())
++    }
++
+     #[inline]
+     pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
+         let (track, evts, state, handle) = InternalTrack::decompose_track(track);
+@@ -490,7 +500,7 @@ impl Mixer {
+ 
+         // Tick -- receive side also handles removals in same manner after it increments
+         // times etc.
+-        self.fire_event(EventMessage::Tick)?;
++        self.tick_events()?;
+ 
+         Ok(())
+     }
+@@ -507,6 +517,7 @@ impl Mixer {
          }
      }
  
@@ -691,7 +1100,7 @@ index 25f2599..e98c428 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -526,13 +527,7 @@ impl Mixer {
+@@ -526,13 +537,7 @@ impl Mixer {
  
          // Walk over all the audio files, combining into one audio frame according
          // to volume, play state, etc.
@@ -706,7 +1115,7 @@ index 25f2599..e98c428 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,7 +557,10 @@ impl Mixer {
+@@ -562,7 +567,10 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -717,7 +1126,7 @@ index 25f2599..e98c428 100644
                  if self.config.use_softclip {
                      self.soft_clip.apply(
                          &mut self.sample_buffer.samples_mut()
-@@ -617,6 +615,9 @@ impl Mixer {
+@@ -617,6 +625,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -727,7 +1136,7 @@ index 25f2599..e98c428 100644
          let send_buffer = self.sample_buffer.samples();
  
          let conn = self
-@@ -638,26 +639,34 @@ impl Mixer {
+@@ -638,26 +649,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -779,7 +1188,7 @@ index 25f2599..e98c428 100644
          }
  
          let final_payload_size = conn
-@@ -882,3 +891,80 @@ impl Mixer {
+@@ -882,3 +901,80 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -860,6 +1269,25 @@ index 25f2599..e98c428 100644
 +        assert_eq!(prepared_len(&mut mixer), 0);
 +    }
 +}
+diff --git a/src/driver/tasks/mod.rs b/src/driver/tasks/mod.rs
+index ef04898..9b35d4a 100644
+--- a/src/driver/tasks/mod.rs
++++ b/src/driver/tasks/mod.rs
+@@ -34,12 +34,12 @@ pub(crate) fn start(config: Config, rx: Receiver<CoreMessage>, tx: Sender<CoreMe
+ }
+ 
+ fn start_internals(core: Sender<CoreMessage>, config: &Config) -> Interconnect {
+-    let (evt_tx, evt_rx) = flume::unbounded();
++    let (evt_tx, evt_rx, clock) = EventSender::channel();
+     let (mix_tx, mix_rx) = flume::unbounded();
+ 
+     spawn(async move {
+         trace!("Event processor started.");
+-        events::runner(evt_rx).await;
++        events::runner(evt_rx, clock).await;
+         trace!("Event processor finished.");
+     });
+ 
 diff --git a/src/driver/tasks/udp_rx/mod.rs b/src/driver/tasks/udp_rx/mod.rs
 index 2ced1e5..d6b6e1d 100644
 --- a/src/driver/tasks/udp_rx/mod.rs
@@ -1161,6 +1589,59 @@ index c62b871..fbc1dd3 100644
  #[instrument(skip(interconnect, aux))]
  pub(crate) async fn runner(mut interconnect: Interconnect, mut aux: AuxNetwork) {
      trace!("WS thread started.");
+diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
+index 7c36f80..6c20ee8 100644
+--- a/src/driver/test_impls.rs
++++ b/src/driver/test_impls.rs
+@@ -44,7 +44,7 @@ impl Mixer {
+     pub fn mock(handle: Handle, softclip: bool) -> DummyMixer {
+         let (mix_tx, mix_rx) = flume::unbounded();
+         let (core_tx, core_rx) = flume::unbounded();
+-        let (event_tx, event_rx) = flume::unbounded();
++        let (event_tx, event_rx, _) = EventSender::channel();
+ 
+         #[cfg(feature = "receive")]
+         let (udp_receiver_tx, udp_receiver_rx) = flume::unbounded();
+diff --git a/src/events/store.rs b/src/events/store.rs
+index 9e5e943..8a6cbc0 100644
+--- a/src/events/store.rs
++++ b/src/events/store.rs
+@@ -96,6 +96,11 @@ impl EventStore {
+         }
+     }
+ 
++    /// Whether any event waits for a point in time.
++    pub(crate) fn has_timed(&self) -> bool {
++        !self.timed.is_empty()
++    }
++
+     /// Processes all events due up to and including `now`.
+     pub(crate) fn timed_event_ready(&self, now: Duration) -> bool {
+         self.timed.peek().is_some_and(|evt| {
+@@ -173,12 +178,13 @@ impl GlobalEvents {
+ 
+     pub(crate) async fn tick(
+         &mut self,
++        steps: u32,
+         events: &mut [EventStore],
+         states: &mut [TrackState],
+         handles: &mut [TrackHandle],
+     ) {
+         // Global timed events
+-        self.time += TIMESTEP_LENGTH;
++        self.time += TIMESTEP_LENGTH * steps;
+         if self.store.timed_event_ready(self.time) {
+             let global_ctx: Vec<(&TrackState, &TrackHandle)> =
+                 states.iter().zip(handles.iter()).collect();
+@@ -190,7 +196,7 @@ impl GlobalEvents {
+         // Local timed events
+         for (i, state) in states.iter_mut().enumerate() {
+             if state.playing.is_playing() && state.ready == ReadyState::Playable {
+-                state.step_frame();
++                state.step_frames(steps);
+ 
+                 let event_store = events
+                     .get_mut(i)
 diff --git a/src/info.rs b/src/info.rs
 index 809fb3a..2a90ee1 100644
 --- a/src/info.rs
@@ -1529,10 +2010,19 @@ index 16fe0fe..770672a 100644
      use crate::{
          driver::Driver,
 diff --git a/src/tracks/state.rs b/src/tracks/state.rs
-index 3f2bb65..1ec18d3 100644
+index 3f2bb65..df85209 100644
 --- a/src/tracks/state.rs
 +++ b/src/tracks/state.rs
-@@ -37,7 +37,7 @@ impl TrackState {
+@@ -31,13 +31,13 @@ pub struct TrackState {
+ }
+ 
+ impl TrackState {
+-    pub(crate) fn step_frame(&mut self) {
+-        self.position += TIMESTEP_LENGTH;
+-        self.play_time += TIMESTEP_LENGTH;
++    pub(crate) fn step_frames(&mut self, steps: u32) {
++        self.position += TIMESTEP_LENGTH * steps;
++        self.play_time += TIMESTEP_LENGTH * steps;
      }
  }
  

@@ -385,6 +385,16 @@ impl Mixer {
         Ok(())
     }
 
+    /// Steps the clock of the event task.
+    #[inline]
+    pub(crate) fn tick_events(&self) -> Result<()> {
+        if !self.prevent_events {
+            self.interconnect.events.tick()?;
+        }
+
+        Ok(())
+    }
+
     #[inline]
     pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
         let (track, evts, state, handle) = InternalTrack::decompose_track(track);
@@ -490,7 +500,7 @@ impl Mixer {
 
         // Tick -- receive side also handles removals in same manner after it increments
         // times etc.
-        self.fire_event(EventMessage::Tick)?;
+        self.tick_events()?;
 
         Ok(())
     }

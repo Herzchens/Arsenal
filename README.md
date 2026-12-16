@@ -228,6 +228,9 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - `trun` no longer reads the flags of the first sample as flags of the atom.
   Certain values made it look up a size or duration that was never read, and
   panic.
+- Samples of tracks without a known codec, such as the picture of a video, are
+  not read. They alternate with the sound, so over HTTP every chunk of sound
+  cost a seek backwards and a request of its own.
 
 ## tungstenite 0.26.2+1
 

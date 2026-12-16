@@ -1,0 +1,84 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index d426563..37099db 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2018"
+ rust-version = "1.53"
+ name = "symphonia-codec-aac"
+-version = "0.5.5"
++version = "0.5.5+1"
+ authors = [
+     "Philip Deljanov <philip.deljanov@gmail.com>",
+     "Kostya Shishkov <kostya.shiskov@gmail.com>",
+diff --git a/src/aac/ics/mod.rs b/src/aac/ics/mod.rs
+index 4cdb7ff..23fa4fe 100644
+--- a/src/aac/ics/mod.rs
++++ b/src/aac/ics/mod.rs
+@@ -124,12 +124,11 @@ impl IcsInfo {
+                     debug!("previous window is invalid");
+                 }
+             }
+-            LONG_START_SEQUENCE | EIGHT_SHORT_SEQUENCE => {
++            LONG_START_SEQUENCE | EIGHT_SHORT_SEQUENCE
+                 if (self.window_sequence != EIGHT_SHORT_SEQUENCE)
+-                    && (self.window_sequence != LONG_STOP_SEQUENCE)
+-                {
+-                    debug!("previous window is invalid");
+-                }
++                    && (self.window_sequence != LONG_STOP_SEQUENCE) =>
++            {
++                debug!("previous window is invalid");
+             }
+             _ => {}
+         };
+diff --git a/src/adts.rs b/src/adts.rs
+index ff2504d..167de19 100644
+--- a/src/adts.rs
++++ b/src/adts.rs
+@@ -43,7 +43,7 @@ impl QueryDescriptor for AdtsReader {
+             "Audio Data Transport Stream (native AAC)",
+             &["aac"],
+             &["audio/aac"],
+-            &[&[0xff, 0xf1]]
++            &[&[0xff, 0xf1], &[0xff, 0xf9]]
+         )]
+     }
+ 
+@@ -67,7 +67,8 @@ impl AdtsHeader {
+     fn sync<B: ReadBytes>(reader: &mut B) -> Result<()> {
+         let mut sync = 0u16;
+ 
+-        while sync != 0xfff1 {
++        // The fourth last bit is set for MPEG-2 and clear for MPEG-4.
++        while sync & !0x8 != 0xfff1 {
+             sync = (sync << 8) | u16::from(reader.read_u8()?);
+         }
+ 
+diff --git a/tests/tests.rs b/tests/tests.rs
+index 6f2e3c8..d8ca69c 100644
+--- a/tests/tests.rs
++++ b/tests/tests.rs
+@@ -33,3 +33,22 @@ fn invalid_channels_aac() {
+ 
+     assert!(matches!(err, errors::Error::Unsupported(_)));
+ }
++
++/// A frame without audio, whose second header byte is `id`.
++fn empty_frame(id: u8) -> Vec<u8> {
++    vec![0xff, id, 0x50, 0x80, 0x01, 0x3f, 0xfc, 0x00, 0x00]
++}
++
++#[test]
++fn reads_mpeg_2_and_mpeg_4_frames() {
++    for id in [0xf1, 0xf9] {
++        let data = std::io::Cursor::new([empty_frame(id), empty_frame(id)].concat());
++        let source = MediaSourceStream::new(Box::new(data), Default::default());
++        let mut reader = AdtsReader::try_new(source, &FormatOptions::default()).unwrap();
++        assert_eq!(reader.default_track().unwrap().codec_params.sample_rate, Some(44_100));
++        for ts in [0, 1024] {
++            let packet = reader.next_packet().unwrap();
++            assert_eq!((packet.ts(), packet.buf().len()), (ts, 2), "{:x}", id);
++        }
++    }
++}

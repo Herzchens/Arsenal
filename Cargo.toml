@@ -6,6 +6,7 @@ members = [
     "crates/davey",
     "crates/serenity",
     "crates/songbird",
+    "crates/symphonia-codec-aac",
     "crates/symphonia-core",
     "crates/symphonia-format-isomp4",
 ]
@@ -17,6 +18,7 @@ davey = { path = "crates/davey" }
 serenity = { path = "crates/serenity" }
 songbird = { path = "crates/songbird" }
 reqwest = { path = "crates/reqwest" }
+symphonia-codec-aac = { path = "crates/symphonia-codec-aac" }
 symphonia-core = { path = "crates/symphonia-core" }
 symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }
 tungstenite = { path = "crates/tungstenite" }

@@ -527,13 +527,7 @@ impl Mixer {
 
         // Walk over all the audio files, combining into one audio frame according
         // to volume, play state, etc.
-        let mut mix_len = {
-            let out = self.mix_tracks(packet);
-
-            self.sample_buffer.copy_interleaved_typed(&self.symph_mix);
-
-            out
-        };
+        let mut mix_len = self.mix_tracks(packet);
 
         if self.muted {
             mix_len = MixType::MixedPcm(0);
@@ -563,7 +557,10 @@ impl Mixer {
         } else {
             self.silence_frames = 5;
 
+            // Not for an Opus frame that passes through: it has no samples.
             if let MixType::MixedPcm(n) = mix_len {
+                self.sample_buffer.copy_interleaved_typed(&self.symph_mix);
+
                 if self.config.use_softclip {
                     self.soft_clip.apply(
                         &mut self.sample_buffer.samples_mut()

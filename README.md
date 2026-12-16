@@ -173,6 +173,10 @@ frames, such as DAVE commits, still get their whole length.
 The mixer builds its Opus encoder (48 KiB) for the first frame it mixes, so a
 call that only passes Opus through has none.
 
+Scheduling: an overloaded worker sends the packets of the current tick before it
+gives a mixer away. It did so in between, and each packet then went out under
+the header of another mixer, or not at all.
+
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
 `yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,

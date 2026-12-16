@@ -180,6 +180,10 @@ the header of another mixer, or not at all.
 Passthrough: the mixer interleaves the samples of a tick only when there are
 any. It copied its empty buffer for every frame of every call.
 
+Events: the task of a call that fires them is told how many steps have passed
+only before another message, or while it has a timed event to check. It was
+woken for every step, fifty times a second in every call, also when idle.
+
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
 `yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 3ed3295..6117f7f 100644
+index 3ed3295..0c4ff8d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -11,6 +11,24 @@ index 3ed3295..6117f7f 100644
  authors = [
      "Alexey Galakhov",
      "Daniel Abramov",
+@@ -127,7 +127,7 @@ optional = true
+ package = "native-tls"
+ 
+ [dependencies.rand]
+-version = "0.9.0"
++version = "0.10"
+ 
+ [dependencies.rustls]
+ version = "0.23.0"
+@@ -144,7 +144,7 @@ version = "1.0"
+ optional = true
+ 
+ [dependencies.sha1]
+-version = "0.10"
++version = "0.11"
+ optional = true
+ 
+ [dependencies.thiserror]
 diff --git a/src/protocol/frame/mod.rs b/src/protocol/frame/mod.rs
 index 782499a..86f8e64 100644
 --- a/src/protocol/frame/mod.rs

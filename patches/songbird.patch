@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..b742b95 100644
+index 54e4515..c9ddc8a 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -4,8 +4,6 @@ use nohash_hasher::{BuildNoHashHasher, IntMap};
@@ -682,7 +682,7 @@ index 54e4515..b742b95 100644
          assert_eq!(sched.worker_threads(), 0);
      }
  
-+    #[tokio::test]
++    #[tokio::test(start_paused = true)]
 +    async fn a_scheduler_without_mixers_does_not_tick() {
 +        let (mut core, tx) = Idle::new(Config::default());
 +        let mut timer = tokio::time::interval(TIMESTEP_LENGTH);

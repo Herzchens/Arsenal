@@ -249,7 +249,7 @@ mod test {
         assert_eq!(sched.worker_threads(), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_scheduler_without_mixers_does_not_tick() {
         let (mut core, tx) = Idle::new(Config::default());
         let mut timer = tokio::time::interval(TIMESTEP_LENGTH);

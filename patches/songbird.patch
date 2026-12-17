@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..2887006 100644
+index 54e4515..507c86a 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -4,8 +4,6 @@ use nohash_hasher::{BuildNoHashHasher, IntMap};
@@ -636,7 +636,19 @@ index 54e4515..2887006 100644
  use super::*;
  
  const THREAD_CULL_TIMER: Duration = Duration::from_secs(60);
-@@ -99,7 +97,7 @@ impl Idle {
+@@ -66,7 +64,11 @@ impl Idle {
+     /// Idle mixers spawn an async task each to forward their `MixerMessage`s
+     /// on to this task to be handled by 1). These tasks self-terminate if a
+     /// message would make a mixer `now_live`.
++    ///
++    /// Without a mixer or worker there is nothing to tick, and this only waits
++    /// for messages.
+     async fn run_once(&mut self, interval: &mut Interval) -> bool {
++        let ticking = !(self.tasks.is_empty() && self.workers.is_empty());
+         tokio::select! {
+             biased;
+             msg = self.rx.recv_async() => match msg {
+@@ -99,7 +101,7 @@ impl Idle {
                                  }
                              },
                              Ok(false) => {},
@@ -645,7 +657,49 @@ index 54e4515..2887006 100644
                          }
                      } else {
                          info!("Received post-cull message for {id:?}, discarding.");
-@@ -309,6 +307,7 @@ mod test {
+@@ -115,7 +117,7 @@ impl Idle {
+                     return false;
+                 },
+             },
+-            _ = interval.tick() => {
++            _ = interval.tick(), if ticking => {
+                 // TODO: store keepalive sends in another data structure so
+                 // we don't check every task every 20ms.
+                 //
+@@ -149,6 +151,11 @@ impl Idle {
+             }
+         }
+ 
++        // The ticks slept through are not owed to the first mixer.
++        if !ticking {
++            interval.reset();
++        }
++
+         true
+     }
+ 
+@@ -242,6 +249,20 @@ mod test {
+         assert_eq!(sched.worker_threads(), 0);
+     }
+ 
++    #[tokio::test(start_paused = true)]
++    async fn a_scheduler_without_mixers_does_not_tick() {
++        let (mut core, tx) = Idle::new(Config::default());
++        let mut timer = tokio::time::interval(TIMESTEP_LENGTH);
++        let turn = tokio::time::timeout(5 * TIMESTEP_LENGTH, core.run_once(&mut timer));
++        assert!(turn.await.is_err(), "nothing to do, and yet it woke up");
++
++        let (stats, _answer) = flume::bounded(1);
++        tx.send(SchedulerMessage::GetStats(stats)).unwrap();
++        assert!(core.run_once(&mut timer).await);
++        let next = tokio::time::timeout(TIMESTEP_LENGTH / 2, timer.tick());
++        assert!(next.await.is_err(), "the missed ticks came at once");
++    }
++
+     #[tokio::test]
+     async fn active_mixers_spawn_threads() {
+         let config = Config {
+@@ -309,6 +330,7 @@ mod test {
                  last_cost: None,
                  cull_handle: None,
              };
@@ -653,7 +707,7 @@ index 54e4515..2887006 100644
              core.stats.add_idle_mixer();
              core.stats.move_mixer_to_live();
              worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
-@@ -330,6 +329,9 @@ mod test {
+@@ -330,6 +352,9 @@ mod test {
              assert!(core.run_once(&mut timer).await);
          }
  

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..9cc01fa 100644
+index e3bf0c2..2a1b115 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -19,7 +19,7 @@ index e3bf0c2..9cc01fa 100644
  documentation = "https://docs.rs/songbird"
  readme = "README.md"
  keywords = [
-@@ -48,9 +47,17 @@ rustdoc-args = [
+@@ -48,42 +47,42 @@ rustdoc-args = [
  
  [features]
  builtin-queue = []
@@ -37,7 +37,19 @@ index e3bf0c2..9cc01fa 100644
      "rustls",
      "serenity",
      "tungstenite",
-@@ -70,15 +77,10 @@ driver = [
+ ]
+ driver = [
+-    "dep:aead",
+     "dep:aes-gcm",
+     "dep:async-trait",
+     "dep:opus2",
+     "dep:byteorder",
+     "dep:bytes",
+     "dep:chacha20poly1305",
+-    "dep:crypto-common",
+     "dep:davey",
+     "dep:discortp",
+     "dep:flume",
      "dep:nohash-hasher",
      "dep:parking_lot",
      "dep:rand",
@@ -53,7 +65,12 @@ index e3bf0c2..9cc01fa 100644
      "dep:symphonia",
      "dep:symphonia-core",
      "dep:tokio",
-@@ -95,6 +97,10 @@ driver = [
+     "dep:tokio-util",
+-    "dep:typenum",
+     "dep:url",
+     "dep:uuid",
+     "tokio?/fs",
+@@ -95,6 +94,10 @@ driver = [
      "tokio?/sync",
      "tokio?/time",
  ]
@@ -64,7 +81,7 @@ index e3bf0c2..9cc01fa 100644
  full-doc = [
      "default",
      "tungstenite",
-@@ -111,20 +117,24 @@ gateway = [
+@@ -111,20 +114,24 @@ gateway = [
      "tokio?/sync",
      "tokio?/time",
  ]
@@ -97,7 +114,39 @@ index e3bf0c2..9cc01fa 100644
  rustls = [
      "reqwest?/rustls-tls",
      "serenity?/rustls_backend",
-@@ -180,12 +190,9 @@ version = "6.1.0"
+@@ -146,13 +153,11 @@ name = "songbird"
+ path = "src/lib.rs"
+ bench = false
+ 
+-[dependencies.aead]
+-version = "0.5.2"
+-optional = true
+-
+ [dependencies.aes-gcm]
+-version = "0.10.3"
++version = "0.11.1"
++features = ["aes"]
+ optional = true
++default-features = false
+ 
+ [dependencies.async-trait]
+ version = "0.1"
+@@ -167,25 +172,18 @@ version = "1"
+ optional = true
+ 
+ [dependencies.chacha20poly1305]
+-version = "0.10.1"
+-optional = true
+-
+-[dependencies.crypto-common]
+-version = "0.1"
+-features = ["std"]
++version = "0.11.0"
+ optional = true
++default-features = false
+ 
+ [dependencies.dashmap]
+ version = "6.1.0"
  optional = true
  
  [dependencies.davey]
@@ -111,7 +160,7 @@ index e3bf0c2..9cc01fa 100644
  [dependencies.discortp]
  version = "0.6"
  features = [
-@@ -196,15 +203,14 @@ features = [
+@@ -196,15 +194,14 @@ features = [
  optional = true
  default-features = false
  
@@ -129,7 +178,16 @@ index e3bf0c2..9cc01fa 100644
  
  [dependencies.futures]
  version = "0.3"
-@@ -238,7 +244,7 @@ optional = true
+@@ -228,7 +225,7 @@ optional = true
+ version = "1"
+ 
+ [dependencies.rand]
+-version = "0.9"
++version = "0.10"
+ optional = true
+ 
+ [dependencies.reqwest]
+@@ -238,7 +235,7 @@ optional = true
  default-features = false
  
  [dependencies.ringbuf]
@@ -138,7 +196,7 @@ index e3bf0c2..9cc01fa 100644
  optional = true
  
  [dependencies.rubato]
-@@ -254,14 +260,14 @@ version = "1"
+@@ -254,14 +251,14 @@ version = "1"
  features = ["derive"]
  
  [dependencies.serde-aux]
@@ -155,7 +213,16 @@ index e3bf0c2..9cc01fa 100644
  features = [
      "voice",
      "gateway",
-@@ -324,9 +330,6 @@ optional = true
+@@ -274,7 +271,7 @@ version = "0.3"
+ optional = true
+ 
+ [dependencies.socket2]
+-version = "0.5"
++version = "0.6"
+ optional = true
+ 
+ [dependencies.stream_lib]
+@@ -324,9 +321,6 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -164,6 +231,17 @@ index e3bf0c2..9cc01fa 100644
 -
  [dependencies.twilight-gateway]
  version = ">= 0.16.0, <= 0.17"
+ optional = true
+@@ -337,10 +331,6 @@ version = ">= 0.16.0, <= 0.17"
+ optional = true
+ default-features = false
+ 
+-[dependencies.typenum]
+-version = "1.17.0"
+-optional = true
+-
+ [dependencies.url]
+ version = "2"
  optional = true
 diff --git b/LICENSE.md b/LICENSE.md
 new file mode 100644
@@ -403,10 +481,47 @@ index bc06c07..efd9a2c 100644
  
          Ok(Connection {
 diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
-index 78df425..1521eb5 100644
+index 78df425..f0a0442 100644
 --- a/src/driver/crypto.rs
 +++ b/src/driver/crypto.rs
-@@ -318,9 +318,12 @@ impl From<&Cipher> for EncryptionAlgorithm {
+@@ -1,11 +1,17 @@
+ //! Encryption schemes supported by Discord's secure RTP negotiation.
+ #[cfg(any(feature = "receive", test))]
+ use super::tasks::error::Error as InternalError;
+-use aead::AeadCore;
+-use aes_gcm::{AeadInPlace, Aes256Gcm, Error as CryptoError};
++use aes_gcm::{
++    aead::array::typenum::Unsigned,
++    aes::cipher::InvalidLength,
++    AeadCore,
++    AeadInOut,
++    Aes256Gcm,
++    Error as CryptoError,
++    KeyInit,
++};
+ use byteorder::{NetworkEndian, WriteBytesExt};
+ use chacha20poly1305::XChaCha20Poly1305;
+-use crypto_common::{InvalidLength, KeyInit};
+ #[cfg(feature = "receive")]
+ use discortp::rtcp::MutableRtcpPacket;
+ use discortp::MutablePacket;
+@@ -15,7 +21,6 @@ use discortp::{
+     Packet,
+ };
+ use std::{num::Wrapping, str::FromStr};
+-use typenum::Unsigned;
+ 
+ use crate::error::ConnectionError;
+ 
+@@ -160,7 +165,6 @@ impl CryptoMode {
+     /// Returns the nonce length in bytes required by algorithm.
+     #[must_use]
+     pub const fn algorithm_nonce_size(self) -> usize {
+-        use typenum::Unsigned as _;
+         match self {
+             Self::XChaCha20Poly1305 => <XChaCha20Poly1305 as AeadCore>::NonceSize::USIZE, // => 24
+             Self::Aes256Gcm => <Aes256Gcm as AeadCore>::NonceSize::USIZE,                 // => 12
+@@ -318,9 +322,12 @@ impl From<&Cipher> for EncryptionAlgorithm {
      }
  }
  
@@ -419,6 +534,95 @@ index 78df425..1521eb5 100644
      Aes256Gcm(Box<Aes256Gcm>),
  }
  
+@@ -372,14 +379,14 @@ impl Cipher {
+                 let mut nonce = aes_gcm::Nonce::default();
+                 nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
+ 
+-                let tag = aes_gcm.encrypt_in_place_detached(&nonce, header, body)?;
++                let tag = aes_gcm.encrypt_inout_detached(&nonce, header, body.into())?;
+                 post_payload[..tag_size].copy_from_slice(&tag[..]);
+             },
+             Self::XChaCha20Poly1305(cha_cha_poly1305) => {
+                 let mut nonce = chacha20poly1305::XNonce::default();
+                 nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
+ 
+-                let tag = cha_cha_poly1305.encrypt_in_place_detached(&nonce, header, body)?;
++                let tag = cha_cha_poly1305.encrypt_inout_detached(&nonce, header, body.into())?;
+                 post_payload[..tag_size].copy_from_slice(&tag[..]);
+             },
+         }
+@@ -476,15 +483,19 @@ impl Cipher {
+                 let mut nonce = aes_gcm::Nonce::default();
+                 nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
+ 
+-                let tag = aes_gcm::Tag::from_slice(&post_payload[..tag_size]);
+-                aes_gcm.decrypt_in_place_detached(&nonce, plaintext, body, tag)?;
++                let tag = post_payload[..tag_size]
++                    .try_into()
++                    .map_err(|_| CryptoError)?;
++                aes_gcm.decrypt_inout_detached(&nonce, plaintext, body.into(), tag)?;
+             },
+             Self::XChaCha20Poly1305(cha_cha_poly1305) => {
+                 let mut nonce = chacha20poly1305::XNonce::default();
+                 nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
+ 
+-                let tag = chacha20poly1305::Tag::from_slice(&post_payload[..tag_size]);
+-                cha_cha_poly1305.decrypt_in_place_detached(&nonce, plaintext, body, tag)?;
++                let tag = post_payload[..tag_size]
++                    .try_into()
++                    .map_err(|_| CryptoError)?;
++                cha_cha_poly1305.decrypt_inout_detached(&nonce, plaintext, body.into(), tag)?;
+             },
+         }
+ 
+@@ -547,6 +558,47 @@ mod test {
+         }
+     }
+ 
++    #[test]
++    fn packets_match_another_implementation() {
++        const HEADER: usize = MutableRtpPacket::minimum_packet_size();
++
++        // Made with OpenSSL: an empty header, the payload 1 to 8 and the nonce 01020304.
++        let sealed = [
++            (
++                CryptoMode::Aes256Gcm,
++                [
++                    0xa9, 0xf5, 0x99, 0xd4, 0xd6, 0x01, 0xb2, 0x86, 0xd8, 0x90, 0x8e, 0x7a,
++                    0x96, 0x78, 0xb3, 0x2d, 0x92, 0xff, 0xca, 0x9d, 0x6d, 0xb6, 0x49, 0xac,
++                ],
++            ),
++            (
++                CryptoMode::XChaCha20Poly1305,
++                [
++                    0x39, 0x7d, 0x53, 0xe6, 0x86, 0x02, 0xe6, 0x2a, 0xb0, 0xea, 0x7c, 0x58,
++                    0x08, 0xa6, 0x90, 0x4a, 0x41, 0x2d, 0x0f, 0x5e, 0xab, 0xb8, 0xed, 0x9c,
++                ],
++            ),
++        ];
++        for (mode, expected) in sealed {
++            let cipher = mode.cipher_from_key(&[7u8; 32]).unwrap();
++            let mut buf = [0u8; HEADER + 28];
++            buf[HEADER..HEADER + 8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
++            buf[HEADER + 24..].copy_from_slice(&[1, 2, 3, 4]);
++
++            let mut pkt = MutableRtpPacket::new(&mut buf[..]).unwrap();
++            cipher.encrypt_pkt_in_place(&mut pkt, 28).unwrap();
++            assert_eq!(buf[HEADER..HEADER + 24], expected);
++
++            let mut pkt = MutableRtpPacket::new(&mut buf[..]).unwrap();
++            cipher.decrypt_pkt_in_place(&mut pkt, 0).unwrap();
++            assert_eq!(buf[HEADER..HEADER + 8], [1, 2, 3, 4, 5, 6, 7, 8]);
++
++            buf[HEADER + 8] ^= 1;
++            let mut pkt = MutableRtpPacket::new(&mut buf[..]).unwrap();
++            assert!(cipher.decrypt_pkt_in_place(&mut pkt, 0).is_err());
++        }
++    }
++
+     #[test]
+ 
+     fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
 index 54e4515..522585c 100644
 --- a/src/driver/scheduler/idle.rs
@@ -1662,9 +1866,18 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..fbc1dd3 100644
+index c62b871..5e05213 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
+@@ -13,7 +13,7 @@ use crate::{
+     ConnectionInfo,
+ };
+ use flume::Receiver;
+-use rand::{distr::Uniform, Rng};
++use rand::{distr::Uniform, RngExt};
+ use serenity_voice_model::{
+     id::UserId,
+     payload::{
 @@ -31,6 +31,7 @@ use std::{
          atomic::{AtomicU16, Ordering},
          Arc,

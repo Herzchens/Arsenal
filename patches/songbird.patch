@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..820cd6b 100644
+index e3bf0c2..9cc01fa 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -19,33 +19,56 @@ index e3bf0c2..820cd6b 100644
  documentation = "https://docs.rs/songbird"
  readme = "README.md"
  keywords = [
-@@ -51,6 +50,7 @@ builtin-queue = []
+@@ -48,9 +47,17 @@ rustdoc-args = [
+ 
+ [features]
+ builtin-queue = []
++cached-inputs = [
++    "resample",
++    "dep:streamcatcher",
++]
  default = [
++    "cached-inputs",
      "driver",
++    "ffprobe",
      "gateway",
 +    "http-inputs",
++    "resample",
      "rustls",
      "serenity",
      "tungstenite",
-@@ -70,14 +70,12 @@ driver = [
+@@ -70,15 +77,10 @@ driver = [
      "dep:nohash-hasher",
      "dep:parking_lot",
      "dep:rand",
 -    "dep:reqwest",
      "dep:ringbuf",
-     "dep:rubato",
+-    "dep:rubato",
      "dep:rusty_pool",
-     "dep:serde-aux",
+-    "dep:serde-aux",
      "dep:serenity-voice-model",
      "dep:socket2",
 -    "dep:stream_lib",
-     "dep:streamcatcher",
+-    "dep:streamcatcher",
      "dep:symphonia",
      "dep:symphonia-core",
-@@ -112,13 +110,10 @@ gateway = [
+     "dep:tokio",
+@@ -95,6 +97,10 @@ driver = [
+     "tokio?/sync",
      "tokio?/time",
  ]
- internals = ["dep:byteorder"]
++ffprobe = [
++    "driver",
++    "dep:serde-aux",
++]
+ full-doc = [
+     "default",
+     "tungstenite",
+@@ -111,20 +117,24 @@ gateway = [
+     "tokio?/sync",
+     "tokio?/time",
+ ]
+-internals = ["dep:byteorder"]
 -native = [
 -    "reqwest?/native-tls",
 -    "serenity?/native_tls_backend",
@@ -53,6 +76,10 @@ index e3bf0c2..820cd6b 100644
 -    "tokio-tungstenite?/native-tls",
 -    "tokio-websockets?/native-tls",
 -    "twilight-gateway?/native-tls",
++internals = [
++    "cached-inputs",
++    "dep:byteorder",
++]
 +http-inputs = [
 +    "driver",
 +    "dep:reqwest",
@@ -60,7 +87,17 @@ index e3bf0c2..820cd6b 100644
  ]
  receive = [
      "dep:bytes",
-@@ -180,12 +175,9 @@ version = "6.1.0"
+     "discortp?/demux",
+     "discortp?/rtcp",
+ ]
++resample = [
++    "driver",
++    "dep:rubato",
++]
+ rustls = [
+     "reqwest?/rustls-tls",
+     "serenity?/rustls_backend",
+@@ -180,12 +190,9 @@ version = "6.1.0"
  optional = true
  
  [dependencies.davey]
@@ -74,7 +111,25 @@ index e3bf0c2..820cd6b 100644
  [dependencies.discortp]
  version = "0.6"
  features = [
-@@ -238,7 +230,7 @@ optional = true
+@@ -196,15 +203,14 @@ features = [
+ optional = true
+ default-features = false
+ 
+-[dependencies.either]
+-version = "1.9.0"
+-
+ [dependencies.enum-map]
+ version = "2.7.3"
+ 
+ [dependencies.flume]
+ version = "0.11"
++features = ["async"]
+ optional = true
++default-features = false
+ 
+ [dependencies.futures]
+ version = "0.3"
+@@ -238,7 +244,7 @@ optional = true
  default-features = false
  
  [dependencies.ringbuf]
@@ -83,7 +138,7 @@ index e3bf0c2..820cd6b 100644
  optional = true
  
  [dependencies.rubato]
-@@ -254,14 +246,14 @@ version = "1"
+@@ -254,14 +260,14 @@ version = "1"
  features = ["derive"]
  
  [dependencies.serde-aux]
@@ -100,7 +155,7 @@ index e3bf0c2..820cd6b 100644
  features = [
      "voice",
      "gateway",
-@@ -324,9 +316,6 @@ optional = true
+@@ -324,9 +330,6 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -250,10 +305,18 @@ index 9674874..7aebb1d 100644
          self
      }
 diff --git a/src/constants.rs b/src/constants.rs
-index d4197d2..9955527 100644
+index d4197d2..3da4b4d 100644
 --- a/src/constants.rs
 +++ b/src/constants.rs
-@@ -88,10 +88,11 @@ pub const DAVE_MAGIC_MARKER: [u8; 2] = [0xfa, 0xfa];
+@@ -28,6 +28,7 @@ pub const TIMESTEP_LENGTH: Duration = Duration::from_millis(1000 / AUDIO_FRAME_R
+ pub const DEFAULT_BITRATE: Bitrate = Bitrate::Bits(128_000);
+ 
+ /// Number of output samples at 48kHZ to produced when resampling subframes.
++#[cfg(feature = "resample")]
+ pub(crate) const RESAMPLE_OUTPUT_FRAME_SIZE: usize = MONO_FRAME_SIZE / 2;
+ 
+ /// The maximum number of bad frames to allow in an Opus source before blocking passthrough.
+@@ -88,10 +89,11 @@ pub const DAVE_MAGIC_MARKER: [u8; 2] = [0xfa, 0xfa];
  #[cfg(test)]
  #[allow(clippy::doc_markdown, missing_docs)]
  pub mod test_data {
@@ -960,10 +1023,17 @@ index 1040d43..1c21d65 100644
          });
  
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
-index 17e5369..0698107 100644
+index 17e5369..9be1371 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
 +++ b/src/driver/tasks/mixer/mix_logic.rs
-@@ -17,7 +17,7 @@ use super::*;
+@@ -1,4 +1,6 @@
+ use super::*;
++#[cfg(not(feature = "resample"))]
++use symphonia_core::errors::Error as SymphoniaError;
+ 
+ /// Mix a track's audio stream into either the shared mixing buffer, or directly into the output
+ /// packet ("passthrough") when possible.
+@@ -17,7 +19,7 @@ use super::*;
  /// All of the above challenges often happen at once. The rough pipeline in processing is:
  ///
  /// until source end or 20 ms taken:
@@ -972,11 +1042,143 @@ index 17e5369..0698107 100644
  ///
  /// Typically, we mix between a subset of the input packet and the output buf because the 20ms window
  /// straddles packet boundaries. If there's enough space AND 48kHz AND receive f32s, then we use a fast
+@@ -29,6 +31,8 @@ use super::*;
+ /// To avoid needing to hold onto resampled data longer than one mix cycle, we take enough input samples
+ /// to fill a chunk of the mixer (e.g., 10ms == 20ms / 2) so that they will all be used.
+ ///
++/// Without the `resample` feature, a track which is not already at 48 kHz ends with an error.
++///
+ /// This is a fairly annoying piece of code to reason about, mainly because you need to hold so many
+ /// internal positions into: the mix buffer, resample buffers, and previous/current packets
+ /// for a stream.
+@@ -49,6 +53,7 @@ pub fn mix_symph_indiv(
+     mut opus_slot: Option<&mut [u8]>,
+ ) -> (MixType, MixStatus) {
+     let mut samples_written = 0;
++    #[cfg(feature = "resample")]
+     let mut resample_in_progress = false;
+     let mut track_status = MixStatus::Live;
+     let codec_type = input.decoder.codec_params().codec;
+@@ -107,6 +112,7 @@ pub fn mix_symph_indiv(
+ 
+         // Cleanup: failed to get the next packet, but still have to convert and mix scratch.
+         if source_packet.is_none() {
++            #[cfg(feature = "resample")]
+             if resample_in_progress {
+                 // fill up remainder of buf with zeroes, resample, mix
+                 let (chan_c, resampler, rs_out_buf) = local_state.resampler.as_mut().unwrap();
+@@ -166,7 +172,19 @@ pub fn mix_symph_indiv(
+ 
+             local_state.inner_pos += samples_marched;
+             local_state.inner_pos %= pkt_frames;
+-        } else {
++            continue;
++        }
++
++        #[cfg(not(feature = "resample"))]
++        {
++            track_status = MixStatus::Errored(SymphoniaError::Unsupported(
++                "only 48 kHz audio plays without the `resample` feature",
++            ));
++            break;
++        }
++
++        #[cfg(feature = "resample")]
++        {
+             // NOTE: this should NEVER change in one stream.
+             let chan_c = source_packet.spec().channels.count();
+             let (_, resampler, rs_out_buf) = local_state.resampler.get_or_insert_with(|| {
+@@ -349,6 +367,7 @@ where
+     mix_ct
+ }
+ 
++#[cfg(feature = "resample")]
+ #[inline]
+ fn mix_resampled(
+     source: &[Vec<f32>],
+@@ -397,6 +416,7 @@ fn mix_resampled(
+     mix_ct
+ }
+ 
++#[cfg(feature = "resample")]
+ #[inline]
+ pub(crate) fn copy_into_resampler(
+     source: &AudioBufferRef<'_>,
+@@ -419,6 +439,7 @@ pub(crate) fn copy_into_resampler(
+     }
+ }
+ 
++#[cfg(feature = "resample")]
+ #[inline]
+ fn copy_symph_buffer<S>(
+     source: &AudioBuffer<S>,
+@@ -444,3 +465,53 @@ where
+ 
+     len
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{
++        input::{
++            codecs::{get_codec_registry, get_probe},
++            LiveInput,
++            RawAdapter,
++        },
++        test_utils::make_sine,
++    };
++
++    /// Mixes one frame of a stereo sine at the given rate.
++    fn mixed(rate: u32) -> (MixType, MixStatus) {
++        let sine = std::io::Cursor::new(make_sine(STEREO_FRAME_SIZE * 8, true));
++        let Input::Live(input, _) = RawAdapter::new(sine, rate, 2).into() else {
++            unreachable!("a raw adapter is live");
++        };
++        let Ok(LiveInput::Parsed(mut parsed)) = input.promote(get_codec_registry(), get_probe())
++        else {
++            panic!("a raw adapter always parses");
++        };
++        let spec = SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo);
++        let mut mix = AudioBuffer::<f32>::new(MONO_FRAME_SIZE as u64, spec);
++        mix.render_reserved(Some(MONO_FRAME_SIZE));
++        let mut scratch = AudioBuffer::<f32>::new(MONO_FRAME_SIZE as u64, spec);
++        let mut state = DecodeState::default();
++        mix_symph_indiv(&mut mix, &mut scratch, &mut parsed, &mut state, 1.0, None)
++    }
++
++    #[test]
++    fn audio_at_the_output_rate_is_mixed() {
++        let (mixed, status) = mixed(SAMPLE_RATE_RAW as u32);
++        assert_eq!(mixed, MixType::MixedPcm(MONO_FRAME_SIZE));
++        assert!(matches!(status, MixStatus::Live));
++    }
++
++    #[test]
++    fn other_rates_are_resampled_or_refused() {
++        let (mixed, status) = mixed(44_100);
++        if cfg!(feature = "resample") {
++            assert_eq!(mixed, MixType::MixedPcm(MONO_FRAME_SIZE));
++            assert!(matches!(status, MixStatus::Live));
++        } else {
++            assert_eq!(mixed, MixType::MixedPcm(0));
++            assert!(matches!(status, MixStatus::Errored(_)));
++        }
++    }
++}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..4b6552d 100644
+index 25f2599..b2ec327 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
-@@ -60,7 +60,8 @@ pub struct Mixer {
+@@ -31,6 +31,7 @@ use discortp::{
+ use flume::{Receiver, SendError, Sender, TryRecvError};
+ use opus2::{Application as CodingMode, Bitrate, Encoder as OpusEncoder, SoftClip};
+ use rand::random;
++#[cfg(feature = "resample")]
+ use rubato::{FftFixedOut, Resampler};
+ use std::{
+     io::Write,
+@@ -60,7 +61,8 @@ pub struct Mixer {
      pub conn_active: Option<MixerConnection>,
      pub deadline: Instant,
      pub disposer: DisposalThread,
@@ -986,7 +1188,7 @@ index 25f2599..4b6552d 100644
      pub interconnect: Interconnect,
      pub mix_rx: Receiver<MixerMessage>,
      pub muted: bool,
-@@ -104,8 +105,6 @@ impl Mixer {
+@@ -104,8 +106,6 @@ impl Mixer {
          config: Config,
      ) -> Self {
          let bitrate = DEFAULT_BITRATE;
@@ -995,7 +1197,7 @@ index 25f2599..4b6552d 100644
          let soft_clip = SoftClip::new(config.mix_mode.to_opus());
  
          let keepalive_packet = [0u8; MutableKeepalivePacket::minimum_packet_size()];
-@@ -147,7 +146,7 @@ impl Mixer {
+@@ -147,7 +147,7 @@ impl Mixer {
              conn_active: None,
              deadline,
              disposer,
@@ -1004,7 +1206,7 @@ index 25f2599..4b6552d 100644
              interconnect,
              mix_rx,
              muted: false,
-@@ -175,7 +174,23 @@ impl Mixer {
+@@ -175,7 +175,23 @@ impl Mixer {
      }
  
      fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<()> {
@@ -1029,7 +1231,7 @@ index 25f2599..4b6552d 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -291,13 +306,7 @@ impl Mixer {
+@@ -291,13 +307,7 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -1044,7 +1246,7 @@ index 25f2599..4b6552d 100644
  
                      let sl = new_config.mix_mode.symph_layout();
                      self.sample_buffer = SampleBuffer::<f32>::new(
-@@ -333,18 +342,9 @@ impl Mixer {
+@@ -333,18 +343,9 @@ impl Mixer {
  
                  Ok(())
              },
@@ -1066,7 +1268,7 @@ index 25f2599..4b6552d 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,6 +385,16 @@ impl Mixer {
+@@ -385,6 +386,16 @@ impl Mixer {
          Ok(())
      }
  
@@ -1083,7 +1285,7 @@ index 25f2599..4b6552d 100644
      #[inline]
      pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
          let (track, evts, state, handle) = InternalTrack::decompose_track(track);
-@@ -490,7 +500,7 @@ impl Mixer {
+@@ -490,7 +501,7 @@ impl Mixer {
  
          // Tick -- receive side also handles removals in same manner after it increments
          // times etc.
@@ -1092,7 +1294,7 @@ index 25f2599..4b6552d 100644
  
          Ok(())
      }
-@@ -507,6 +517,7 @@ impl Mixer {
+@@ -507,6 +518,7 @@ impl Mixer {
          }
      }
  
@@ -1100,7 +1302,7 @@ index 25f2599..4b6552d 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -526,13 +537,7 @@ impl Mixer {
+@@ -526,13 +538,7 @@ impl Mixer {
  
          // Walk over all the audio files, combining into one audio frame according
          // to volume, play state, etc.
@@ -1115,7 +1317,7 @@ index 25f2599..4b6552d 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,7 +567,10 @@ impl Mixer {
+@@ -562,7 +568,10 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -1126,7 +1328,7 @@ index 25f2599..4b6552d 100644
                  if self.config.use_softclip {
                      self.soft_clip.apply(
                          &mut self.sample_buffer.samples_mut()
-@@ -617,6 +625,9 @@ impl Mixer {
+@@ -617,6 +626,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -1136,7 +1338,7 @@ index 25f2599..4b6552d 100644
          let send_buffer = self.sample_buffer.samples();
  
          let conn = self
-@@ -638,26 +649,34 @@ impl Mixer {
+@@ -638,26 +650,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -1188,7 +1390,7 @@ index 25f2599..4b6552d 100644
          }
  
          let final_payload_size = conn
-@@ -882,3 +901,80 @@ impl Mixer {
+@@ -882,3 +902,80 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -1269,6 +1471,46 @@ index 25f2599..4b6552d 100644
 +        assert_eq!(prepared_len(&mut mixer), 0);
 +    }
 +}
+diff --git a/src/driver/tasks/mixer/state.rs b/src/driver/tasks/mixer/state.rs
+index 74c0019..89ac967 100644
+--- a/src/driver/tasks/mixer/state.rs
++++ b/src/driver/tasks/mixer/state.rs
+@@ -5,6 +5,7 @@ use crate::{
+     tracks::{ReadyState, SeekRequest},
+ };
+ use flume::Receiver;
++#[cfg(feature = "resample")]
+ use rubato::FftFixedOut;
+ use std::time::Instant;
+ 
+@@ -57,6 +58,7 @@ pub struct PreparingInfo {
+ 
+ pub struct DecodeState {
+     pub inner_pos: usize,
++    #[cfg(feature = "resample")]
+     pub resampler: Option<(usize, FftFixedOut<f32>, Vec<Vec<f32>>)>,
+     pub passthrough: Passthrough,
+     pub passthrough_violations: u8,
+@@ -65,7 +67,10 @@ pub struct DecodeState {
+ impl DecodeState {
+     pub fn reset(&mut self) {
+         self.inner_pos = 0;
+-        self.resampler = None;
++        #[cfg(feature = "resample")]
++        {
++            self.resampler = None;
++        }
+     }
+ 
+     pub fn record_and_check_passthrough_strike_final(&mut self, fatal: bool) -> bool {
+@@ -82,6 +87,7 @@ impl Default for DecodeState {
+     fn default() -> Self {
+         Self {
+             inner_pos: 0,
++            #[cfg(feature = "resample")]
+             resampler: None,
+             passthrough: Passthrough::Inactive,
+             passthrough_violations: 0,
 diff --git a/src/driver/tasks/mod.rs b/src/driver/tasks/mod.rs
 index ef04898..9b35d4a 100644
 --- a/src/driver/tasks/mod.rs
@@ -1590,10 +1832,26 @@ index c62b871..fbc1dd3 100644
  pub(crate) async fn runner(mut interconnect: Interconnect, mut aux: AuxNetwork) {
      trace!("WS thread started.");
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
-index 7c36f80..6c20ee8 100644
+index 7c36f80..2eead09 100644
 --- a/src/driver/test_impls.rs
 +++ b/src/driver/test_impls.rs
-@@ -44,7 +44,7 @@ impl Mixer {
+@@ -8,13 +8,14 @@ use super::{
+ use crate::{
+     constants::*,
+     input::{
+-        cached::Compressed,
+         codecs::{get_codec_registry, get_probe},
+         RawAdapter,
+     },
+     test_utils,
+     tracks::LoopState,
+ };
++#[cfg(feature = "cached-inputs")]
++use crate::input::cached::Compressed;
+ use flume::Receiver;
+ use std::{
+     io::Cursor,
+@@ -44,7 +45,7 @@ impl Mixer {
      pub fn mock(handle: Handle, softclip: bool) -> DummyMixer {
          let (mix_tx, mix_rx) = flume::unbounded();
          let (core_tx, core_rx) = flume::unbounded();
@@ -1602,6 +1860,14 @@ index 7c36f80..6c20ee8 100644
  
          #[cfg(feature = "receive")]
          let (udp_receiver_tx, udp_receiver_rx) = flume::unbounded();
+@@ -166,6 +167,7 @@ impl Mixer {
+         out
+     }
+ 
++    #[cfg(feature = "cached-inputs")]
+     #[must_use]
+     pub fn test_with_opus(handle: &Handle) -> DummyMixer {
+         // should add a single opus-based track.
 diff --git a/src/events/store.rs b/src/events/store.rs
 index 9e5e943..8a6cbc0 100644
 --- a/src/events/store.rs
@@ -1698,6 +1964,16 @@ index 81f01af..2c95542 100644
              author: Some(env!("CARGO_PKG_AUTHORS").into()),
          },
      };
+diff --git a/src/input/adapters/mod.rs b/src/input/adapters/mod.rs
+index 1dab4cc..51a007e 100644
+--- a/src/input/adapters/mod.rs
++++ b/src/input/adapters/mod.rs
+@@ -1,4 +1,5 @@
+ mod async_adapter;
++#[cfg(feature = "cached-inputs")]
+ pub mod cached;
+ mod child;
+ mod raw_adapter;
 diff --git a/src/input/codecs/opus.rs b/src/input/codecs/opus.rs
 index cf2c11b..7ac6a31 100644
 --- a/src/input/codecs/opus.rs
@@ -1854,6 +2130,30 @@ index ea2a667..1c3699d 100644
 +        state.position.abs_diff(target_time) < Duration::from_millis(100)
      );
  }
+diff --git a/src/input/metadata/mod.rs b/src/input/metadata/mod.rs
+index 6501980..36f218f 100644
+--- a/src/input/metadata/mod.rs
++++ b/src/input/metadata/mod.rs
+@@ -1,9 +1,11 @@
+ //! Metadata formats specific to [`crate::input::Compose`] types.
+ 
++#[cfg(feature = "ffprobe")]
+ use crate::error::JsonError;
+ use std::time::Duration;
+ use symphonia_core::{meta::Metadata as ContainerMetadata, probe::ProbedMetadata};
+ 
++#[cfg(feature = "ffprobe")]
+ pub(crate) mod ffprobe;
+ mod ytdl;
+ pub use ytdl::Output as YoutubeDlOutput;
+@@ -51,6 +53,7 @@ pub struct AuxMetadata {
+ 
+ impl AuxMetadata {
+     /// Extract metadata and details from the output of `ffprobe -of json`.
++    #[cfg(feature = "ffprobe")]
+     pub fn from_ffprobe_json(value: &mut [u8]) -> Result<Self, JsonError> {
+         let output: ffprobe::Output = serde_json::from_slice(value)?;
+ 
 diff --git a/src/input/metadata/ytdl.rs b/src/input/metadata/ytdl.rs
 index 3a43bde..08c8212 100644
 --- a/src/input/metadata/ytdl.rs
@@ -1868,10 +2168,10 @@ index 3a43bde..08c8212 100644
  pub struct Output {
      /// The main artist.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4f68264..bcdf8fb 100644
+index 4f68264..ba390e9 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -12,9 +12,11 @@
+@@ -12,21 +12,23 @@
  //! ## Common sources
  //! * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
  //! * [`File`] offers a lazy way to open local audio files,
@@ -1886,7 +2186,32 @@ index 4f68264..bcdf8fb 100644
  //!
  //! ## Adapters
  //! Songbird includes several adapters to make developing your own inputs easier:
-@@ -86,16 +88,21 @@ use tokio::runtime::Handle as TokioHandle;
+-//! * [`cached::*`], which allow seeking and shared caching of an input stream (storing
+-//!   it in memory in a variety of formats),
++//! * `cached::*`, which allow seeking and shared caching of an input stream (storing
++//!   it in memory in a variety of formats), with the `cached-inputs` feature,
+ //! * [`ChildContainer`] for managing audio given by a process chain,
+ //! * [`RawAdapter`], for feeding in a synchronous `f32`-PCM stream, and
+ //! * [`AsyncAdapterStream`], for passing bytes from an `AsyncRead` (`+ AsyncSeek`) stream
+ //!   into the mixer.
+ //!
+ //! ## Opus frame passthrough.
+-//! Some sources, such as [`Compressed`] or any WebM/Opus/DCA file, support
++//! Some sources, such as `cached::Compressed` or any WebM/Opus/DCA file, support
+ //! direct frame passthrough to the driver. This lets you directly send the
+ //! audio data you have *without decoding, re-encoding, or mixing*. In many
+ //! cases, this can greatly reduce the CPU cost required by the driver.
+@@ -42,9 +44,7 @@
+ //!
+ //! [symphonia]: https://docs.rs/symphonia
+ //! [`Read`]: https://doc.rust-lang.org/std/io/trait.Read.html
+-//! [`Compressed`]: cached::Compressed
+ //! [DCA1]: https://github.com/bwmarrin/dca
+-//! [`cached::*`]: cached
+ //! [`OpusDecoder`]: codecs::OpusDecoder
+ //! [`DcaReader`]: codecs::DcaReader
+ //! [`RawReader`]: codecs::RawReader
+@@ -86,16 +86,21 @@ use tokio::runtime::Handle as TokioHandle;
  /// This can be created from a wide variety of sources:
  /// * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
  /// * [`File`] offers a lazy way to open local audio files,
@@ -1912,7 +2237,7 @@ index 4f68264..bcdf8fb 100644
  /// # use tokio::runtime;
  /// #
  /// # let basic_rt = runtime::Builder::new_current_thread().enable_io().build().unwrap();
-@@ -113,13 +120,13 @@ use tokio::runtime::Handle as TokioHandle;
+@@ -113,13 +118,13 @@ use tokio::runtime::Handle as TokioHandle;
  /// let mut lazy = YoutubeDl::new(
  ///     reqwest::Client::new(),
  ///     // Referenced under CC BY-NC-SA 3.0 -- https://creativecommons.org/licenses/by-nc-sa/3.0/
@@ -2110,6 +2435,20 @@ index e19b488..bfe455d 100644
 +        assert!(answer.abs_diff(target) < delta);
      }
  }
+diff --git a/src/tracks/looping.rs b/src/tracks/looping.rs
+index f0574ad..a1235f4 100644
+--- a/src/tracks/looping.rs
++++ b/src/tracks/looping.rs
+@@ -23,7 +23,8 @@ impl Default for LoopState {
+     }
+ }
+ 
+-#[cfg(test)]
++// The file these tests play is at 44.1 kHz.
++#[cfg(all(test, feature = "resample"))]
+ mod tests {
+     use super::*;
+     use crate::{
 diff --git a/src/tracks/queue.rs b/src/tracks/queue.rs
 index 16fe0fe..770672a 100644
 --- a/src/tracks/queue.rs

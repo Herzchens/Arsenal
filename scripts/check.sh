@@ -63,7 +63,7 @@ if has songbird; then
     run "$1" -p songbird --features "full-doc$internals"
     echo "== songbird with tws and twilight"
     run "$1" -p songbird --no-default-features \
-        --features "driver,gateway,rustls,tws,twilight,builtin-queue,receive$internals"
+        --features "cached-inputs,ffprobe,driver,gateway,rustls,tws,twilight,builtin-queue,receive$internals"
     # The set Serenya builds with: no default features.
     set_serenity=builder,cache,client,gateway,http,model,rustls_backend,voice
     echo "== serenity and songbird, minimal set"

@@ -47,10 +47,17 @@ rustdoc-args = [
 
 [features]
 builtin-queue = []
+cached-inputs = [
+    "resample",
+    "dep:streamcatcher",
+]
 default = [
+    "cached-inputs",
     "driver",
+    "ffprobe",
     "gateway",
     "http-inputs",
+    "resample",
     "rustls",
     "serenity",
     "tungstenite",
@@ -71,12 +78,9 @@ driver = [
     "dep:parking_lot",
     "dep:rand",
     "dep:ringbuf",
-    "dep:rubato",
     "dep:rusty_pool",
-    "dep:serde-aux",
     "dep:serenity-voice-model",
     "dep:socket2",
-    "dep:streamcatcher",
     "dep:symphonia",
     "dep:symphonia-core",
     "dep:tokio",
@@ -92,6 +96,10 @@ driver = [
     "tokio?/rt",
     "tokio?/sync",
     "tokio?/time",
+]
+ffprobe = [
+    "driver",
+    "dep:serde-aux",
 ]
 full-doc = [
     "default",
@@ -109,7 +117,10 @@ gateway = [
     "tokio?/sync",
     "tokio?/time",
 ]
-internals = ["dep:byteorder"]
+internals = [
+    "cached-inputs",
+    "dep:byteorder",
+]
 http-inputs = [
     "driver",
     "dep:reqwest",
@@ -119,6 +130,10 @@ receive = [
     "dep:bytes",
     "discortp?/demux",
     "discortp?/rtcp",
+]
+resample = [
+    "driver",
+    "dep:rubato",
 ]
 rustls = [
     "reqwest?/rustls-tls",
@@ -188,15 +203,14 @@ features = [
 optional = true
 default-features = false
 
-[dependencies.either]
-version = "1.9.0"
-
 [dependencies.enum-map]
 version = "2.7.3"
 
 [dependencies.flume]
 version = "0.11"
+features = ["async"]
 optional = true
+default-features = false
 
 [dependencies.futures]
 version = "0.3"

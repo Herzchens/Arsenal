@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..507c86a 100644
+index 54e4515..b7d4c4f 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -4,8 +4,6 @@ use nohash_hasher::{BuildNoHashHasher, IntMap};
@@ -666,7 +666,23 @@ index 54e4515..507c86a 100644
                  // TODO: store keepalive sends in another data structure so
                  // we don't check every task every 20ms.
                  //
-@@ -149,6 +151,11 @@ impl Idle {
+@@ -129,10 +131,14 @@ impl Idle {
+                     }
+                 }
+ 
++                // An empty worker waits for a call's next track. With no call
++                // left there is none to wait for.
++                let no_calls = self.tasks.is_empty() && self.stats.live_mixers() == 0;
++
+                 let mut i = 0;
+                 while i < self.workers.len() {
+                     if let Some(then) = self.workers[i].try_mark_empty(now) {
+-                        if now.duration_since(then) >= self.cull_timer {
++                        if no_calls || now.duration_since(then) >= self.cull_timer {
+                             self.workers.swap_remove(i);
+                             continue;
+                         }
+@@ -149,6 +155,11 @@ impl Idle {
              }
          }
  
@@ -678,7 +694,7 @@ index 54e4515..507c86a 100644
          true
      }
  
-@@ -242,6 +249,20 @@ mod test {
+@@ -242,6 +253,20 @@ mod test {
          assert_eq!(sched.worker_threads(), 0);
      }
  
@@ -699,7 +715,52 @@ index 54e4515..507c86a 100644
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -309,6 +330,7 @@ mod test {
+@@ -275,6 +300,44 @@ mod test {
+         );
+     }
+ 
++    #[tokio::test]
++    async fn threads_end_with_the_last_call() {
++        let config = Config::default();
++        let (mut core, tx) = Idle::new(config.clone());
++        let worker = || {
++            Worker::new(
++                WorkerId::new(),
++                config.clone(),
++                tx.clone(),
++                core.stats.clone(),
++            )
++        };
++        let workers = [worker(), worker()];
++        core.workers.extend(workers);
++        let mut timer = tokio::time::interval(TIMESTEP_LENGTH);
++
++        // A call without a track may still want its worker.
++        let ((mixer, _listeners), _track) =
++            Mixer::test_with_float_unending(Handle::current(), false);
++        let call = ParkedMixer {
++            mixer: Box::new(mixer),
++            ssrc: 0,
++            rtp_sequence: 0,
++            rtp_timestamp: 0,
++            park_time: TokInstant::now().into(),
++            last_cost: None,
++            cull_handle: None,
++        };
++        let id = TaskId::new();
++        core.tasks.insert(id, call);
++        assert!(core.run_once(&mut timer).await);
++        assert_eq!(core.workers.len(), 2);
++
++        core.tasks.remove(&id);
++        assert!(core.run_once(&mut timer).await);
++        assert!(core.workers.is_empty());
++    }
++
+     #[tokio::test]
+     async fn excess_threads_are_cleaned_up() {
+         const TEST_TIMER: Duration = Duration::from_millis(500);
+@@ -309,6 +372,7 @@ mod test {
                  last_cost: None,
                  cull_handle: None,
              };
@@ -707,7 +768,7 @@ index 54e4515..507c86a 100644
              core.stats.add_idle_mixer();
              core.stats.move_mixer_to_live();
              worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
-@@ -330,6 +352,9 @@ mod test {
+@@ -330,6 +394,9 @@ mod test {
              assert!(core.run_once(&mut timer).await);
          }
  

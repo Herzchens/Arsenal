@@ -198,6 +198,11 @@ as the pause. It is parked like a call without a track, and a command for one of
 its tracks wakes it. `Scheduler::total_tasks` no longer counts calls that ended
 while parked.
 
+Commands: a worker mixed the next packet right after it sent the last one, so a
+pause, seek or new track was heard 20 to 40 ms later. It now waits until shortly
+before the packet is due, 0 to 20 ms. The more it has to mix, the earlier it
+starts, so a busy worker keeps the whole step for its work.
+
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.
 

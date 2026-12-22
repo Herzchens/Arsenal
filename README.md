@@ -186,6 +186,9 @@ Events: the task of a call that fires them is told how many steps have passed
 only before another message, or while it has a timed event to check. It was
 woken for every step, fifty times a second in every call, also when idle.
 
+Keepalives: a call that was connected long after it was made sent one for every
+five seconds in between, fifty a second. It sends one.
+
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
 `yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,

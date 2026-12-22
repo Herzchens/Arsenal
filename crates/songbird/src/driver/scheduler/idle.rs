@@ -268,6 +268,28 @@ mod test {
     }
 
     #[tokio::test]
+    async fn a_late_connection_does_not_owe_keepalives() {
+        let ((mut mixer, _listeners), _track) =
+            Mixer::test_with_float_unending(Handle::current(), false);
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let conn = mixer.conn_active.as_ref().unwrap();
+        conn.udp_tx.connect(peer.local_addr().unwrap()).unwrap();
+        // The mixer was made long before it was given a connection.
+        let start = TokInstant::now();
+        mixer.keepalive_deadline = start.into();
+        let connected = start + Duration::from_secs(60);
+        for step in 0..10 {
+            let now = connected + step * TIMESTEP_LENGTH;
+            mixer.check_and_send_keepalive(Some(now.into())).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut buffer = [0; 64];
+        let sent = std::iter::from_fn(|| peer.recv(&mut buffer).ok()).count();
+        assert_eq!(sent, 1);
+    }
+
+    #[tokio::test]
     async fn active_mixers_spawn_threads() {
         let config = Config {
             strategy: Mode::default(),

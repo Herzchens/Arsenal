@@ -343,6 +343,8 @@ impl Mixer {
 
                 Ok(())
             },
+            // It is awake by now.
+            MixerMessage::Wake => Ok(()),
             MixerMessage::RebuildEncoder => {
                 self.encoder = None;
                 Ok(())
@@ -391,6 +393,16 @@ impl Mixer {
     pub(crate) fn tick_events(&self) -> Result<()> {
         if !self.prevent_events {
             self.interconnect.events.tick()?;
+        }
+
+        Ok(())
+    }
+
+    /// Steps the clock of the event task by the time since it was last stepped,
+    /// for a mixer that is not looked at in every step.
+    pub(crate) fn tick_events_until(&self, now: Instant) -> Result<()> {
+        if !self.prevent_events {
+            self.interconnect.events.tick_until(now)?;
         }
 
         Ok(())

@@ -185,6 +185,10 @@ any. It copied its empty buffer for every frame of every call.
 Events: the task of a call that fires them is told how many steps have passed
 only before another message, or while it has a timed event to check. It was
 woken for every step, fifty times a second in every call, also when idle.
+The scheduler of the parked calls, those without a track, likewise woke up fifty
+times a second. It now sleeps until a keepalive or a timed event is due, at most
+a second. A timed event that a handler returns, instead of one the driver is
+given, may fire up to a second late the first time.
 
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.

@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..d9b6df9 100644
+index 54e4515..8e8a2b3 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -1,11 +1,9 @@
@@ -940,7 +940,15 @@ index 54e4515..d9b6df9 100644
      #[tokio::test]
      async fn excess_threads_are_cleaned_up() {
          const TEST_TIMER: Duration = Duration::from_millis(500);
-@@ -316,18 +464,17 @@ mod test {
+@@ -309,6 +457,7 @@ mod test {
+                 last_cost: None,
+                 cull_handle: None,
+             };
++            core.stats.add_worker();
+             core.stats.add_idle_mixer();
+             core.stats.move_mixer_to_live();
+             worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
+@@ -316,20 +465,22 @@ mod test {
              core.workers.push(worker);
          }
  
@@ -961,7 +969,13 @@ index 54e4515..d9b6df9 100644
 +            assert!(core.run_once().await);
          }
  
-         assert_eq!(core.stats.worker_threads(), 0);
+-        assert_eq!(core.stats.worker_threads(), 0);
++        // The thread counts itself out once it has seen that it is over.
++        while core.stats.worker_threads() != 1 {
++            tokio::time::sleep(TIMESTEP_LENGTH).await;
++        }
+     }
+ }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
 index 4efcd71..58bfe33 100644
 --- a/src/driver/scheduler/live.rs

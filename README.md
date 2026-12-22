@@ -190,6 +190,9 @@ times a second. It now sleeps until a keepalive or a timed event is due, at most
 a second. A timed event that a handler returns, instead of one the driver is
 given, may fire up to a second late the first time.
 
+A worker thread without a call likewise kept its 20 ms step, for the minute it
+waits for the next track. It now waits for that alone, and starts it at once.
+
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.
 

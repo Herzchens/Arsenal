@@ -6559,19 +6559,20 @@ index 032bb65..b1b3670 100644
  ///     shard_index: 0,
  ///     // the number of shards to initiate (this initiates 0, 1, and 2)
 diff --git a/src/gateway/bridge/shard_runner.rs b/src/gateway/bridge/shard_runner.rs
-index a33bf6c..305ec13 100644
+index a33bf6c..6fcafa7 100644
 --- a/src/gateway/bridge/shard_runner.rs
 +++ b/src/gateway/bridge/shard_runner.rs
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,8 @@
 -use std::borrow::Cow;
  use std::sync::Arc;
++use std::time::Duration;
  
  use futures::channel::mpsc::{self, UnboundedReceiver as Receiver, UnboundedSender as Sender};
 +use futures::StreamExt;
  use tokio::sync::RwLock;
  use tokio_tungstenite::tungstenite;
  use tokio_tungstenite::tungstenite::error::Error as TungsteniteError;
-@@ -21,7 +21,7 @@ use crate::client::dispatch::dispatch_model;
+@@ -21,7 +22,7 @@ use crate::client::dispatch::dispatch_model;
  use crate::client::{Context, EventHandler, RawEventHandler};
  #[cfg(feature = "framework")]
  use crate::framework::Framework;
@@ -6580,7 +6581,7 @@ index a33bf6c..305ec13 100644
  use crate::http::Http;
  use crate::internal::prelude::*;
  use crate::internal::tokio::spawn_named;
-@@ -37,6 +37,8 @@ pub struct ShardRunner {
+@@ -37,6 +38,8 @@ pub struct ShardRunner {
      manager: Arc<ShardManager>,
      // channel to receive messages from the shard manager and dispatches
      runner_rx: Receiver<ShardRunnerMessage>,
@@ -6589,7 +6590,7 @@ index a33bf6c..305ec13 100644
      // channel to send messages to the shard runner from the shard manager
      runner_tx: Sender<ShardRunnerMessage>,
      pub(crate) shard: Shard,
-@@ -56,6 +58,7 @@ impl ShardRunner {
+@@ -56,6 +59,7 @@ impl ShardRunner {
  
          Self {
              runner_rx: rx,
@@ -6597,7 +6598,7 @@ index a33bf6c..305ec13 100644
              runner_tx: tx,
              data: opt.data,
              event_handlers: opt.event_handlers,
-@@ -240,7 +243,7 @@ impl ShardRunner {
+@@ -240,7 +244,7 @@ impl ShardRunner {
                  .client
                  .close(Some(CloseFrame {
                      code: close_code.into(),
@@ -6606,7 +6607,7 @@ index a33bf6c..305ec13 100644
                  }))
                  .await,
          );
-@@ -306,7 +309,7 @@ impl ShardRunner {
+@@ -306,7 +310,7 @@ impl ShardRunner {
                  let reason = reason.unwrap_or_default();
                  let close = CloseFrame {
                      code: code.into(),
@@ -6615,7 +6616,7 @@ index a33bf6c..305ec13 100644
                  };
                  self.shard.client.close(Some(close)).await.is_ok()
              },
-@@ -360,14 +363,20 @@ impl ShardRunner {
+@@ -360,14 +364,20 @@ impl ShardRunner {
      // Returns whether the shard runner is in a state that can continue.
      #[instrument(skip(self))]
      async fn recv(&mut self) -> bool {
@@ -6639,13 +6640,14 @@ index a33bf6c..305ec13 100644
                      warn!(
                          "[ShardRunner {:?}] Sending half DC; restarting",
                          self.shard.shard_info(),
-@@ -389,7 +398,13 @@ impl ShardRunner {
+@@ -389,7 +399,14 @@ impl ShardRunner {
      /// successful.
      #[instrument(skip(self))]
      async fn recv_event(&mut self) -> Result<(Option<Event>, Option<ShardAction>, bool)> {
 -        let gw_event = match self.shard.client.recv_json().await {
++        let wait = self.shard.until_heartbeat();
 +        let Some(gw_event) =
-+            next_input(&mut self.runner_rx, &mut self.shard.client, &mut self.pending).await
++            next_input(&mut self.runner_rx, &mut self.shard.client, &mut self.pending, wait).await
 +        else {
 +            // Handled at the top of the next iteration.
 +            return Ok((None, None, true));
@@ -6654,14 +6656,14 @@ index a33bf6c..305ec13 100644
              Ok(inner) => Ok(inner),
              Err(Error::Tungstenite(TungsteniteError::Io(_))) => {
                  debug!("Attempting to auto-reconnect");
-@@ -486,6 +501,29 @@ impl ShardRunner {
+@@ -486,6 +503,30 @@ impl ShardRunner {
      }
  }
  
-+/// Waits for a message for the shard or an event from the gateway, whichever
-+/// comes first, and returns the event. A message goes to `pending` instead, and
++/// Waits up to `wait` for a message for the shard or an event from the gateway,
++/// whichever comes first, and returns the event. A message goes to `pending` instead, and
 +/// then there is no event. Reading the gateway first delayed every message, a
-+/// voice join among them, by up to the gateway read timeout of 500 ms.
++/// voice join among them, by up to the gateway read timeout.
 +///
 +/// Dropping the gateway read is safe: it is only waiting for the next frame,
 +/// which the stream keeps.
@@ -6669,6 +6671,7 @@ index a33bf6c..305ec13 100644
 +    rx: &mut Receiver<ShardRunnerMessage>,
 +    client: &mut WsClient,
 +    pending: &mut Option<ShardRunnerMessage>,
++    wait: Duration,
 +) -> Option<Result<Option<GatewayEvent>>> {
 +    tokio::select! {
 +        biased;
@@ -6677,21 +6680,21 @@ index a33bf6c..305ec13 100644
 +            *pending = message;
 +            None
 +        },
-+        event = client.recv_json() => Some(event),
++        event = client.recv_json(wait) => Some(event),
 +    }
 +}
 +
  /// Options to be passed to [`ShardRunner::new`].
  pub struct ShardRunnerOptions {
      pub data: Arc<RwLock<TypeMap>>,
-@@ -501,3 +539,48 @@ pub struct ShardRunnerOptions {
+@@ -501,3 +542,63 @@ pub struct ShardRunnerOptions {
      pub cache: Arc<Cache>,
      pub http: Arc<Http>,
  }
 +
 +#[cfg(test)]
 +mod tests {
-+    use std::time::{Duration, Instant};
++    use std::time::Instant;
 +
 +    use super::*;
 +    use crate::model::user::OnlineStatus;
@@ -6722,7 +6725,8 @@ index a33bf6c..305ec13 100644
 +        });
 +        let start = Instant::now();
 +        let mut pending = None;
-+        while let Some(event) = next_input(&mut rx, &mut client, &mut pending).await {
++        let wait = Duration::from_millis(500);
++        while let Some(event) = next_input(&mut rx, &mut client, &mut pending, wait).await {
 +            assert!(matches!(event, Ok(None)), "the gateway sent nothing");
 +        }
 +        let waited = start.elapsed();
@@ -6730,6 +6734,20 @@ index a33bf6c..305ec13 100644
 +        assert!(pending.is_some());
 +        assert!(waited < Duration::from_millis(200), "waited {waited:?}");
 +        drop(send.await);
++        server.abort();
++    }
++
++    /// The runner once woke up twice a second to see whether a heartbeat was
++    /// due.
++    #[tokio::test]
++    async fn a_quiet_gateway_is_left_alone_until_the_next_heartbeat() {
++        let (mut client, server) = silent_gateway().await;
++        let (_tx, mut rx) = mpsc::unbounded();
++        let wait = Duration::from_millis(1500);
++        let start = Instant::now();
++        let event = next_input(&mut rx, &mut client, &mut None, wait).await;
++        assert!(matches!(event, Some(Ok(None))), "the gateway sent nothing");
++        assert!(start.elapsed() >= wait, "woke up after {:?}", start.elapsed());
 +        server.abort();
 +    }
 +}
@@ -6747,10 +6765,20 @@ index d23387d..953136c 100644
      ExpectedHello,
      /// When there was an error sending a heartbeat.
 diff --git a/src/gateway/shard.rs b/src/gateway/shard.rs
-index 259640d..a1879e0 100644
+index 259640d..47ea6af 100644
 --- a/src/gateway/shard.rs
 +++ b/src/gateway/shard.rs
-@@ -312,7 +312,7 @@ impl Shard {
+@@ -24,6 +24,9 @@ use crate::model::gateway::{GatewayIntents, ShardInfo};
+ use crate::model::id::{ApplicationId, GuildId};
+ use crate::model::user::OnlineStatus;
+ 
++/// How long the gateway may take to say Hello.
++const HELLO_TIMEOUT: StdDuration = StdDuration::from_secs(15);
++
+ /// A Shard is a higher-level handler for a websocket connection to Discord's gateway.
+ ///
+ /// The shard allows for sending and receiving messages over the websocket, such as setting the
+@@ -312,7 +315,7 @@ impl Shard {
      #[instrument(skip(self))]
      fn handle_gateway_closed(
          &mut self,
@@ -6759,8 +6787,83 @@ index 259640d..a1879e0 100644
      ) -> Result<Option<ShardAction>> {
          let num = data.map(|d| d.code.into());
          let clean = num == Some(1000);
+@@ -487,7 +490,7 @@ impl Shard {
+     pub async fn do_heartbeat(&mut self) -> bool {
+         let Some(heartbeat_interval) = self.heartbeat_interval else {
+             // No Hello received yet
+-            return self.started.elapsed() < StdDuration::from_secs(15);
++            return self.started.elapsed() < HELLO_TIMEOUT;
+         };
+ 
+         // If a duration of time less than the heartbeat_interval has passed, then don't perform a
+@@ -517,6 +520,18 @@ impl Shard {
+         }
+     }
+ 
++    /// How long [`Self::do_heartbeat`] has nothing to do.
++    #[cfg(feature = "client")]
++    pub(crate) fn until_heartbeat(&self) -> StdDuration {
++        let (since, wait) = match (self.heartbeat_interval, self.last_heartbeat_sent) {
++            (None, _) => (self.started, HELLO_TIMEOUT),
++            (Some(interval), Some(sent)) => (sent, interval),
++            (Some(_), None) => return StdDuration::ZERO,
++        };
++        // It is due once more time than that has passed.
++        (wait + StdDuration::from_millis(1)).saturating_sub(since.elapsed())
++    }
++
+     /// Calculates the heartbeat latency between the shard and the gateway.
+     // Shamelessly stolen from brayzure's commit in eris:
+     // <https://github.com/abalabahaha/eris/commit/0ce296ae9a542bcec0edf1c999ee2d9986bed5a6>
+@@ -773,3 +788,46 @@ async fn connect(base_url: &str) -> Result<WsClient> {
+ 
+     WsClient::connect(url).await
+ }
++
++#[cfg(all(test, feature = "client"))]
++mod tests {
++    use super::*;
++    use crate::model::id::ShardId;
++
++    #[tokio::test]
++    async fn a_heartbeat_is_due_when_the_wait_for_it_is_over() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let url = format!("ws://{}", listener.local_addr().unwrap());
++        let server = tokio::spawn(async move {
++            let (stream, _) = listener.accept().await.unwrap();
++            let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
++            std::future::pending::<()>().await;
++        });
++        let mut shard = Shard::new(
++            Arc::new(Mutex::new(url)),
++            "",
++            ShardInfo::new(ShardId(0), 1),
++            GatewayIntents::empty(),
++            None,
++        )
++        .await
++        .unwrap();
++        let wait = shard.until_heartbeat();
++        assert!(wait > HELLO_TIMEOUT / 2 && wait <= HELLO_TIMEOUT * 2, "{wait:?}");
++
++        shard.heartbeat_interval = Some(StdDuration::from_millis(300));
++        assert_eq!(shard.until_heartbeat(), StdDuration::ZERO, "Hello asks for one at once");
++        for _ in 0..3 {
++            assert!(shard.do_heartbeat().await);
++            shard.last_heartbeat_acknowledged = true;
++            let sent = shard.last_heartbeat_sent.unwrap();
++            let wait = shard.until_heartbeat();
++            assert!(wait > StdDuration::from_millis(100), "{wait:?}");
++            tokio::time::sleep(wait).await;
++            assert!(shard.do_heartbeat().await);
++            shard.last_heartbeat_acknowledged = true;
++            assert!(shard.last_heartbeat_sent.unwrap() > sent, "none was due");
++        }
++        server.abort();
++    }
++}
 diff --git a/src/gateway/ws.rs b/src/gateway/ws.rs
-index 1ecb7bf..99ea284 100644
+index 1ecb7bf..f34a484 100644
 --- a/src/gateway/ws.rs
 +++ b/src/gateway/ws.rs
 @@ -28,6 +28,7 @@ use crate::constants::{self, Opcode};
@@ -6771,7 +6874,7 @@ index 1ecb7bf..99ea284 100644
  use crate::json::from_str;
  use crate::json::to_string;
  #[cfg(feature = "client")]
-@@ -96,6 +97,23 @@ struct WebSocketMessage<'a> {
+@@ -96,28 +97,42 @@ struct WebSocketMessage<'a> {
      d: WebSocketMessageData<'a>,
  }
  
@@ -6794,8 +6897,10 @@ index 1ecb7bf..99ea284 100644
 +
  pub struct WsClient(WebSocketStream<MaybeTlsStream<TcpStream>>);
  
+-#[cfg(feature = "client")]
+-const TIMEOUT: Duration = Duration::from_millis(500);
  #[cfg(feature = "client")]
-@@ -105,11 +123,10 @@ const DECOMPRESSION_MULTIPLIER: usize = 3;
+ const DECOMPRESSION_MULTIPLIER: usize = 3;
  
  impl WsClient {
      pub(crate) async fn connect(url: Url) -> Result<Self> {
@@ -6811,7 +6916,17 @@ index 1ecb7bf..99ea284 100644
          let (stream, _) = connect_async_with_config(url, Some(config), false).await?;
  
          Ok(Self(stream))
-@@ -135,14 +152,14 @@ impl WsClient {
+     }
+ 
+     #[cfg(feature = "client")]
+-    pub(crate) async fn recv_json(&mut self) -> Result<Option<GatewayEvent>> {
+-        let message = match timeout(TIMEOUT, self.0.next()).await {
++    pub(crate) async fn recv_json(&mut self, wait: Duration) -> Result<Option<GatewayEvent>> {
++        let message = match timeout(wait, self.0.next()).await {
+             Ok(Some(Ok(msg))) => msg,
+             Ok(Some(Err(e))) => return Err(e.into()),
+             Ok(None) | Err(_) => return Ok(None),
+@@ -135,14 +150,14 @@ impl WsClient {
                      why
                  })?;
  
@@ -6828,7 +6943,7 @@ index 1ecb7bf..99ea284 100644
                  warn!("Err deserializing text: {why:?}; text: {payload}");
  
                  why
-@@ -157,7 +174,7 @@ impl WsClient {
+@@ -157,7 +172,7 @@ impl WsClient {
      }
  
      pub(crate) async fn send_json(&mut self, value: &impl serde::Serialize) -> Result<()> {
@@ -6837,7 +6952,7 @@ index 1ecb7bf..99ea284 100644
  
          self.0.send(message).await?;
          Ok(())
-@@ -178,7 +195,7 @@ impl WsClient {
+@@ -178,7 +193,7 @@ impl WsClient {
  
      /// Delegate to `WebSocketStream::close`
      #[cfg(feature = "client")]

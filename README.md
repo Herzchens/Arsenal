@@ -193,6 +193,10 @@ given, may fire up to a second late the first time.
 
 A worker thread without a call likewise kept its 20 ms step, for the minute it
 waits for the next track. It now waits for that alone, and starts it at once.
+A call whose tracks are all paused kept its worker ticking as well, for as long
+as the pause. It is parked like a call without a track, and a command for one of
+its tracks wakes it. `Scheduler::total_tasks` no longer counts calls that ended
+while parked.
 
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.

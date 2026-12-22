@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..8e8a2b3 100644
+index 54e4515..fe204fe 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -1,11 +1,9 @@
@@ -696,7 +696,7 @@ index 54e4515..8e8a2b3 100644
          tokio::select! {
              biased;
              msg = self.rx.recv_async() => match msg {
-@@ -77,12 +81,14 @@ impl Idle {
+@@ -77,20 +81,24 @@ impl Idle {
                      mixer.spawn_forwarder(self.tx.clone(), id);
                      self.tasks.insert(id, mixer);
                      self.stats.add_idle_mixer();
@@ -711,7 +711,19 @@ index 54e4515..8e8a2b3 100644
                  },
                  Ok(SchedulerMessage::Do(id, mix_msg)) => {
                      let maybe_live = mix_msg.is_mixer_maybe_live();
-@@ -99,14 +105,16 @@ impl Idle {
+                     if let Some(task) = self.tasks.get_mut(&id) {
+                         match task.handle_message(mix_msg) {
+                             Ok(false) if maybe_live => {
+-                                if task.mixer.tracks.is_empty() {
+-                                    // No tracks, likely due to SetConn.
++                                if task.apply_commands().is_err() {
++                                    self.to_cull.push(id);
++                                } else if task.mixer.is_quiet() {
++                                    // Nothing to play, likely due to SetConn or a pause.
+                                     // Recreate message forwarding task.
+                                     task.spawn_forwarder(self.tx.clone(), id);
+                                 } else {
+@@ -99,14 +107,16 @@ impl Idle {
                                  }
                              },
                              Ok(false) => {},
@@ -729,7 +741,7 @@ index 54e4515..8e8a2b3 100644
                  },
                  Ok(SchedulerMessage::GetStats(tx)) => {
                      _ = tx.send(self.workers.iter().map(Worker::stats).collect());
-@@ -115,24 +123,27 @@ impl Idle {
+@@ -115,24 +125,27 @@ impl Idle {
                      return false;
                  },
              },
@@ -763,7 +775,7 @@ index 54e4515..8e8a2b3 100644
                              self.workers.swap_remove(i);
                              continue;
                          }
-@@ -144,7 +155,11 @@ impl Idle {
+@@ -144,7 +157,11 @@ impl Idle {
          }
  
          for id in self.to_cull.drain(..) {
@@ -776,7 +788,7 @@ index 54e4515..8e8a2b3 100644
                  _ = tx.send_async(()).await;
              }
          }
-@@ -152,6 +167,13 @@ impl Idle {
+@@ -152,6 +169,13 @@ impl Idle {
          true
      }
  
@@ -790,10 +802,12 @@ index 54e4515..8e8a2b3 100644
      /// Promote a task to a live mixer thread.
      fn schedule_mixer(&mut self, mut task: ParkedMixer, id: TaskId, avoid: Option<WorkerId>) {
          if task.send_gateway_speaking().is_ok() {
-@@ -224,9 +246,11 @@ mod test {
+@@ -223,10 +247,12 @@ mod test {
+     use super::*;
      use crate::{
          constants::test_data::FILE_WEBM_TARGET,
-         driver::{tasks::mixer::Mixer, OutputMode},
+-        driver::{tasks::mixer::Mixer, OutputMode},
++        driver::{tasks::mixer::Mixer, OutputMessage, OutputMode, TickMessage},
 +        events::{Event, EventContext, EventHandler},
          input::File,
          Driver,
@@ -802,7 +816,7 @@ index 54e4515..8e8a2b3 100644
      use tokio::runtime::Handle;
  
      #[tokio::test]
-@@ -242,6 +266,93 @@ mod test {
+@@ -242,6 +268,93 @@ mod test {
          assert_eq!(sched.worker_threads(), 0);
      }
  
@@ -896,10 +910,74 @@ index 54e4515..8e8a2b3 100644
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -275,6 +386,43 @@ mod test {
+@@ -275,6 +388,107 @@ mod test {
          );
      }
  
++    /// Whether `count` calls are live soon.
++    async fn are_live(sched: &Scheduler, count: u64) -> bool {
++        for _ in 0..100 {
++            if sched.live_tasks() == count {
++                return true;
++            }
++            tokio::time::sleep(TIMESTEP_LENGTH).await;
++        }
++        false
++    }
++
++    async fn heard(packets: &flume::Receiver<TickMessage<OutputMessage>>) {
++        while !matches!(packets.recv_async().await, Ok(TickMessage::El(_))) {}
++    }
++
++    #[tokio::test]
++    async fn a_paused_call_is_parked_until_it_plays_on() {
++        let sched = Scheduler::new(Config::default());
++        let (tx, packets) = flume::unbounded();
++        let mut driver = Driver::new(
++            DriverConfig::default()
++                .scheduler(sched.clone())
++                .override_connection(Some(OutputMode::Raw(tx))),
++        );
++        let track = driver.play_input(File::new(FILE_WEBM_TARGET).into());
++        assert!(are_live(&sched, 1).await);
++        heard(&packets).await;
++
++        track.pause().unwrap();
++        assert!(are_live(&sched, 0).await, "still ticked while paused");
++        let paused_at = track.get_info().await.unwrap().position;
++
++        // Asking something or a change that is not heard needs no worker.
++        track.set_volume(0.5).unwrap();
++        let info = track.get_info().await.unwrap();
++        assert_eq!((info.volume, info.position), (0.5, paused_at));
++        assert_eq!(sched.live_tasks(), 0);
++
++        packets.drain();
++        track.play().unwrap();
++        assert!(are_live(&sched, 1).await);
++        heard(&packets).await;
++        assert!(track.get_info().await.unwrap().position >= paused_at);
++
++        // Also one that is stopped while it is parked.
++        track.pause().unwrap();
++        assert!(are_live(&sched, 0).await);
++        track.stop().unwrap();
++        while track.get_info().await.is_ok() {
++            tokio::time::sleep(TIMESTEP_LENGTH).await;
++        }
++        assert_eq!((sched.total_tasks(), sched.live_tasks()), (1, 0));
++
++        // The handle does not keep the call.
++        drop(driver);
++        for _ in 0..100 {
++            if sched.total_tasks() == 0 {
++                return;
++            }
++            tokio::time::sleep(TIMESTEP_LENGTH).await;
++        }
++        panic!("the call outlived its driver");
++    }
++
 +    #[tokio::test]
 +    async fn threads_end_with_the_last_call() {
 +        let config = Config::default();
@@ -940,7 +1018,7 @@ index 54e4515..8e8a2b3 100644
      #[tokio::test]
      async fn excess_threads_are_cleaned_up() {
          const TEST_TIMER: Duration = Duration::from_millis(500);
-@@ -309,6 +457,7 @@ mod test {
+@@ -309,6 +523,7 @@ mod test {
                  last_cost: None,
                  cull_handle: None,
              };
@@ -948,7 +1026,7 @@ index 54e4515..8e8a2b3 100644
              core.stats.add_idle_mixer();
              core.stats.move_mixer_to_live();
              worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
-@@ -316,20 +465,22 @@ mod test {
+@@ -316,20 +531,22 @@ mod test {
              core.workers.push(worker);
          }
  
@@ -977,7 +1055,7 @@ index 54e4515..8e8a2b3 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..58bfe33 100644
+index 4efcd71..8039351 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -184,10 +184,29 @@ impl Live {
@@ -1062,6 +1140,24 @@ index 4efcd71..58bfe33 100644
      }
  
      #[inline]
+@@ -401,7 +417,7 @@ impl Live {
+         self.to_cull[idx] = true;
+     }
+ 
+-    /// Check and demote for any tasks without live audio sources who have sent all
++    /// Check and demote for any tasks without playing audio sources who have sent all
+     /// necessary silent frames (or remove dead tasks).
+     ///
+     /// This must occur *after* handling per-track events to prevent erroneously
+@@ -420,7 +436,7 @@ impl Live {
+             assert!(i < self.to_cull.len());
+ 
+             if self.to_cull[i]
+-                || (self.tasks[i].tracks.is_empty() && self.tasks[i].silence_frames == 0)
++                || self.tasks[i].is_quiet()
+                 || !(self.tasks[i].conn_active.is_some() || force_conn)
+             {
+                 self.stats.remove_mixer();
 @@ -750,6 +766,121 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
@@ -1185,7 +1281,7 @@ index 4efcd71..58bfe33 100644
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
 diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
-index 5460df3..cd7031c 100644
+index 5460df3..8b7a0ad 100644
 --- a/src/driver/scheduler/task.rs
 +++ b/src/driver/scheduler/task.rs
 @@ -9,9 +9,10 @@ use rand::random;
@@ -1281,15 +1377,26 @@ index 5460df3..cd7031c 100644
  
          let ka_err = self
              .mixer
-@@ -192,17 +218,37 @@ impl ParkedMixer {
+@@ -192,17 +218,49 @@ impl ParkedMixer {
  
          self.mixer
              .do_rebuilds(events_failure, conn_failure)
 -            .map_err(|_| ())
 +            .map_err(|_| MixerGone)
-     }
- 
--    pub fn send_gateway_speaking(&mut self) -> Result<(), ()> {
++    }
++
++    /// Does what was asked of the tracks, as far as that takes no worker.
++    ///
++    /// # Errors
++    ///
++    /// [`MixerGone`] if the mixer could not rebuild its state.
++    pub fn apply_commands(&mut self) -> Result<(), MixerGone> {
++        let failure = self.mixer.apply_commands().is_err();
++        self.mixer
++            .do_rebuilds(failure, false)
++            .map_err(|_| MixerGone)
++    }
++
 +    /// When this mixer has to be ticked next, at the latest.
 +    #[must_use]
 +    pub fn next_tick(&self, now: Instant) -> Instant {
@@ -1303,8 +1410,9 @@ index 5460df3..cd7031c 100644
 +        } else {
 +            latest
 +        }
-+    }
-+
+     }
+ 
+-    pub fn send_gateway_speaking(&mut self) -> Result<(), ()> {
 +    /// Tells the voice gateway that this mixer is about to speak.
 +    ///
 +    /// # Errors
@@ -1729,20 +1837,30 @@ index 9e464da..8dafbbc 100644
  pub enum TrackStateChange {
      Mode(PlayMode),
 diff --git a/src/driver/tasks/message/mixer.rs b/src/driver/tasks/message/mixer.rs
-index a94e20a..8a3eb37 100644
+index a94e20a..f61cc05 100644
 --- a/src/driver/tasks/message/mixer.rs
 +++ b/src/driver/tasks/message/mixer.rs
-@@ -40,6 +40,10 @@ pub enum MixerMessage {
+@@ -40,6 +40,11 @@ pub enum MixerMessage {
      ReplaceInterconnect(Interconnect),
      RebuildEncoder,
  
-+    /// The event task was given something that waits for a point in time, which
-+    /// a parked mixer has to count the steps to.
++    /// There is something to see to that a parked mixer would not notice: a
++    /// command for a track, or an event that waits for a point in time, to
++    /// which it has to count the steps.
 +    Wake,
 +
      Poison,
  }
  
+@@ -48,7 +53,7 @@ impl MixerMessage {
+     pub fn is_mixer_maybe_live(&self) -> bool {
+         matches!(
+             self,
+-            Self::AddTrack(_) | Self::SetTrack(Some(_)) | Self::SetConn(..)
++            Self::AddTrack(_) | Self::SetTrack(Some(_)) | Self::SetConn(..) | Self::Wake
+         )
+     }
+ }
 diff --git a/src/driver/tasks/message/mod.rs b/src/driver/tasks/message/mod.rs
 index 1040d43..1c21d65 100644
 --- a/src/driver/tasks/message/mod.rs
@@ -1980,7 +2098,7 @@ index 17e5369..7c745f0 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..e51d9fe 100644
+index 25f2599..f832e4c 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,6 +31,7 @@ use discortp::{
@@ -2179,7 +2297,7 @@ index 25f2599..e51d9fe 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,6 +379,26 @@ impl Mixer {
+@@ -385,10 +379,31 @@ impl Mixer {
          Ok(())
      }
  
@@ -2206,16 +2324,51 @@ index 25f2599..e51d9fe 100644
      #[inline]
      pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
          let (track, evts, state, handle) = InternalTrack::decompose_track(track);
-@@ -490,7 +504,7 @@ impl Mixer {
+         self.tracks.push(track);
++        handle.wakes(&self.interconnect.mixer);
+         self.track_handles.push(handle.clone());
+         self.interconnect
+             .events
+@@ -415,6 +430,27 @@ impl Mixer {
  
-         // Tick -- receive side also handles removals in same manner after it increments
-         // times etc.
--        self.fire_event(EventMessage::Tick)?;
+     #[inline]
+     pub(crate) fn audio_commands_events(&mut self) -> Result<()> {
++        self.apply_commands()?;
++
++        // Tick -- receive side also handles removals in same manner after it increments
++        // times etc.
 +        self.tick_events()?;
++
++        Ok(())
++    }
++
++    /// Whether nothing is or will be heard until a message or command arrives.
++    #[inline]
++    pub(crate) fn is_quiet(&self) -> bool {
++        self.silence_frames == 0
++            && self
++                .tracks
++                .iter()
++                .all(|track| !track.should_check_input() && track.commands.is_empty())
++    }
++
++    /// Applies what was asked of the tracks, and lets go of those that are over.
++    pub(crate) fn apply_commands(&mut self) -> Result<()> {
+         // Apply user commands.
+         for (i, track) in self.tracks.iter_mut().enumerate() {
+             // This causes fallible event system changes,
+@@ -488,10 +524,6 @@ impl Mixer {
+             }
+         }
  
+-        // Tick -- receive side also handles removals in same manner after it increments
+-        // times etc.
+-        self.fire_event(EventMessage::Tick)?;
+-
          Ok(())
      }
-@@ -507,6 +521,7 @@ impl Mixer {
+ 
+@@ -507,6 +539,7 @@ impl Mixer {
          }
      }
  
@@ -2223,7 +2376,7 @@ index 25f2599..e51d9fe 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -518,21 +533,9 @@ impl Mixer {
+@@ -518,21 +551,9 @@ impl Mixer {
  
      #[inline]
      pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
@@ -2246,7 +2399,7 @@ index 25f2599..e51d9fe 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,10 +565,14 @@ impl Mixer {
+@@ -562,10 +583,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -2263,7 +2416,7 @@ index 25f2599..e51d9fe 100644
                              [..n * self.config.mix_mode.channels()],
                      );
                  }
-@@ -589,10 +596,11 @@ impl Mixer {
+@@ -589,10 +614,11 @@ impl Mixer {
  
                      OutputMessage::Passthrough(opus_frame)
                  },
@@ -2279,7 +2432,7 @@ index 25f2599..e51d9fe 100644
              };
  
              self.raw_msg = Some(msg);
-@@ -606,8 +614,8 @@ impl Mixer {
+@@ -606,8 +632,8 @@ impl Mixer {
          let out = self.prep_packet(mix_len, packet);
  
          // Zero out all planes of the mix buffer if any audio was written.
@@ -2290,7 +2443,7 @@ index 25f2599..e51d9fe 100644
                  plane.fill(0.0);
              }
          }
-@@ -617,7 +625,9 @@ impl Mixer {
+@@ -617,7 +643,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -2301,7 +2454,7 @@ index 25f2599..e51d9fe 100644
  
          let conn = self
              .conn_active
-@@ -638,26 +648,34 @@ impl Mixer {
+@@ -638,26 +666,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -2353,7 +2506,7 @@ index 25f2599..e51d9fe 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +746,9 @@ impl Mixer {
+@@ -728,7 +764,9 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -2364,7 +2517,7 @@ index 25f2599..e51d9fe 100644
              }
          }
  
-@@ -832,8 +852,8 @@ impl Mixer {
+@@ -832,8 +870,8 @@ impl Mixer {
              }
  
              let (mix_type, status) = mix_logic::mix_symph_indiv(
@@ -2375,7 +2528,7 @@ index 25f2599..e51d9fe 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +902,82 @@ impl Mixer {
+@@ -882,3 +920,82 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -3440,10 +3593,81 @@ index 0cec155..c717ead 100644
              },
          }
 diff --git a/src/tracks/handle.rs b/src/tracks/handle.rs
-index e19b488..bfe455d 100644
+index e19b488..f092b30 100644
 --- a/src/tracks/handle.rs
 +++ b/src/tracks/handle.rs
-@@ -297,6 +297,6 @@ mod tests {
+@@ -1,8 +1,14 @@
+ use super::*;
++use crate::driver::tasks::message::MixerMessage;
+ use crate::events::{Event, EventData, EventHandler};
+-use flume::{Receiver, Sender};
++use flume::{Receiver, Sender, WeakSender};
+ use nonmax::NonMaxU32;
+-use std::{any::Any, sync::Arc, time::Duration};
++use std::{
++    any::Any,
++    fmt,
++    sync::{Arc, OnceLock},
++    time::Duration,
++};
+ use uuid::Uuid;
+ 
+ #[derive(Clone, Debug)]
+@@ -18,13 +24,25 @@ pub struct TrackHandle {
+     inner: Arc<InnerHandle>,
+ }
+ 
+-#[derive(Debug)]
+ struct InnerHandle {
+     command_channel: Sender<TrackCommand>,
++    /// The mixer that has the track, which may be asleep. The mixer has this
++    /// handle too, so it must not be kept by it.
++    mixer: OnceLock<WeakSender<MixerMessage>>,
+     uuid: Uuid,
+     data: Arc<dyn Any + Send + Sync + 'static>,
+ }
+ 
++impl fmt::Debug for InnerHandle {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("InnerHandle")
++            .field("command_channel", &self.command_channel)
++            .field("uuid", &self.uuid)
++            .field("data", &self.data)
++            .finish_non_exhaustive()
++    }
++}
++
+ impl TrackHandle {
+     /// Creates a new handle, using the given command sink.
+     ///
+@@ -37,6 +55,7 @@ impl TrackHandle {
+     ) -> Self {
+         let inner = Arc::new(InnerHandle {
+             command_channel,
++            mixer: OnceLock::new(),
+             uuid,
+             data,
+         });
+@@ -220,7 +239,17 @@ impl TrackHandle {
+         self.inner
+             .command_channel
+             .send(cmd)
+-            .map_err(|_e| ControlError::Finished)
++            .map_err(|_e| ControlError::Finished)?;
++        if let Some(mixer) = self.inner.mixer.get().and_then(WeakSender::upgrade) {
++            // Without a mixer there is no track either.
++            drop(mixer.send(MixerMessage::Wake));
++        }
++        Ok(())
++    }
++
++    /// Has every command wake `mixer`, which was given the track.
++    pub(crate) fn wakes(&self, mixer: &Sender<MixerMessage>) {
++        drop(self.inner.mixer.set(mixer.downgrade()));
+     }
+ }
+ 
+@@ -297,6 +326,6 @@ mod tests {
          assert!(answer.is_ok());
          let answer = answer.unwrap();
          let delta = Duration::from_millis(100);

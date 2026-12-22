@@ -171,7 +171,8 @@ Memory: the voice gateway socket reads into 8 KiB instead of tungstenite's
 128 KiB, which it keeps and zeroes on every read for the life of a call. Larger
 frames, such as DAVE commits, still get their whole length.
 The mixer builds its Opus encoder (48 KiB) for the first frame it mixes, so a
-call that only passes Opus through has none.
+call that only passes Opus through has none. The same goes for the buffers it
+mixes in (23 KiB).
 The Opus decoder of a track (40 KiB) is built for its first decoded packet in the
 same way.
 

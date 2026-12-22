@@ -1746,7 +1746,7 @@ index 1040d43..1c21d65 100644
          });
  
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
-index 17e5369..9be1371 100644
+index 17e5369..7c745f0 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
 +++ b/src/driver/tasks/mixer/mix_logic.rs
 @@ -1,4 +1,6 @@
@@ -1765,7 +1765,7 @@ index 17e5369..9be1371 100644
  ///
  /// Typically, we mix between a subset of the input packet and the output buf because the 20ms window
  /// straddles packet boundaries. If there's enough space AND 48kHz AND receive f32s, then we use a fast
-@@ -29,6 +31,8 @@ use super::*;
+@@ -29,15 +31,16 @@ use super::*;
  /// To avoid needing to hold onto resampled data longer than one mix cycle, we take enough input samples
  /// to fill a chunk of the mixer (e.g., 10ms == 20ms / 2) so that they will all be used.
  ///
@@ -1774,7 +1774,19 @@ index 17e5369..9be1371 100644
  /// This is a fairly annoying piece of code to reason about, mainly because you need to hold so many
  /// internal positions into: the mix buffer, resample buffers, and previous/current packets
  /// for a stream.
-@@ -49,6 +53,7 @@ pub fn mix_symph_indiv(
+ #[inline]
+ pub fn mix_symph_indiv(
+-    // shared buffer to mix into.
+-    symph_mix: &mut AudioBuffer<f32>,
+-    // buffer to hold built up packet
+-    resample_scratch: &mut AudioBuffer<f32>,
++    // what to mix in, built here once there is something to mix.
++    buffers: &mut Option<Box<MixBuffers>>,
++    mix_mode: MixMode,
+     // the input stream to use
+     input: &mut Parsed,
+     // resampler state and positions into partially read packets
+@@ -49,11 +52,14 @@ pub fn mix_symph_indiv(
      mut opus_slot: Option<&mut [u8]>,
  ) -> (MixType, MixStatus) {
      let mut samples_written = 0;
@@ -1782,15 +1794,70 @@ index 17e5369..9be1371 100644
      let mut resample_in_progress = false;
      let mut track_status = MixStatus::Live;
      let codec_type = input.decoder.codec_params().codec;
-@@ -107,6 +112,7 @@ pub fn mix_symph_indiv(
+ 
+-    resample_scratch.clear();
++    if let Some(buffers) = buffers {
++        buffers.scratch.clear();
++    }
+ 
+     while samples_written != MONO_FRAME_SIZE {
+         // fetch a packet: either in progress, passthrough (early exit), or
+@@ -107,15 +113,18 @@ pub fn mix_symph_indiv(
  
          // Cleanup: failed to get the next packet, but still have to convert and mix scratch.
          if source_packet.is_none() {
 +            #[cfg(feature = "resample")]
              if resample_in_progress {
++                let MixBuffers { mix, scratch, .. } =
++                    &mut **buffers.get_or_insert_with(|| Box::new(MixBuffers::new(mix_mode)));
                  // fill up remainder of buf with zeroes, resample, mix
                  let (chan_c, resampler, rs_out_buf) = local_state.resampler.as_mut().unwrap();
-@@ -166,7 +172,19 @@ pub fn mix_symph_indiv(
+-                let in_len = resample_scratch.frames();
++                let in_len = scratch.frames();
+                 let to_render = resampler.input_frames_next().saturating_sub(in_len);
+ 
+                 if to_render != 0 {
+-                    resample_scratch.render_reserved(Some(to_render));
+-                    for plane in resample_scratch.planes_mut().planes() {
++                    scratch.render_reserved(Some(to_render));
++                    for plane in scratch.planes_mut().planes() {
+                         for val in &mut plane[in_len..] {
+                             *val = 0.0f32;
+                         }
+@@ -125,17 +134,17 @@ pub fn mix_symph_indiv(
+                 // Luckily, we make use of the WHOLE input buffer here.
+                 resampler
+                     .process_into_buffer(
+-                        &resample_scratch.planes().planes()[..*chan_c],
++                        &scratch.planes().planes()[..*chan_c],
+                         rs_out_buf,
+                         None,
+                     )
+                     .unwrap();
+ 
+                 // Calculate true end position using sample rate math
+-                let ratio = (rs_out_buf[0].len() as f32) / (resample_scratch.frames() as f32);
++                let ratio = (rs_out_buf[0].len() as f32) / (scratch.frames() as f32);
+                 let out_samples = (ratio * (in_len as f32)).round() as usize;
+ 
+-                mix_resampled(rs_out_buf, symph_mix, samples_written, volume);
++                mix_resampled(rs_out_buf, mix, samples_written, volume);
+ 
+                 samples_written += out_samples;
+             }
+@@ -152,6 +161,11 @@ pub fn mix_symph_indiv(
+             continue;
+         }
+ 
++        let buffers = &mut **buffers.get_or_insert_with(|| Box::new(MixBuffers::new(mix_mode)));
++        let symph_mix = &mut buffers.mix;
++        #[cfg(feature = "resample")]
++        let resample_scratch = &mut buffers.scratch;
++
+         if in_rate == SAMPLE_RATE_RAW as u32 {
+             // No need to resample: mix as standard.
+             let samples_marched = mix_over_ref(
+@@ -166,7 +180,19 @@ pub fn mix_symph_indiv(
  
              local_state.inner_pos += samples_marched;
              local_state.inner_pos %= pkt_frames;
@@ -1811,7 +1878,7 @@ index 17e5369..9be1371 100644
              // NOTE: this should NEVER change in one stream.
              let chan_c = source_packet.spec().channels.count();
              let (_, resampler, rs_out_buf) = local_state.resampler.get_or_insert_with(|| {
-@@ -349,6 +367,7 @@ where
+@@ -349,6 +375,7 @@ where
      mix_ct
  }
  
@@ -1819,7 +1886,7 @@ index 17e5369..9be1371 100644
  #[inline]
  fn mix_resampled(
      source: &[Vec<f32>],
-@@ -397,6 +416,7 @@ fn mix_resampled(
+@@ -397,6 +424,7 @@ fn mix_resampled(
      mix_ct
  }
  
@@ -1827,7 +1894,7 @@ index 17e5369..9be1371 100644
  #[inline]
  pub(crate) fn copy_into_resampler(
      source: &AudioBufferRef<'_>,
-@@ -419,6 +439,7 @@ pub(crate) fn copy_into_resampler(
+@@ -419,6 +447,7 @@ pub(crate) fn copy_into_resampler(
      }
  }
  
@@ -1835,7 +1902,7 @@ index 17e5369..9be1371 100644
  #[inline]
  fn copy_symph_buffer<S>(
      source: &AudioBuffer<S>,
-@@ -444,3 +465,53 @@ where
+@@ -444,3 +473,49 @@ where
  
      len
  }
@@ -1862,12 +1929,8 @@ index 17e5369..9be1371 100644
 +        else {
 +            panic!("a raw adapter always parses");
 +        };
-+        let spec = SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo);
-+        let mut mix = AudioBuffer::<f32>::new(MONO_FRAME_SIZE as u64, spec);
-+        mix.render_reserved(Some(MONO_FRAME_SIZE));
-+        let mut scratch = AudioBuffer::<f32>::new(MONO_FRAME_SIZE as u64, spec);
 +        let mut state = DecodeState::default();
-+        mix_symph_indiv(&mut mix, &mut scratch, &mut parsed, &mut state, 1.0, None)
++        mix_symph_indiv(&mut None, MixMode::Stereo, &mut parsed, &mut state, 1.0, None)
 +    }
 +
 +    #[test]
@@ -1890,7 +1953,7 @@ index 17e5369..9be1371 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..f007805 100644
+index 25f2599..e51d9fe 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,6 +31,7 @@ use discortp::{
@@ -1911,7 +1974,50 @@ index 25f2599..f007805 100644
      pub interconnect: Interconnect,
      pub mix_rx: Receiver<MixerMessage>,
      pub muted: bool,
-@@ -104,8 +106,6 @@ impl Mixer {
+@@ -77,9 +79,8 @@ pub struct Mixer {
+     pub tracks: Vec<InternalTrack>,
+     track_handles: Vec<TrackHandle>,
+ 
+-    sample_buffer: SampleBuffer<f32>,
+-    symph_mix: AudioBuffer<f32>,
+-    resample_scratch: AudioBuffer<f32>,
++    /// Built, like the encoder, for the first frame that is mixed.
++    buffers: Option<Box<MixBuffers>>,
+ 
+     #[cfg(test)]
+     pub remaining_loops: Option<u64>,
+@@ -88,6 +89,30 @@ pub struct Mixer {
+     raw_msg: Option<OutputMessage>,
+ }
+ 
++/// What a frame is mixed in.
++pub struct MixBuffers {
++    /// The sum of all tracks, one plane per channel.
++    mix: AudioBuffer<f32>,
++    /// Samples of one track on their way to its resampler.
++    scratch: AudioBuffer<f32>,
++    /// `mix` as libopus takes it, interleaved.
++    interleaved: SampleBuffer<f32>,
++}
++
++impl MixBuffers {
++    fn new(mode: MixMode) -> Self {
++        let frames = MONO_FRAME_SIZE as u64;
++        let spec = |layout| SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, layout);
++        let mut mix = AudioBuffer::new(frames, spec(mode.symph_layout()));
++        mix.render_reserved(Some(MONO_FRAME_SIZE));
++        Self {
++            mix,
++            scratch: AudioBuffer::new(frames, spec(Layout::Stereo)),
++            interleaved: SampleBuffer::new(frames, spec(mode.symph_layout())),
++        }
++    }
++}
++
+ fn new_encoder(bitrate: Bitrate, mix_mode: MixMode) -> Result<OpusEncoder> {
+     let mut encoder = OpusEncoder::new(SAMPLE_RATE, mix_mode.to_opus(), CodingMode::Audio)?;
+     encoder.set_bitrate(bitrate)?;
+@@ -104,8 +129,6 @@ impl Mixer {
          config: Config,
      ) -> Self {
          let bitrate = DEFAULT_BITRATE;
@@ -1920,7 +2026,38 @@ index 25f2599..f007805 100644
          let soft_clip = SoftClip::new(config.mix_mode.to_opus());
  
          let keepalive_packet = [0u8; MutableKeepalivePacket::minimum_packet_size()];
-@@ -147,7 +147,7 @@ impl Mixer {
+@@ -115,30 +138,9 @@ impl Mixer {
+ 
+         let thread_pool = BlockyTaskPool::new(async_handle);
+ 
+-        let symph_layout = config.mix_mode.symph_layout();
+-
+         let disposer = config.disposer.clone().unwrap_or_default();
+         let config = config.into();
+ 
+-        let sample_buffer = SampleBuffer::<f32>::new(
+-            MONO_FRAME_SIZE as u64,
+-            symphonia_core::audio::SignalSpec::new_with_layout(
+-                SAMPLE_RATE_RAW as u32,
+-                symph_layout,
+-            ),
+-        );
+-        let symph_mix = AudioBuffer::<f32>::new(
+-            MONO_FRAME_SIZE as u64,
+-            symphonia_core::audio::SignalSpec::new_with_layout(
+-                SAMPLE_RATE_RAW as u32,
+-                symph_layout,
+-            ),
+-        );
+-        let resample_scratch = AudioBuffer::<f32>::new(
+-            MONO_FRAME_SIZE as u64,
+-            SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo),
+-        );
+-
+         let deadline = Instant::now();
+ 
+         Self {
+@@ -147,7 +149,7 @@ impl Mixer {
              conn_active: None,
              deadline,
              disposer,
@@ -1929,6 +2066,17 @@ index 25f2599..f007805 100644
              interconnect,
              mix_rx,
              muted: false,
+@@ -163,9 +165,7 @@ impl Mixer {
+             tracks,
+             track_handles,
+ 
+-            sample_buffer,
+-            symph_mix,
+-            resample_scratch,
++            buffers: None,
+ 
+             #[cfg(test)]
+             remaining_loops: None,
 @@ -175,7 +175,23 @@ impl Mixer {
      }
  
@@ -1954,7 +2102,7 @@ index 25f2599..f007805 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -291,13 +307,7 @@ impl Mixer {
+@@ -291,23 +307,8 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -1965,11 +2113,22 @@ index 25f2599..f007805 100644
 -                        self.encoder = new_encoder(self.bitrate, new_config.mix_mode)
 -                            .expect("Failed fallback rebuild of OpusEncoder with safe inputs.");
 -                    }
+-
+-                    let sl = new_config.mix_mode.symph_layout();
+-                    self.sample_buffer = SampleBuffer::<f32>::new(
+-                        MONO_FRAME_SIZE as u64,
+-                        SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, sl),
+-                    );
+-                    self.symph_mix = AudioBuffer::<f32>::new(
+-                        MONO_FRAME_SIZE as u64,
+-                        SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, sl),
+-                    );
 +                    self.encoder = None;
++                    self.buffers = None;
+                 }
  
-                     let sl = new_config.mix_mode.symph_layout();
-                     self.sample_buffer = SampleBuffer::<f32>::new(
-@@ -333,18 +343,11 @@ impl Mixer {
+                 self.config = Arc::new(
+@@ -333,18 +334,11 @@ impl Mixer {
  
                  Ok(())
              },
@@ -1993,7 +2152,7 @@ index 25f2599..f007805 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,6 +388,26 @@ impl Mixer {
+@@ -385,6 +379,26 @@ impl Mixer {
          Ok(())
      }
  
@@ -2020,7 +2179,7 @@ index 25f2599..f007805 100644
      #[inline]
      pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
          let (track, evts, state, handle) = InternalTrack::decompose_track(track);
-@@ -490,7 +513,7 @@ impl Mixer {
+@@ -490,7 +504,7 @@ impl Mixer {
  
          // Tick -- receive side also handles removals in same manner after it increments
          // times etc.
@@ -2029,7 +2188,7 @@ index 25f2599..f007805 100644
  
          Ok(())
      }
-@@ -507,6 +530,7 @@ impl Mixer {
+@@ -507,6 +521,7 @@ impl Mixer {
          }
      }
  
@@ -2037,8 +2196,16 @@ index 25f2599..f007805 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -526,13 +550,7 @@ impl Mixer {
+@@ -518,21 +533,9 @@ impl Mixer {
  
+     #[inline]
+     pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
+-        // symph_mix is an `AudioBuffer` (planar format), we need to convert this
+-        // later into an interleaved `SampleBuffer` for libopus.
+-        self.symph_mix.clear();
+-        self.symph_mix.render_reserved(Some(MONO_FRAME_SIZE));
+-        self.resample_scratch.clear();
+-
          // Walk over all the audio files, combining into one audio frame according
          // to volume, play state, etc.
 -        let mut mix_len = {
@@ -2052,28 +2219,62 @@ index 25f2599..f007805 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,7 +580,10 @@ impl Mixer {
+@@ -562,10 +565,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
+-            if let MixType::MixedPcm(n) = mix_len {
 +            // Not for an Opus frame that passes through: it has no samples.
-             if let MixType::MixedPcm(n) = mix_len {
-+                self.sample_buffer.copy_interleaved_typed(&self.symph_mix);
++            if let (MixType::MixedPcm(n), Some(buffers)) = (mix_len, &mut self.buffers) {
++                // The mix is planar, and libopus wants it interleaved.
++                buffers.interleaved.copy_interleaved_typed(&buffers.mix);
 +
                  if self.config.use_softclip {
                      self.soft_clip.apply(
-                         &mut self.sample_buffer.samples_mut()
-@@ -617,6 +638,9 @@ impl Mixer {
+-                        &mut self.sample_buffer.samples_mut()
++                        &mut buffers.interleaved.samples_mut()
+                             [..n * self.config.mix_mode.channels()],
+                     );
+                 }
+@@ -589,10 +596,11 @@ impl Mixer {
+ 
+                     OutputMessage::Passthrough(opus_frame)
+                 },
+-                MixType::MixedPcm(_) => OutputMessage::Mixed(
+-                    self.sample_buffer.samples()[..self.config.mix_mode.sample_count_in_frame()]
+-                        .to_vec(),
+-                ),
++                MixType::MixedPcm(_) => {
++                    let mixed = self.buffers.as_ref().expect("a mixed frame has its buffers");
++                    let len = self.config.mix_mode.sample_count_in_frame();
++                    OutputMessage::Mixed(mixed.interleaved.samples()[..len].to_vec())
++                },
+             };
+ 
+             self.raw_msg = Some(msg);
+@@ -606,8 +614,8 @@ impl Mixer {
+         let out = self.prep_packet(mix_len, packet);
+ 
+         // Zero out all planes of the mix buffer if any audio was written.
+-        if matches!(mix_len, MixType::MixedPcm(a) if a > 0) {
+-            for plane in self.symph_mix.planes_mut().planes() {
++        if let (MixType::MixedPcm(1..), Some(buffers)) = (mix_len, &mut self.buffers) {
++            for plane in buffers.mix.planes_mut().planes() {
+                 plane.fill(0.0);
+             }
+         }
+@@ -617,7 +625,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
+-        let send_buffer = self.sample_buffer.samples();
 +        if matches!(mix_len, MixType::MixedPcm(_)) {
 +            self.ensure_encoder();
 +        }
-         let send_buffer = self.sample_buffer.samples();
  
          let conn = self
-@@ -638,26 +662,34 @@ impl Mixer {
+             .conn_active
+@@ -638,26 +648,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -2082,11 +2283,11 @@ index 25f2599..f007805 100644
 -                &mut payload[first_payload_byte..total_payload_space],
 -            )?,
 +            MixType::MixedPcm(_samples) => {
-+                let Some(encoder) = &mut self.encoder else {
++                let (Some(encoder), Some(buffers)) = (&mut self.encoder, &self.buffers) else {
 +                    return Ok(0);
 +                };
 +                encoder.encode_float(
-+                    &send_buffer[..self.config.mix_mode.sample_count_in_frame()],
++                    &buffers.interleaved.samples()[..self.config.mix_mode.sample_count_in_frame()],
 +                    &mut payload[first_payload_byte..total_payload_space],
 +                )?
 +            },
@@ -2125,7 +2326,7 @@ index 25f2599..f007805 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +760,9 @@ impl Mixer {
+@@ -728,7 +746,9 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -2136,7 +2337,18 @@ index 25f2599..f007805 100644
              }
          }
  
-@@ -882,3 +916,80 @@ impl Mixer {
+@@ -832,8 +852,8 @@ impl Mixer {
+             }
+ 
+             let (mix_type, status) = mix_logic::mix_symph_indiv(
+-                &mut self.symph_mix,
+-                &mut self.resample_scratch,
++                &mut self.buffers,
++                self.config.mix_mode,
+                 input,
+                 mix_state,
+                 vol,
+@@ -882,3 +902,82 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -2195,10 +2407,12 @@ index 25f2599..f007805 100644
 +        set_dave(&mut mixer, 0, None);
 +        assert!(prepared_len(&mut mixer) > 0);
 +        assert!(mixer.encoder.is_none());
++        assert!(mixer.buffers.is_none());
 +
 +        let mut packet = vec![0u8; VOICE_PACKET_MAX];
-+        mixer.symph_mix.render_reserved(Some(MONO_FRAME_SIZE));
-+        mixer.sample_buffer.copy_interleaved_typed(&mixer.symph_mix);
++        let mut buffers = MixBuffers::new(mixer.config.mix_mode);
++        buffers.interleaved.copy_interleaved_typed(&buffers.mix);
++        mixer.buffers = Some(Box::new(buffers));
 +        let silence = MixType::MixedPcm(MONO_FRAME_SIZE);
 +        assert!(mixer.prep_packet(silence, &mut packet).unwrap() > 0);
 +        assert!(mixer.encoder.is_some());

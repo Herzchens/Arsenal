@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..291f765 100644
+index 54e4515..d9b6df9 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -1,11 +1,9 @@
@@ -763,7 +763,20 @@ index 54e4515..291f765 100644
                              self.workers.swap_remove(i);
                              continue;
                          }
-@@ -152,6 +163,13 @@ impl Idle {
+@@ -144,7 +155,11 @@ impl Idle {
+         }
+ 
+         for id in self.to_cull.drain(..) {
+-            if let Some(tx) = self.tasks.remove(&id).and_then(|t| t.cull_handle) {
++            let Some(task) = self.tasks.remove(&id) else {
++                continue;
++            };
++            self.stats.remove_idle_mixers(1);
++            if let Some(tx) = task.cull_handle {
+                 _ = tx.send_async(()).await;
+             }
+         }
+@@ -152,6 +167,13 @@ impl Idle {
          true
      }
  
@@ -777,7 +790,7 @@ index 54e4515..291f765 100644
      /// Promote a task to a live mixer thread.
      fn schedule_mixer(&mut self, mut task: ParkedMixer, id: TaskId, avoid: Option<WorkerId>) {
          if task.send_gateway_speaking().is_ok() {
-@@ -224,9 +242,11 @@ mod test {
+@@ -224,9 +246,11 @@ mod test {
      use crate::{
          constants::test_data::FILE_WEBM_TARGET,
          driver::{tasks::mixer::Mixer, OutputMode},
@@ -789,7 +802,7 @@ index 54e4515..291f765 100644
      use tokio::runtime::Handle;
  
      #[tokio::test]
-@@ -242,6 +262,93 @@ mod test {
+@@ -242,6 +266,93 @@ mod test {
          assert_eq!(sched.worker_threads(), 0);
      }
  
@@ -883,7 +896,7 @@ index 54e4515..291f765 100644
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -275,6 +382,43 @@ mod test {
+@@ -275,6 +386,43 @@ mod test {
          );
      }
  
@@ -927,7 +940,7 @@ index 54e4515..291f765 100644
      #[tokio::test]
      async fn excess_threads_are_cleaned_up() {
          const TEST_TIMER: Duration = Duration::from_millis(500);
-@@ -316,18 +460,17 @@ mod test {
+@@ -316,18 +464,17 @@ mod test {
              core.workers.push(worker);
          }
  

@@ -624,7 +624,7 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..224d286 100644
+index 54e4515..cf035e0 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -4,8 +4,6 @@ use nohash_hasher::{BuildNoHashHasher, IntMap};
@@ -694,7 +694,7 @@ index 54e4515..224d286 100644
          true
      }
  
-@@ -242,6 +253,20 @@ mod test {
+@@ -242,6 +253,42 @@ mod test {
          assert_eq!(sched.worker_threads(), 0);
      }
  
@@ -712,10 +712,32 @@ index 54e4515..224d286 100644
 +        assert!(next.await.is_err(), "the missed ticks came at once");
 +    }
 +
++    #[tokio::test]
++    async fn a_late_connection_does_not_owe_keepalives() {
++        let ((mut mixer, _listeners), _track) =
++            Mixer::test_with_float_unending(Handle::current(), false);
++        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
++        peer.set_nonblocking(true).unwrap();
++        let conn = mixer.conn_active.as_ref().unwrap();
++        conn.udp_tx.connect(peer.local_addr().unwrap()).unwrap();
++        // The mixer was made long before it was given a connection.
++        let start = TokInstant::now();
++        mixer.keepalive_deadline = start.into();
++        let connected = start + Duration::from_secs(60);
++        for step in 0..10 {
++            let now = connected + step * TIMESTEP_LENGTH;
++            mixer.check_and_send_keepalive(Some(now.into())).unwrap();
++        }
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        let mut buffer = [0; 64];
++        let sent = std::iter::from_fn(|| peer.recv(&mut buffer).ok()).count();
++        assert_eq!(sent, 1);
++    }
++
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -275,6 +300,44 @@ mod test {
+@@ -275,6 +322,44 @@ mod test {
          );
      }
  
@@ -1486,7 +1508,7 @@ index 17e5369..9be1371 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..b2ec327 100644
+index 25f2599..f99d639 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,6 +31,7 @@ use discortp::{
@@ -1709,7 +1731,18 @@ index 25f2599..b2ec327 100644
          }
  
          let final_payload_size = conn
-@@ -882,3 +902,80 @@ impl Mixer {
+@@ -728,7 +748,9 @@ impl Mixer {
+             let now = now.unwrap_or_else(Instant::now);
+             if now >= self.keepalive_deadline {
+                 conn.udp_tx.send(&self.keepalive_packet)?;
+-                self.keepalive_deadline += UDP_KEEPALIVE_GAP;
++                // Not a step from the old deadline: a connection that was made long
++                // after the mixer would owe every packet of the time before it.
++                self.keepalive_deadline = now + UDP_KEEPALIVE_GAP;
+             }
+         }
+ 
+@@ -882,3 +904,80 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }

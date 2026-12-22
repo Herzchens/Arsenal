@@ -748,7 +748,9 @@ impl Mixer {
             let now = now.unwrap_or_else(Instant::now);
             if now >= self.keepalive_deadline {
                 conn.udp_tx.send(&self.keepalive_packet)?;
-                self.keepalive_deadline += UDP_KEEPALIVE_GAP;
+                // Not a step from the old deadline: a connection that was made long
+                // after the mixer would owe every packet of the time before it.
+                self.keepalive_deadline = now + UDP_KEEPALIVE_GAP;
             }
         }
 

@@ -99,6 +99,9 @@ MIT. [Upstream](https://github.com/Snazzah/davey).
 
 `openmls` is a release candidate and is pinned exactly.
 
+**Breaking:** the fingerprints of pairs and the verification code are behind the
+`fingerprint` feature, which is on by default. Without it, `scrypt` is not built.
+
 ## serenity 0.13.0
 
 ISC. [Upstream](https://github.com/serenity-rs/serenity). This is not upstream's

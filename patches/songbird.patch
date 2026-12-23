@@ -409,7 +409,7 @@ index d4197d2..3da4b4d 100644
      /// URL for a source that has both a playlist and a music video,
      /// which YTDL should extract.
 diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
-index bc06c07..efd9a2c 100644
+index bc06c07..5169d2d 100644
 --- a/src/driver/connection/mod.rs
 +++ b/src/driver/connection/mod.rs
 @@ -6,7 +6,7 @@ use super::{
@@ -421,7 +421,26 @@ index bc06c07..efd9a2c 100644
      },
      Config,
      CryptoMode,
-@@ -240,38 +240,40 @@ impl Connection {
+@@ -45,14 +45,12 @@ impl Connection {
+         config: &Config,
+         idx: usize,
+     ) -> Result<Connection> {
++        // Boxed, or the task of a call would hold room for this all along.
++        let connecting = Box::pin(Connection::new_inner(info, interconnect, config, idx));
+         if let Some(t) = config.driver_timeout {
+-            timeout(
+-                t.into(),
+-                Connection::new_inner(info, interconnect, config, idx),
+-            )
+-            .await?
++            timeout(t.into(), connecting).await?
+         } else {
+-            Connection::new_inner(info, interconnect, config, idx).await
++            connecting.await
+         }
+     }
+ 
+@@ -240,38 +238,40 @@ impl Connection {
          #[cfg(feature = "receive")]
          let ssrc_tracker = Arc::new(SsrcTracker::default());
  
@@ -480,6 +499,20 @@ index bc06c07..efd9a2c 100644
          ));
  
          Ok(Connection {
+@@ -283,10 +283,11 @@ impl Connection {
+ 
+     #[instrument(skip(self))]
+     pub async fn reconnect(&mut self, config: &Config) -> Result<()> {
++        let connecting = Box::pin(self.reconnect_inner());
+         if let Some(t) = config.driver_timeout {
+-            timeout(t.into(), self.reconnect_inner()).await?
++            timeout(t.into(), connecting).await?
+         } else {
+-            self.reconnect_inner().await
++            connecting.await
+         }
+     }
+ 
 diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
 index 78df425..f0a0442 100644
 --- a/src/driver/crypto.rs
@@ -2916,7 +2949,7 @@ index 74c0019..89ac967 100644
              passthrough: Passthrough::Inactive,
              passthrough_violations: 0,
 diff --git a/src/driver/tasks/mod.rs b/src/driver/tasks/mod.rs
-index ef04898..f040a40 100644
+index ef04898..be87026 100644
 --- a/src/driver/tasks/mod.rs
 +++ b/src/driver/tasks/mod.rs
 @@ -15,6 +15,7 @@ use crate::{
@@ -2954,6 +2987,28 @@ index ef04898..f040a40 100644
              },
              CoreMessage::RemoveGlobalEvents => {
                  drop(interconnect.events.send(EventMessage::RemoveGlobalEvents));
+@@ -349,3 +354,21 @@ enum ConnectionFlavour {
+     Connect(Sender<Result<(), ConnectionError>>),
+     Reconnect,
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn size<A, B, F>(_: impl Fn(A, B) -> F) -> usize {
++        size_of::<F>()
++    }
++
++    /// A call keeps both tasks for as long as it lasts. Connecting and handling
++    /// a message take a moment, so their state has no place in them.
++    #[test]
++    fn the_tasks_of_a_call_are_small() {
++        let core = size(|config, (rx, tx)| runner(config, rx, tx));
++        let gateway = size(ws::runner);
++        assert!(core <= 2048 && gateway <= 4096, "{core} {gateway}");
++    }
++}
 diff --git a/src/driver/tasks/udp_rx/mod.rs b/src/driver/tasks/udp_rx/mod.rs
 index 2ced1e5..d6b6e1d 100644
 --- a/src/driver/tasks/udp_rx/mod.rs
@@ -3086,7 +3141,7 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..5e05213 100644
+index c62b871..ca7f1f8 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
 @@ -13,7 +13,7 @@ use crate::{
@@ -3161,6 +3216,24 @@ index c62b871..5e05213 100644
          let mut recognized_user_ids = HashSet::new();
  
          recognized_user_ids.insert(info.user_id.into());
+@@ -173,7 +190,7 @@ impl AuxNetwork {
+                             }
+                         },
+                         Ok(WsMessage::Deliver(msg)) => {
+-                            ws_error |= match self.process_ws(interconnect, msg).await {
++                            ws_error |= match Box::pin(self.process_ws(interconnect, msg)).await {
+                                 Err(e) => {
+                                     should_reconnect = ws_error_is_not_final(&e);
+                                     ws_reason = Some((&e).into());
+@@ -195,7 +212,7 @@ impl AuxNetwork {
+                             true
+                         },
+                         Ok(Some(msg)) => {
+-                            match self.process_ws(interconnect, msg).await {
++                            match Box::pin(self.process_ws(interconnect, msg)).await {
+                                 Err(e) => {
+                                     should_reconnect = ws_error_is_not_final(&e);
+                                     ws_reason = Some((&e).into());
 @@ -304,7 +321,7 @@ impl AuxNetwork {
                  if ev.transition_id == 0 {
                      self.execute_dave_transition(ev.transition_id);
@@ -3989,7 +4062,7 @@ index 3f2bb65..df85209 100644
      use super::*;
      use crate::{constants::test_data::YTDL_TARGET, driver::Driver, input::YoutubeDl, Config};
 diff --git a/src/ws.rs b/src/ws.rs
-index 3631981..8b3b149 100644
+index 3631981..a8f523c 100644
 --- a/src/ws.rs
 +++ b/src/ws.rs
 @@ -32,6 +32,13 @@ use tokio_websockets::{
@@ -4001,7 +4074,7 @@ index 3631981..8b3b149 100644
 +/// few hundred bytes; a larger frame, such as a DAVE commit, still reserves its
 +/// whole length.
 +#[cfg(feature = "tungstenite")]
-+const VOICE_WS_READ_BUFFER: usize = 8 * 1024;
++const VOICE_WS_READ_BUFFER: usize = 1024;
 +
  pub struct WsStream(WebSocketStream<MaybeTlsStream<TcpStream>>);
  

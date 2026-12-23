@@ -8,7 +8,7 @@ use openmls::{
   },
   prelude::{CryptoError, InvalidExtensionError, KeyPackageNewError, tls_codec},
 };
-use openmls_rust_crypto::MemoryStorageError;
+use openmls_memory_storage::MemoryStorageError;
 use thiserror::Error;
 
 use crate::{cryptor::MediaType, displayable_code::MAX_GROUP_SIZE, session::DAVE_PROTOCOL_VERSION};

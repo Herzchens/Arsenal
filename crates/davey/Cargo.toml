@@ -34,7 +34,9 @@ repository = "https://github.com/Snazzah/davey"
 resolver = "2"
 
 [features]
-default = []
+default = ["fingerprint"]
+# Pairwise fingerprints and the verification codes made from them.
+fingerprint = ["dep:scrypt"]
 napi = [
     "dep:napi",
     "dep:napi-derive",
@@ -89,6 +91,7 @@ optional = true
 
 [dependencies.scrypt]
 version = "0.12.0"
+optional = true
 default-features = false
 
 [dependencies.sha2]

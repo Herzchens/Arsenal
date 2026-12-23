@@ -1,0 +1,56 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 300a2e9..edc68f9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,14 +53,15 @@ default = [
+     "serialize",
+     "deserialize",
+     "comments",
++    "encodings",
+ ]
+ deserialize = [
+     "dep:num-traits",
+     "dep:annotate-snippets",
+     "dep:granit-parser",
+     "dep:smallvec",
+-    "dep:encoding_rs_io",
+ ]
++encodings = ["dep:encoding_rs_io"]
+ figment = [
+     "dep:figment",
+     "deserialize",
+@@ -74,7 +75,10 @@ garde = [
+     "deserialize",
+ ]
+ huge_documents = ["deserialize"]
+-include = ["deserialize"]
++include = [
++    "deserialize",
++    "encodings",
++]
+ include_fs = ["include"]
+ miette = [
+     "dep:miette",
+diff --git a/src/de/buffered_input.rs b/src/de/buffered_input.rs
+index c5b5b8b..1258cbe 100644
+--- a/src/de/buffered_input.rs
++++ b/src/de/buffered_input.rs
+@@ -6,6 +6,7 @@
+ //! upstream `encoding_rs_io` to auto-detect and decode common Unicode encodings
+ //! (BOM-aware), then buffering via `BufReader`.
+ 
++#[cfg(feature = "encodings")]
+ use encoding_rs_io::DecodeReaderBytesBuilder;
+ use granit_parser::{ErrorKind as ParserErrorKind, FallibleBufferedInput, InputIoError};
+ use std::cell::Cell;
+@@ -192,6 +193,10 @@ pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
+     bytes_read: ReaderInputBytesRead,
+ ) -> ReaderInput<'a> {
+     // Auto-detect encoding (BOM or guess), decode to UTF-8 on the fly.
++    // Without the feature the reader has to give UTF-8.
++    #[cfg(not(feature = "encodings"))]
++    let decoder = CheckedReader(reader);
++    #[cfg(feature = "encodings")]
+     let decoder = DecodeReaderBytesBuilder::new()
+         .encoding(None) // None = sniff BOM / use heuristics; set Some(encoding) to force
+         .bom_override(true)

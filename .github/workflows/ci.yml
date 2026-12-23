@@ -34,6 +34,8 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/upstream.py verify
       - run: python3 scripts/upstream.py releases
+      - run: python3 scripts/mirror.py verify
+      - run: python3 scripts/mirror.py releases
 
   supply-chain:
     runs-on: ubuntu-24.04
@@ -48,6 +50,7 @@ jobs:
       - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo deny check
       - run: cargo audit
+      - run: cargo audit --deny warnings --file mirror/upstream.lock
 
   lint:
     runs-on: ubuntu-24.04

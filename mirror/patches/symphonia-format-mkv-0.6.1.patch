@@ -1,0 +1,180 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index bebd288..0599653 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2024"
+ rust-version = "1.85"
+ name = "symphonia-format-mkv"
+-version = "0.6.1"
++version = "0.6.1+1"
+ authors = [
+     "Dariusz Niedoba <dariusz.niedoba@gmail.com>",
+     "Philip Deljanov <philip.deljanov@gmail.com>",
+@@ -25,7 +25,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Pure Rust MKV/WebM demuxer (a part of project Symphonia)."
+-homepage = "https://github.com/pdeljanov/Symphonia"
+ readme = "README.md"
+ keywords = [
+     "media",
+diff --git a/src/demuxer.rs b/src/demuxer.rs
+index 14b7780..254dcc1 100644
+--- a/src/demuxer.rs
++++ b/src/demuxer.rs
+@@ -27,7 +27,7 @@ use crate::schema::{MkvElement, MkvSchema};
+ use crate::segment::{
+     AttachmentsElement, BlockGroupElement, ChaptersElement, CuesElement, EbmlHeaderElement,
+     InfoElement, MatroskaTicks, NonZeroMatroskaTicks, SeekHeadElement, SegmentTicks,
+-    SignedTrackTicks, TagsElement, TargetTagsMap, TracksElement,
++    TagsElement, TargetTagsMap, TracksElement,
+ };
+ 
+ const MKV_FORMAT_INFO: FormatInfo =
+@@ -369,17 +369,12 @@ impl<'s> MkvReader<'s> {
+         Ok(SeekedTo { track_id, required_ts: ts, actual_ts })
+     }
+ 
+-    fn seek_track_by_ts_atomic(
+-        &mut self,
+-        id: u32,
+-        tb: TimeBase,
+-        ts: Timestamp,
+-    ) -> Result<SeekedTo> {
++    fn seek_track_by_ts_atomic(&mut self, id: u32, ts: Timestamp) -> Result<SeekedTo> {
+         // Save the iterator and cluster states to restore in-case of and error.
+         let iter_state = self.iter.save_state();
+         let cluster_state = self.current_cluster;
+ 
+-        match self.seek_track_by_ts(id, tb, ts) {
++        match self.seek_track_by_ts(id, ts) {
+             Err(err) => {
+                 // Restore saved iterator and cluster states.
+                 self.iter.restore_state(iter_state)?;
+@@ -390,23 +385,25 @@ impl<'s> MkvReader<'s> {
+         }
+     }
+ 
+-    fn seek_track_by_ts(&mut self, id: u32, tb: TimeBase, ts: Timestamp) -> Result<SeekedTo> {
++    fn seek_track_by_ts(&mut self, id: u32, ts: Timestamp) -> Result<SeekedTo> {
+         log::debug!("seeking track_id={id} to ts={ts}");
+ 
+         // If cues exist, seek to the nearest cue point.
+         if let Some(cues) = &self.cues {
+             let mut target_cue_point = None;
+ 
+-            // Cue points store timestamps in Matroska ticks while the timestamp being seeked to is
+-            // in signed Track ticks. Convert to unsigned Matroska ticks for iterating the cue
+-            // points. If the timestamp is negative, then this is an error because cue points only
+-            // contain unsigned Matroska ticks.
+-            let ts = SignedTrackTicks::from(ts)
+-                .try_into_matroska_ticks(tb)
+-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
++            // Cue points store timestamps in Segment ticks, like clusters do (RFC 9559, section
++            // 5.1.5.1.1), while the timestamp being seeked to is in signed Track ticks.
++            let scale = self
++                .track_states
++                .get(&id)
++                .ok_or(Error::SeekError(SeekErrorKind::InvalidTrack))?
++                .track_timestamp_scale;
+ 
+             for cue_point in &cues.points {
+-                if cue_point.time > ts {
++                let time = cue_point.time.into_track_ticks(scale).try_into_signed();
++
++                if time.is_none_or(|time| time.into_ts() > ts) {
+                     break;
+                 }
+                 target_cue_point = Some(cue_point);
+@@ -437,15 +434,9 @@ impl<'s> MkvReader<'s> {
+                 _ => return seek_error(SeekErrorKind::Unseekable),
+             };
+ 
+-            // Convert the cue point's timestamp (Matroska ticks) into Segment ticks for the cluster
+-            // state.
+-            let timestamp = target_cue_point.time.into_segment_ticks(
+-                self.media_info.time_base.expect("media info time base always populated"),
+-            );
+-
+             // Update the current cluster metadata.
+             self.current_cluster =
+-                Some(ClusterState { timestamp: Some(timestamp), start: cluster.pos() });
++                Some(ClusterState { timestamp: Some(target_cue_point.time), start: cluster.pos() });
+ 
+             // Descend into the cluster element.
+             self.iter.push_element()?;
+@@ -613,14 +604,11 @@ impl FormatReader for MkvReader<'_> {
+                     }
+                 };
+                 let track_id = track.id;
+-                self.seek_track_by_ts_atomic(track_id, tb, ts)
++                self.seek_track_by_ts_atomic(track_id, ts)
+             }
+             SeekTo::Timestamp { ts, track_id } => {
+                 match self.tracks.iter().find(|t| t.id == track_id) {
+-                    Some(track) => {
+-                        let tb = track.time_base.expect("track always has a timebase");
+-                        self.seek_track_by_ts_atomic(track_id, tb, ts)
+-                    }
++                    Some(_) => self.seek_track_by_ts_atomic(track_id, ts),
+                     None => seek_error(SeekErrorKind::InvalidTrack),
+                 }
+             }
+diff --git a/src/segment.rs b/src/segment.rs
+index 86aead1..658d762 100644
+--- a/src/segment.rs
++++ b/src/segment.rs
+@@ -114,18 +114,6 @@ impl MatroskaTicks {
+         self.0
+     }
+ 
+-    /// Convert `self` into Segment ticks using the segment timebase.
+-    ///
+-    /// The Segment timebase is the media timebase.
+-    #[inline]
+-    pub fn into_segment_ticks(self, segment_time_base: TimeBase) -> SegmentTicks {
+-        // The timebase may have been reduced so it is not possible to assume a 1_000_000_000
+-        // denominator.
+-        let factor = (1_000_000_000 * u64::from(segment_time_base.numer.get()))
+-            / u64::from(segment_time_base.denom.get());
+-        SegmentTicks(self.0 / factor)
+-    }
+-
+     /// Convert `self` into Track ticks using the track timebase.
+     #[inline]
+     pub fn into_track_ticks(self, track_time_base: TimeBase) -> TrackTicks {
+@@ -318,15 +306,6 @@ impl SignedTrackTicks {
+     pub fn checked_sub_unsigned(self, other: TrackTicks) -> Option<Self> {
+         self.0.checked_sub_unsigned(other.0).map(SignedTrackTicks)
+     }
+-
+-    /// Try to convert Segment ticks to Matroska ticks using the track timebase.
+-    #[inline]
+-    pub fn try_into_matroska_ticks(self, track_time_base: TimeBase) -> Option<MatroskaTicks> {
+-        if self.0.is_negative() {
+-            return None;
+-        }
+-        (self.0 as u64).checked_mul(u64::from(track_time_base.numer.get())).map(MatroskaTicks)
+-    }
+ }
+ 
+ impl From<i64> for SignedTrackTicks {
+@@ -1071,7 +1050,7 @@ impl EbmlElement<MkvSchema> for CuesElement {
+ #[derive(Debug)]
+ pub(crate) struct CuePointElement {
+     /// Time in segment ticks.
+-    pub(crate) time: MatroskaTicks,
++    pub(crate) time: SegmentTicks,
+     pub(crate) positions: CueTrackPositionsElement,
+ }
+ 
+@@ -1086,7 +1065,7 @@ impl EbmlElement<MkvSchema> for CuePointElement {
+             match child.element_type() {
+                 MkvElement::CueTime => {
+                     // Mandatory element. No schema-defined default.
+-                    time = Some(MatroskaTicks(it.read_u64_no_default()?));
++                    time = Some(SegmentTicks(it.read_u64_no_default()?));
+                 }
+                 MkvElement::CueTrackPositions => {
+                     // Mandatory element.

@@ -1,0 +1,265 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index bfd3406..77f2ecd 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2024"
+ rust-version = "1.85"
+ name = "symphonia-format-isomp4"
+-version = "0.6.1"
++version = "0.6.1+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+@@ -22,7 +22,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Pure Rust ISO/MP4 demuxer (a part of project Symphonia)."
+-homepage = "https://github.com/pdeljanov/Symphonia"
+ readme = "README.md"
+ keywords = [
+     "audio",
+diff --git a/src/atoms/ilst.rs b/src/atoms/ilst.rs
+index 7008512..ebf8b89 100644
+--- a/src/atoms/ilst.rs
++++ b/src/atoms/ilst.rs
+@@ -12,11 +12,10 @@ use symphonia_core::io::{BufReader, ReadBytes};
+ use symphonia_core::meta::well_known::METADATA_ID_ISOMP4;
+ use symphonia_core::meta::{
+     ContentAdvisory, MetadataBuilder, MetadataInfo, MetadataRevision, RawTag, StandardTag,
+-    StandardVisualKey, Tag,
++    Tag,
+ };
+-use symphonia_core::meta::{RawValue, Visual};
++use symphonia_core::meta::RawValue;
+ use symphonia_core::util::{bits, text};
+-use symphonia_metadata::utils::images::try_get_image_info;
+ use symphonia_metadata::utils::{id3v1, itunes};
+ 
+ use crate::atoms::{Atom, AtomHeader, AtomIterator, AtomType, ReadAtom, Result, decode_error};
+@@ -341,29 +340,6 @@ fn add_pair_tag<R: ReadAtom>(
+     Ok(())
+ }
+ 
+-fn add_visual_tag<R: ReadAtom>(
+-    iter: &mut AtomIterator<R>,
+-    builder: &mut MetadataBuilder,
+-) -> Result<()> {
+-    let tag = iter.read_atom::<MetaTagAtom>()?;
+-
+-    // There could be more than one attached image.
+-    for value in tag.values {
+-        let image_info = try_get_image_info(&value.data);
+-
+-        builder.add_visual(Visual {
+-            media_type: image_info.as_ref().map(|info| info.media_type.clone()),
+-            dimensions: image_info.as_ref().map(|info| info.dimensions),
+-            color_mode: image_info.as_ref().map(|info| info.color_mode),
+-            usage: Some(StandardVisualKey::FrontCover),
+-            tags: Default::default(),
+-            data: value.data,
+-        });
+-    }
+-
+-    Ok(())
+-}
+-
+ fn add_advisory_tag<R: ReadAtom>(
+     iter: &mut AtomIterator<R>,
+     builder: &mut MetadataBuilder,
+@@ -779,7 +755,8 @@ impl Atom for IlstAtom {
+                 AtomType::CopyrightTag => {
+                     add_generic_tag(it, &mut mb, map_std_str!(StandardTag::Copyright))?
+                 }
+-                AtomType::CoverTag => add_visual_tag(it, &mut mb)?,
++                // Covers may be megabytes long, and would have to be read before the first packet.
++                AtomType::CoverTag => (),
+                 AtomType::CustomGenreTag => {
+                     add_generic_tag(it, &mut mb, map_std_str!(StandardTag::Genre))?
+                 }
+diff --git a/src/atoms/trun.rs b/src/atoms/trun.rs
+index 8bce4e8..49dd17d 100644
+--- a/src/atoms/trun.rs
++++ b/src/atoms/trun.rs
+@@ -47,27 +47,11 @@ impl TrunAtom {
+         self.flags & TrunAtom::SAMPLE_DURATION_PRESENT != 0
+     }
+ 
+-    // Indicates if the duration of the first sample is provided.
+-    pub fn is_first_sample_duration_present(&self) -> bool {
+-        match self.first_sample_flags {
+-            Some(flags) => flags & TrunAtom::FIRST_SAMPLE_FLAGS_PRESENT != 0,
+-            None => false,
+-        }
+-    }
+-
+     /// Indicates if sample sizes are provided.
+     pub fn is_sample_size_present(&self) -> bool {
+         self.flags & TrunAtom::SAMPLE_SIZE_PRESENT != 0
+     }
+ 
+-    /// Indicates if the size for the first sample is provided.
+-    pub fn is_first_sample_size_present(&self) -> bool {
+-        match self.first_sample_flags {
+-            Some(flags) => flags & TrunAtom::SAMPLE_SIZE_PRESENT != 0,
+-            None => false,
+-        }
+-    }
+-
+     /// Indicates if sample flags are provided.
+     #[allow(dead_code)]
+     pub fn are_sample_flags_present(&self) -> bool {
+@@ -86,16 +70,8 @@ impl TrunAtom {
+             self.total_sample_duration
+         }
+         else {
+-            // The duration of all samples in the track fragment are not explictly known.
+-            if self.sample_count > 0 && self.is_first_sample_duration_present() {
+-                // The first sample has an explictly recorded duration.
+-                u64::from(self.sample_duration[0])
+-                    + u64::from(self.sample_count - 1) * u64::from(default_dur)
+-            }
+-            else {
+-                // All samples have the default duration.
+-                u64::from(self.sample_count) * u64::from(default_dur)
+-            }
++            // All samples have the default duration.
++            u64::from(self.sample_count) * u64::from(default_dur)
+         }
+     }
+ 
+@@ -104,10 +80,6 @@ impl TrunAtom {
+         if self.is_sample_size_present() {
+             self.total_sample_size
+         }
+-        else if self.sample_count > 0 && self.is_first_sample_size_present() {
+-            u64::from(self.sample_size[0])
+-                + u64::from(self.sample_count - 1) * u64::from(default_size)
+-        }
+         else {
+             u64::from(self.sample_count) * u64::from(default_size)
+         }
+@@ -135,18 +107,8 @@ impl TrunAtom {
+             (ts, dur)
+         }
+         else {
+-            // The duration of all samples in the track fragment are not unique.
+-            let ts = if sample_num_rel > 0 && self.is_first_sample_duration_present() {
+-                // The first sample has a unique duration.
+-                u64::from(self.sample_duration[0])
+-                    + u64::from(sample_num_rel - 1) * u64::from(default_dur)
+-            }
+-            else {
+-                // Zero or more samples with identical durations.
+-                u64::from(sample_num_rel) * u64::from(default_dur)
+-            };
+-
+-            (ts, default_dur)
++            // All samples have the default duration.
++            (u64::from(sample_num_rel) * u64::from(default_dur), default_dur)
+         }
+     }
+ 
+@@ -158,9 +120,6 @@ impl TrunAtom {
+         if self.is_sample_size_present() {
+             self.sample_size[sample_num_rel as usize]
+         }
+-        else if sample_num_rel == 0 && self.is_first_sample_size_present() {
+-            self.sample_size[0]
+-        }
+         else {
+             default_size
+         }
+@@ -186,18 +145,8 @@ impl TrunAtom {
+             (offset, self.sample_size[sample_num_rel as usize])
+         }
+         else {
+-            // The size of all samples in the track are not unique.
+-            let offset = if sample_num_rel > 0 && self.is_first_sample_size_present() {
+-                // The first sample has a unique size.
+-                u64::from(self.sample_size[0])
+-                    + u64::from(sample_num_rel - 1) * u64::from(default_size)
+-            }
+-            else {
+-                // Zero or more identically sized samples.
+-                u64::from(sample_num_rel) * u64::from(default_size)
+-            };
+-
+-            (offset, default_size)
++            // All samples have the default size.
++            (u64::from(sample_num_rel) * u64::from(default_size), default_size)
+         }
+     }
+ 
+@@ -219,20 +168,7 @@ impl TrunAtom {
+             }
+         }
+         else {
+-            if self.sample_count > 0 && self.is_first_sample_duration_present() {
+-                // The first sample duration is unique.
+-                let first_sample_dur = u64::from(self.sample_duration[0]);
+-
+-                if ts_delta >= first_sample_dur {
+-                    ts_delta -= first_sample_dur;
+-                    sample_num += 1;
+-                }
+-                else {
+-                    ts_delta -= ts_delta;
+-                }
+-            }
+-
+-            sample_num += ts_delta.checked_div(u64::from(default_dur)).unwrap_or(0) as u32;
++            sample_num = ts_delta.checked_div(u64::from(default_dur)).unwrap_or(0) as u32;
+         }
+ 
+         sample_num
+@@ -309,3 +245,32 @@ impl Atom for TrunAtom {
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::io::Cursor;
++
++    use symphonia_core::io::{MediaSourceStream, MediaSourceStreamOptions};
++
++    use super::*;
++
++    #[test]
++    fn the_flags_of_the_first_sample_say_nothing_about_its_size_or_duration() {
++        // Version and flags, two samples, then flags for the first sample with every bit set.
++        let atom = *b"\0\0\0\x14trun\0\0\0\x04\0\0\0\x02\xff\xff\xff\xff";
++        let stream = MediaSourceStream::new(
++            Box::new(Cursor::new(atom)),
++            MediaSourceStreamOptions::default(),
++        );
++        let mut it = AtomIterator::new(stream, Some(atom.len() as u64));
++        assert!(matches!(it.next_header(), Ok(Some(_))));
++        let Ok(trun) = it.read_atom::<TrunAtom>() else { panic!("the run is not read") };
++
++        assert_eq!(trun.total_duration(1024), 2048);
++        assert_eq!(trun.total_size(128), 256);
++        assert_eq!(trun.sample_timing(1, 1024), (1024, 1024));
++        assert_eq!(trun.sample_size(0, 128), 128);
++        assert_eq!(trun.sample_offset(1, 128), (128, 128));
++        assert_eq!(trun.ts_sample(1024, 1024), 1);
++    }
++}
+diff --git a/src/demuxer.rs b/src/demuxer.rs
+index 47dd0e7..fbe7d40 100644
+--- a/src/demuxer.rs
++++ b/src/demuxer.rs
+@@ -350,6 +350,12 @@ impl<'s> IsoMp4Reader<'s> {
+         // timestamp. This may be important if video tracks are ever decoded (i.e., DTS vs. PTS).
+ 
+         for (state, track) in self.track_states.iter().zip(&self.tracks) {
++            // Symphonia decodes only audio. Reading the samples of another track, such as the
++            // picture of a video, would move the stream back and forth between the tracks.
++            if !matches!(track.codec_params, Some(CodecParameters::Audio(_))) {
++                continue;
++            }
++
+             // Get the timebase of the track used to calculate the presentation time.
+             let tb = track.time_base.expect("track always created with a timebase");
+ 

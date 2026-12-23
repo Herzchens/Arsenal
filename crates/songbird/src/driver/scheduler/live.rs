@@ -926,9 +926,18 @@ mod test {
         );
     }
 
+    /// Takes what has arrived at `listener` and returns how many packets it was.
+    fn arrived(listener: &std::net::UdpSocket) -> usize {
+        let mut buf = [0u8; VOICE_PACKET_MAX];
+        listener.set_nonblocking(true).unwrap();
+        let packets = std::iter::from_fn(|| listener.recv(&mut buf).ok()).count();
+        listener.set_nonblocking(false).unwrap();
+        packets
+    }
+
     /// The next packet was once mixed right after the last one, so that a
     /// command was heard a whole step later than it could be: after 30 ms on
-    /// average.
+    /// average. This counts packets, as a busy machine is late with all of them.
     #[tokio::test]
     async fn a_command_is_heard_in_the_next_packet() {
         let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -961,27 +970,29 @@ mod test {
             let len = listener.recv(&mut buf).unwrap();
             len < 60
         };
-        let mut waits = vec![];
+        let mut still_heard = vec![];
         for _ in 0..20 {
             // What the first steps cost must not count any more.
             for _ in 0..25 {
                 silent();
             }
-            // Early in a step, where the wait is the longest.
-            std::thread::sleep(TIMESTEP_LENGTH / 5);
-            let asked = Instant::now();
+            // Long enough for a packet that is mixed too early. A sleep may
+            // take the whole step.
+            let step = Instant::now();
+            while step.elapsed() < TIMESTEP_LENGTH / 10 {
+                std::hint::spin_loop();
+            }
+            arrived(&listener);
             track.pause().unwrap();
-            while !silent() {}
-            waits.push(asked.elapsed());
+            still_heard.push(std::iter::from_fn(|| (!silent()).then_some(())).count());
             track.play().unwrap();
             while silent() {}
         }
         drop(tx);
         worker.join().unwrap();
 
-        waits.sort();
-        let median = waits[waits.len() / 2];
-        assert!(median < TIMESTEP_LENGTH, "{waits:?}");
+        still_heard.sort_unstable();
+        assert_eq!(still_heard[still_heard.len() / 2], 0, "{still_heard:?}");
     }
 
     #[tokio::test]

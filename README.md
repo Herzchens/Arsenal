@@ -99,6 +99,14 @@ MIT. [Upstream](https://github.com/Snazzah/davey).
 
 `openmls` is a release candidate and is pinned exactly.
 
+Dependencies: DAVE has one ciphersuite, `MLS_128_DHKEMP256_AES128GCM_SHA256_P256`.
+The new `provider` module carries that one alone, over `p256`, `aes-gcm`, `hkdf`
+and `sha2`, and refuses every other. It replaces `openmls_rust_crypto`, which
+brings P-384, X25519, Ed25519, ChaCha20, ML-KEM and a general HPKE library. The
+module writes out the base mode of HPKE (RFC 9180); its tests check it against
+the vectors of that document and, both ways, against `openmls_rust_crypto`. The
+`js` feature of `openmls` is only for WebAssembly now.
+
 **Breaking:** the fingerprints of pairs and the verification code are behind the
 `fingerprint` feature, which is on by default. Without it, `scrypt` is not built.
 

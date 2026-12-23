@@ -1982,6 +1982,27 @@ index 04b62bb..34ff04a 100644
 +        task.await.unwrap();
 +    }
 +}
+diff --git a/src/driver/tasks/message/core.rs b/src/driver/tasks/message/core.rs
+index a78d48b..e200b10 100644
+--- a/src/driver/tasks/message/core.rs
++++ b/src/driver/tasks/message/core.rs
+@@ -6,7 +6,8 @@ use crate::{
+     tracks::{Track, TrackCommand, TrackHandle},
+     ConnectionInfo,
+ };
+-use flume::{Receiver, Sender};
++use flume::Sender;
++use std::sync::mpsc;
+ 
+ pub enum CoreMessage {
+     ConnectWithResult(ConnectionInfo, Sender<Result<(), Error>>),
+@@ -29,5 +30,5 @@ pub enum CoreMessage {
+ pub struct TrackContext {
+     pub track: Track,
+     pub handle: TrackHandle,
+-    pub receiver: Receiver<TrackCommand>,
++    pub receiver: mpsc::Receiver<TrackCommand>,
+ }
 diff --git a/src/driver/tasks/message/events.rs b/src/driver/tasks/message/events.rs
 index 9e464da..8dafbbc 100644
 --- a/src/driver/tasks/message/events.rs
@@ -2422,7 +2443,7 @@ index 17e5369..7c745f0 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..f832e4c 100644
+index 25f2599..2664707 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,6 +31,7 @@ use discortp::{
@@ -2443,9 +2464,12 @@ index 25f2599..f832e4c 100644
      pub interconnect: Interconnect,
      pub mix_rx: Receiver<MixerMessage>,
      pub muted: bool,
-@@ -77,9 +79,8 @@ pub struct Mixer {
+@@ -76,10 +78,11 @@ pub struct Mixer {
+ 
      pub tracks: Vec<InternalTrack>,
      track_handles: Vec<TrackHandle>,
++    /// Whether a track may have a command that was not applied yet.
++    commanded: bool,
  
 -    sample_buffer: SampleBuffer<f32>,
 -    symph_mix: AudioBuffer<f32>,
@@ -2455,7 +2479,7 @@ index 25f2599..f832e4c 100644
  
      #[cfg(test)]
      pub remaining_loops: Option<u64>,
-@@ -88,6 +89,30 @@ pub struct Mixer {
+@@ -88,6 +91,30 @@ pub struct Mixer {
      raw_msg: Option<OutputMessage>,
  }
  
@@ -2486,7 +2510,7 @@ index 25f2599..f832e4c 100644
  fn new_encoder(bitrate: Bitrate, mix_mode: MixMode) -> Result<OpusEncoder> {
      let mut encoder = OpusEncoder::new(SAMPLE_RATE, mix_mode.to_opus(), CodingMode::Audio)?;
      encoder.set_bitrate(bitrate)?;
-@@ -104,8 +129,6 @@ impl Mixer {
+@@ -104,8 +131,6 @@ impl Mixer {
          config: Config,
      ) -> Self {
          let bitrate = DEFAULT_BITRATE;
@@ -2495,7 +2519,7 @@ index 25f2599..f832e4c 100644
          let soft_clip = SoftClip::new(config.mix_mode.to_opus());
  
          let keepalive_packet = [0u8; MutableKeepalivePacket::minimum_packet_size()];
-@@ -115,30 +138,9 @@ impl Mixer {
+@@ -115,30 +140,9 @@ impl Mixer {
  
          let thread_pool = BlockyTaskPool::new(async_handle);
  
@@ -2526,7 +2550,7 @@ index 25f2599..f832e4c 100644
          let deadline = Instant::now();
  
          Self {
-@@ -147,7 +149,7 @@ impl Mixer {
+@@ -147,7 +151,7 @@ impl Mixer {
              conn_active: None,
              deadline,
              disposer,
@@ -2535,9 +2559,11 @@ index 25f2599..f832e4c 100644
              interconnect,
              mix_rx,
              muted: false,
-@@ -163,9 +165,7 @@ impl Mixer {
+@@ -162,10 +166,9 @@ impl Mixer {
+ 
              tracks,
              track_handles,
++            commanded: false,
  
 -            sample_buffer,
 -            symph_mix,
@@ -2546,7 +2572,7 @@ index 25f2599..f832e4c 100644
  
              #[cfg(test)]
              remaining_loops: None,
-@@ -175,7 +175,23 @@ impl Mixer {
+@@ -175,7 +178,23 @@ impl Mixer {
      }
  
      fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<()> {
@@ -2571,7 +2597,7 @@ index 25f2599..f832e4c 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -291,23 +307,8 @@ impl Mixer {
+@@ -291,23 +310,8 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -2597,7 +2623,7 @@ index 25f2599..f832e4c 100644
                  }
  
                  self.config = Arc::new(
-@@ -333,18 +334,11 @@ impl Mixer {
+@@ -333,18 +337,13 @@ impl Mixer {
  
                  Ok(())
              },
@@ -2613,15 +2639,17 @@ index 25f2599..f832e4c 100644
 -                        .expect("Failed fallback rebuild of OpusEncoder with safe inputs.");
 -                    Ok(())
 -                },
-+            // It is awake by now.
-+            MixerMessage::Wake => Ok(()),
++            MixerMessage::Wake => {
++                self.commanded = true;
++                Ok(())
++            },
 +            MixerMessage::RebuildEncoder => {
 +                self.encoder = None;
 +                Ok(())
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,10 +379,31 @@ impl Mixer {
+@@ -385,10 +384,33 @@ impl Mixer {
          Ok(())
      }
  
@@ -2649,11 +2677,13 @@ index 25f2599..f832e4c 100644
      pub fn add_track(&mut self, track: TrackContext) -> Result<()> {
          let (track, evts, state, handle) = InternalTrack::decompose_track(track);
          self.tracks.push(track);
++        // A command from before this woke no one.
 +        handle.wakes(&self.interconnect.mixer);
++        self.commanded = true;
          self.track_handles.push(handle.clone());
          self.interconnect
              .events
-@@ -415,6 +430,27 @@ impl Mixer {
+@@ -415,6 +437,27 @@ impl Mixer {
  
      #[inline]
      pub(crate) fn audio_commands_events(&mut self) -> Result<()> {
@@ -2670,18 +2700,18 @@ index 25f2599..f832e4c 100644
 +    #[inline]
 +    pub(crate) fn is_quiet(&self) -> bool {
 +        self.silence_frames == 0
-+            && self
-+                .tracks
-+                .iter()
-+                .all(|track| !track.should_check_input() && track.commands.is_empty())
++            && !self.commanded
++            && self.tracks.iter().all(|track| !track.should_check_input())
 +    }
 +
 +    /// Applies what was asked of the tracks, and lets go of those that are over.
 +    pub(crate) fn apply_commands(&mut self) -> Result<()> {
++        self.commanded = false;
++
          // Apply user commands.
          for (i, track) in self.tracks.iter_mut().enumerate() {
              // This causes fallible event system changes,
-@@ -488,10 +524,6 @@ impl Mixer {
+@@ -488,10 +531,6 @@ impl Mixer {
              }
          }
  
@@ -2692,7 +2722,7 @@ index 25f2599..f832e4c 100644
          Ok(())
      }
  
-@@ -507,6 +539,7 @@ impl Mixer {
+@@ -507,6 +546,7 @@ impl Mixer {
          }
      }
  
@@ -2700,7 +2730,7 @@ index 25f2599..f832e4c 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -518,21 +551,9 @@ impl Mixer {
+@@ -518,21 +558,9 @@ impl Mixer {
  
      #[inline]
      pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
@@ -2723,7 +2753,7 @@ index 25f2599..f832e4c 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,10 +583,14 @@ impl Mixer {
+@@ -562,10 +590,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -2740,7 +2770,7 @@ index 25f2599..f832e4c 100644
                              [..n * self.config.mix_mode.channels()],
                      );
                  }
-@@ -589,10 +614,11 @@ impl Mixer {
+@@ -589,10 +621,11 @@ impl Mixer {
  
                      OutputMessage::Passthrough(opus_frame)
                  },
@@ -2756,7 +2786,7 @@ index 25f2599..f832e4c 100644
              };
  
              self.raw_msg = Some(msg);
-@@ -606,8 +632,8 @@ impl Mixer {
+@@ -606,8 +639,8 @@ impl Mixer {
          let out = self.prep_packet(mix_len, packet);
  
          // Zero out all planes of the mix buffer if any audio was written.
@@ -2767,7 +2797,7 @@ index 25f2599..f832e4c 100644
                  plane.fill(0.0);
              }
          }
-@@ -617,7 +643,9 @@ impl Mixer {
+@@ -617,7 +650,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -2778,7 +2808,7 @@ index 25f2599..f832e4c 100644
  
          let conn = self
              .conn_active
-@@ -638,26 +666,34 @@ impl Mixer {
+@@ -638,26 +673,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -2830,7 +2860,7 @@ index 25f2599..f832e4c 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +764,9 @@ impl Mixer {
+@@ -728,7 +771,9 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -2841,7 +2871,7 @@ index 25f2599..f832e4c 100644
              }
          }
  
-@@ -832,8 +870,8 @@ impl Mixer {
+@@ -832,8 +877,8 @@ impl Mixer {
              }
  
              let (mix_type, status) = mix_logic::mix_symph_indiv(
@@ -2852,7 +2882,7 @@ index 25f2599..f832e4c 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +920,82 @@ impl Mixer {
+@@ -882,3 +927,82 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -2975,6 +3005,26 @@ index 74c0019..89ac967 100644
              resampler: None,
              passthrough: Passthrough::Inactive,
              passthrough_violations: 0,
+diff --git a/src/driver/tasks/mixer/track.rs b/src/driver/tasks/mixer/track.rs
+index d75891f..005d7f8 100644
+--- a/src/driver/tasks/mixer/track.rs
++++ b/src/driver/tasks/mixer/track.rs
+@@ -1,5 +1,5 @@
+ use crate::tracks::{ReadyState, SeekRequest};
+-use std::result::Result as StdResult;
++use std::{result::Result as StdResult, sync::mpsc};
+ use symphonia_core::errors::Error as SymphError;
+ 
+ use super::*;
+@@ -11,7 +11,7 @@ pub struct InternalTrack {
+     pub(crate) mix_state: DecodeState,
+     pub(crate) position: Duration,
+     pub(crate) play_time: Duration,
+-    pub(crate) commands: Receiver<TrackCommand>,
++    pub(crate) commands: mpsc::Receiver<TrackCommand>,
+     pub(crate) loops: LoopState,
+     pub(crate) callbacks: Callbacks,
+ }
 diff --git a/src/driver/tasks/mod.rs b/src/driver/tasks/mod.rs
 index ef04898..be87026 100644
 --- a/src/driver/tasks/mod.rs
@@ -3957,7 +4007,7 @@ index 0cec155..c717ead 100644
              },
          }
 diff --git a/src/tracks/handle.rs b/src/tracks/handle.rs
-index e19b488..f092b30 100644
+index e19b488..f36c44f 100644
 --- a/src/tracks/handle.rs
 +++ b/src/tracks/handle.rs
 @@ -1,8 +1,14 @@
@@ -3971,19 +4021,22 @@ index e19b488..f092b30 100644
 +use std::{
 +    any::Any,
 +    fmt,
-+    sync::{Arc, OnceLock},
++    sync::{mpsc, Arc, OnceLock},
 +    time::Duration,
 +};
  use uuid::Uuid;
  
  #[derive(Clone, Debug)]
-@@ -18,13 +24,25 @@ pub struct TrackHandle {
+@@ -18,25 +24,40 @@ pub struct TrackHandle {
      inner: Arc<InnerHandle>,
  }
  
 -#[derive(Debug)]
  struct InnerHandle {
-     command_channel: Sender<TrackCommand>,
+-    command_channel: Sender<TrackCommand>,
++    /// Its queue goes with the receiver, and with it whoever waits for an answer.
++    /// That of `flume` stays for as long as there is a handle.
++    command_channel: mpsc::Sender<TrackCommand>,
 +    /// The mixer that has the track, which may be asleep. The mixer has this
 +    /// handle too, so it must not be kept by it.
 +    mixer: OnceLock<WeakSender<MixerMessage>>,
@@ -4004,7 +4057,13 @@ index e19b488..f092b30 100644
  impl TrackHandle {
      /// Creates a new handle, using the given command sink.
      ///
-@@ -37,6 +55,7 @@ impl TrackHandle {
+     /// [`Input`]: crate::input::Input
+     #[must_use]
+     pub(crate) fn new(
+-        command_channel: Sender<TrackCommand>,
++        command_channel: mpsc::Sender<TrackCommand>,
+         uuid: Uuid,
+         data: Arc<dyn Any + Send + Sync + 'static>,
      ) -> Self {
          let inner = Arc::new(InnerHandle {
              command_channel,
@@ -4012,7 +4071,7 @@ index e19b488..f092b30 100644
              uuid,
              data,
          });
-@@ -220,7 +239,17 @@ impl TrackHandle {
+@@ -220,7 +241,17 @@ impl TrackHandle {
          self.inner
              .command_channel
              .send(cmd)
@@ -4031,7 +4090,28 @@ index e19b488..f092b30 100644
      }
  }
  
-@@ -297,6 +326,6 @@ mod tests {
+@@ -266,6 +297,20 @@ mod tests {
+     use super::*;
+     use crate::{constants::test_data::FILE_WAV_TARGET, driver::Driver, input::File, Config};
+ 
++    /// The mixer lets go of a track that ended, together with what it was asked
++    /// in the meantime.
++    #[test]
++    fn a_question_to_a_track_that_is_gone_is_not_waited_for() {
++        let (handle, context) = Track::from(vec![]).into_context();
++        let (tx, rx) = flume::bounded(1);
++        assert!(handle.send(TrackCommand::Request(tx)).is_ok());
++        drop(context);
++        assert_eq!(
++            rx.recv_timeout(Duration::from_secs(5)).unwrap_err(),
++            flume::RecvTimeoutError::Disconnected
++        );
++    }
++
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn make_playable_callback_fires() {
+@@ -297,6 +342,6 @@ mod tests {
          assert!(answer.is_ok());
          let answer = answer.unwrap();
          let delta = Duration::from_millis(100);
@@ -4053,6 +4133,32 @@ index f0574ad..a1235f4 100644
  mod tests {
      use super::*;
      use crate::{
+diff --git a/src/tracks/mod.rs b/src/tracks/mod.rs
+index 2629114..25d8475 100644
+--- a/src/tracks/mod.rs
++++ b/src/tracks/mod.rs
+@@ -41,7 +41,11 @@ pub use self::{
+ pub(crate) use command::*;
+ 
+ use crate::{constants::*, driver::tasks::message::*, events::EventStore, input::Input};
+-use std::{any::Any, sync::Arc, time::Duration};
++use std::{
++    any::Any,
++    sync::{mpsc, Arc},
++    time::Duration,
++};
+ use uuid::Uuid;
+ 
+ /// Initial state for audio playback.
+@@ -197,7 +201,7 @@ impl Track {
+     }
+ 
+     pub(crate) fn into_context(self) -> (TrackHandle, TrackContext) {
+-        let (tx, receiver) = flume::unbounded();
++        let (tx, receiver) = mpsc::channel();
+         let handle = TrackHandle::new(tx, self.uuid, self.user_data.clone());
+ 
+         let context = TrackContext {
 diff --git a/src/tracks/queue.rs b/src/tracks/queue.rs
 index 16fe0fe..770672a 100644
 --- a/src/tracks/queue.rs

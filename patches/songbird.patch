@@ -1055,9 +1055,18 @@ index 54e4515..fe204fe 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..6eeec71 100644
+index 4efcd71..42536e8 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
+@@ -1,7 +1,7 @@
+ use std::time::{Duration, Instant};
+ 
+ use discortp::rtp::{MutableRtpPacket, RtpPacket};
+-use flume::{SendError, TryRecvError};
++use flume::{RecvTimeoutError, SendError, TryRecvError};
+ use tokio::time::Instant as TokInstant;
+ 
+ use crate::{
 @@ -114,6 +114,10 @@ impl Worker {
  
  const PACKETS_PER_BLOCK: usize = 16;
@@ -1086,7 +1095,7 @@ index 4efcd71..6eeec71 100644
  
              id,
              config,
-@@ -184,13 +191,45 @@ impl Live {
+@@ -184,13 +191,47 @@ impl Live {
  
      #[inline]
      fn run(&mut self) {
@@ -1119,7 +1128,9 @@ index 4efcd71..6eeec71 100644
      pub fn run_once(&mut self) -> bool {
 +        // What is commanded until then is heard in the packet mixed now, and
 +        // not in the one after it.
-+        self.wait_to_mix();
++        if self.wait_to_mix().is_err() {
++            return false;
++        }
 +
 +        if self.start_of_work.is_some() {
 +            for (i, mixer) in self.tasks.iter_mut().enumerate() {
@@ -1133,7 +1144,7 @@ index 4efcd71..6eeec71 100644
          // Check for new tasks.
          if self.handle_scheduler_msgs().is_err() {
              return false;
-@@ -203,7 +242,8 @@ impl Live {
+@@ -203,7 +244,8 @@ impl Live {
          self.demote_and_remove_mixers();
  
          // Take a clock measure before and after each packet.
@@ -1143,7 +1154,7 @@ index 4efcd71..6eeec71 100644
          let mut worst_task = (0, Duration::default());
  
          for (i, (packet_len, mixer)) in self
-@@ -230,17 +270,11 @@ impl Live {
+@@ -230,17 +272,11 @@ impl Live {
          }
  
          let end_of_work = pre_pkt_time;
@@ -1165,7 +1176,7 @@ index 4efcd71..6eeec71 100644
  
          self.timed_remove_excess_blocks(end_of_work);
  
-@@ -269,11 +303,10 @@ impl Live {
+@@ -269,11 +305,10 @@ impl Live {
              advance_rtp_counters(packet);
          }
  
@@ -1181,40 +1192,72 @@ index 4efcd71..6eeec71 100644
          }
  
          true
-@@ -319,15 +352,43 @@ impl Live {
+@@ -319,15 +354,75 @@ impl Live {
          self.deadline += TIMESTEP_LENGTH;
      }
  
-+    /// Sleeps for as long as the next packets need not be mixed yet. An
-+    /// overloaded thread does not sleep.
++    /// Sleeps for as long as the next packets need not be mixed yet, except to
++    /// let calls in that start to play. An overloaded thread does not sleep.
      #[inline]
 -    fn march_deadline(&mut self) {
 -        #[cfg(feature = "internals")]
-+    fn wait_to_mix(&mut self) {
++    fn wait_to_mix(&mut self) -> Result<(), ()> {
 +        #[cfg(test)]
 +        if !self
 +            .tasks
 +            .iter()
 +            .all(|m| matches!(m.config.tick_style, TickStyle::Timed))
          {
-             return;
-         }
++            return Ok(());
++        }
 +        // Benchmarks drive the ticks themselves.
 +        if cfg!(feature = "internals") {
-+            return;
++            return Ok(());
 +        }
-+        let lead = self.mix_cost * 4 + MIX_MARGIN;
-+        let now = Instant::now();
-+        let spare = self
-+            .deadline
-+            .saturating_duration_since(now)
-+            .saturating_sub(lead);
-+        if !spare.is_zero() {
-+            std::thread::sleep(spare);
++        loop {
++            let lead = self.mix_cost * 4 + MIX_MARGIN;
++            let now = Instant::now();
++            let spare = self
++                .deadline
++                .saturating_duration_since(now)
++                .saturating_sub(lead);
++            if spare.is_zero() {
++                return Ok(());
++            }
++            let arrived = self.rx.recv_timeout(spare);
 +            // Not a part of the work.
 +            let slept = now.elapsed();
 +            self.start_of_work = self.start_of_work.map(|start| start + slept);
++            match arrived {
++                Ok((id, task)) => self.let_in(task, id),
++                Err(RecvTimeoutError::Timeout) => return Ok(()),
++                Err(RecvTimeoutError::Disconnected) => return Err(()),
++            }
 +        }
++    }
++
++    /// Takes a call in between two steps. If it was silent until now, there is
++    /// no packet that its first one could come too close to, so that one is
++    /// sent at once. The second keeps to the step of the other calls.
++    fn let_in(&mut self, task: ParkedMixer, id: TaskId) {
++        // From another worker: this one is in the middle of its sound.
++        let playing = task.last_cost.is_some();
++        self.add_task(task, id, Instant::now());
++        if playing {
+             return;
+         }
++        let i = self.tasks.len() - 1;
++        let (block, inner) = get_memory_indices(i);
++        let packet = &mut self.packets[block][inner..][..VOICE_PACKET_MAX];
++        let mixer = &mut self.tasks[i];
++        let sent = mixer.mix_and_build_packet(packet).and_then(|len| {
++            if len > 0 {
++                mixer.send_packet(&packet[..len])?;
++            }
++            Ok(())
++        });
++        rebuild_if_err(mixer, sent, &mut self.to_cull, i);
++        advance_rtp_counters(packet);
 +    }
  
 -        #[allow(clippy::used_underscore_items)]
@@ -1229,7 +1272,7 @@ index 4efcd71..6eeec71 100644
      }
  
      #[inline]
-@@ -401,7 +462,7 @@ impl Live {
+@@ -401,7 +496,7 @@ impl Live {
          self.to_cull[idx] = true;
      }
  
@@ -1238,7 +1281,7 @@ index 4efcd71..6eeec71 100644
      /// necessary silent frames (or remove dead tasks).
      ///
      /// This must occur *after* handling per-track events to prevent erroneously
-@@ -420,7 +481,7 @@ impl Live {
+@@ -420,7 +515,7 @@ impl Live {
              assert!(i < self.to_cull.len());
  
              if self.to_cull[i]
@@ -1247,7 +1290,7 @@ index 4efcd71..6eeec71 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -750,6 +811,190 @@ mod test {
+@@ -750,6 +845,253 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  
@@ -1433,6 +1476,69 @@ index 4efcd71..6eeec71 100644
 +
 +        still_heard.sort_unstable();
 +        assert_eq!(still_heard[still_heard.len() / 2], 0, "{still_heard:?}");
++    }
++
++    /// A call that starts to play next to others once waited for their step:
++    /// 10 ms on average, though nobody hears it any earlier.
++    #[tokio::test]
++    async fn a_call_that_starts_is_heard_at_once() {
++        let call = |ssrc| {
++            let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
++            listener
++                .set_read_timeout(Some(Duration::from_secs(1)))
++                .unwrap();
++            let (mut mixer, _track) = Mixer::test_with_float_unending(Handle::current(), false);
++            mixer.0.config = Arc::new(crate::Config::default());
++            let conn = mixer.0.conn_active.as_ref().unwrap();
++            conn.udp_tx.connect(listener.local_addr().unwrap()).unwrap();
++            conn.dave_protocol_version
++                .store(0, std::sync::atomic::Ordering::Relaxed);
++            let parked = ParkedMixer {
++                mixer: Box::new(mixer.0),
++                ssrc,
++                rtp_sequence: 41,
++                rtp_timestamp: 9600,
++                park_time: Instant::now(),
++                last_cost: None,
++                cull_handle: None,
++            };
++            (listener, parked, mixer.1)
++        };
++
++        let MockScheduler { mut core, tx, .. } = MockScheduler::new(None);
++        // There is no other worker that could take a call from a busy one.
++        core.config.move_expensive_tasks = false;
++        let worker = running(core);
++        let (first, parked, _first_listeners) = call(1);
++        assert!(tx.send((TaskId::new(), parked)).is_ok());
++
++        let mut buf = [0u8; VOICE_PACKET_MAX];
++        let (mut ahead, mut together) = (vec![], vec![]);
++        for ssrc in 2..12 {
++            let (listener, parked, _listeners) = call(ssrc);
++            // What the first steps cost must not count any more.
++            for _ in 0..25 {
++                first.recv(&mut buf).unwrap();
++            }
++            arrived(&first);
++            assert!(tx.send((TaskId::new(), parked)).is_ok());
++            listener.recv(&mut buf).unwrap();
++            // The step of the others comes later, the later the busier the
++            // machine is.
++            let heard = Instant::now();
++            first.recv(&mut buf).unwrap();
++            ahead.push(heard.elapsed());
++            // It keeps to that step from then on.
++            listener.recv(&mut buf).unwrap();
++            together.push(arrived(&first));
++        }
++        drop(tx);
++        worker.join().unwrap();
++
++        ahead.sort();
++        assert!(ahead[ahead.len() / 2] > TIMESTEP_LENGTH / 4, "{ahead:?}");
++        together.sort_unstable();
++        assert_eq!(together[together.len() / 2], 0, "{together:?}");
 +    }
 +
      #[tokio::test]

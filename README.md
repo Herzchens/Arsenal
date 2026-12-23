@@ -205,6 +205,11 @@ pause, seek or new track was heard 20 to 40 ms later. It now waits until shortly
 before the packet is due, 0 to 20 ms. The more it has to mix, the earlier it
 starts, so a busy worker keeps the whole step for its work.
 
+A call that starts to play on a worker that serves others also waited for their
+step. Its first packet is now sent at once and the second keeps to the step, so
+music starts up to 20 ms sooner. A call moved here from a full worker is in the
+middle of its sound and gets no such packet.
+
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.
 

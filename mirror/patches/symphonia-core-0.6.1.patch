@@ -1,0 +1,250 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 9eeedbc..1b36be2 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2024"
+ rust-version = "1.85"
+ name = "symphonia-core"
+-version = "0.6.1"
++version = "0.6.1+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+@@ -22,7 +22,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Project Symphonia shared structs, traits, and features."
+-homepage = "https://github.com/pdeljanov/Symphonia"
+ readme = "README.md"
+ keywords = [
+     "audio",
+diff --git a/src/dsp/fft/no_simd.rs b/src/dsp/fft/no_simd.rs
+index 7b1cb30..404d055 100644
+--- a/src/dsp/fft/no_simd.rs
++++ b/src/dsp/fft/no_simd.rs
+@@ -29,7 +29,7 @@ macro_rules! fft_twiddle_table {
+                     .collect();
+ 
+                 // UNWRAP: The vector was initialized to be the correct size.
+-                table.into_boxed_slice().try_into().unwrap()
++                table.into_boxed_slice().try_into().expect("the length was matched")
+             };
+         }
+     };
+@@ -109,10 +109,10 @@ impl Fft {
+         // Start FFT recursion.
+         match n {
+             1 => (),
+-            2 => fft2(x.try_into().unwrap()),
+-            4 => fft4(x.try_into().unwrap()),
+-            8 => fft8(x.try_into().unwrap()),
+-            16 => fft16(x.try_into().unwrap()),
++            2 => fft2(x.try_into().expect("the length was matched")),
++            4 => fft4(x.try_into().expect("the length was matched")),
++            8 => fft8(x.try_into().expect("the length was matched")),
++            16 => fft16(x.try_into().expect("the length was matched")),
+             _ => transform(x, n),
+         }
+     }
+@@ -131,10 +131,10 @@ impl Fft {
+         // Start FFT recursion.
+         match n {
+             1 => (),
+-            2 => fft2(y.try_into().unwrap()),
+-            4 => fft4(y.try_into().unwrap()),
+-            8 => fft8(y.try_into().unwrap()),
+-            16 => fft16(y.try_into().unwrap()),
++            2 => fft2(y.try_into().expect("the length was matched")),
++            4 => fft4(y.try_into().expect("the length was matched")),
++            8 => fft8(y.try_into().expect("the length was matched")),
++            16 => fft16(y.try_into().expect("the length was matched")),
+             _ => transform(y, n),
+         }
+     }
+@@ -256,8 +256,8 @@ fn transform(x: &mut [Complex<f32>], n: usize) {
+             for pair in x.chunks_exact_mut(step << 1) {
+                 // Split the chunk into two adjacent halves and compute the FFT of each.
+                 let (even, odd) = pair.split_at_mut(step);
+-                fft32(even.try_into().unwrap());
+-                fft32(odd.try_into().unwrap());
++                fft32(even.try_into().expect("the length was matched"));
++                fft32(odd.try_into().expect("the length was matched"));
+ 
+                 // Merge the two adjacent halves back into one chunk.
+                 merge(even, odd, twiddles);
+diff --git a/src/formats/probe.rs b/src/formats/probe.rs
+index 51d2b25..9edcfd3 100644
+--- a/src/formats/probe.rs
++++ b/src/formats/probe.rs
+@@ -671,6 +671,9 @@ fn find_reader(
+     max_depth: u16,
+     is_trailing: bool,
+ ) -> Result<Option<ProbeMatch>> {
++    // A small ring was asked for on purpose, so scoring makes do with it.
++    let max_depth = mss.score_depth(max_depth);
++
+     // Ensure the seekback buffer can satisfy the maximum amount of bytes a score operation may
+     // consume.
+     mss.ensure_seekback_buffer(usize::from(max_depth));
+diff --git a/src/io/media_source_stream.rs b/src/io/media_source_stream.rs
+index 64c0634..2e0e697 100644
+--- a/src/io/media_source_stream.rs
++++ b/src/io/media_source_stream.rs
+@@ -20,7 +20,8 @@ fn unexpected_eof_error<T>() -> io::Result<T> {
+ 
+ /// `MediaSourceStreamOptions` specifies the buffering behaviour of a `MediaSourceStream`.
+ pub struct MediaSourceStreamOptions {
+-    /// The maximum buffer size. Must be a power of 2. Must be > 32kB.
++    /// The maximum buffer size. Must be a power of 2 of at least 2kB. Below 64kB, each read
++    /// from the source is at most half of it.
+     pub buffer_len: usize,
+ }
+ 
+@@ -62,6 +63,8 @@ pub struct MediaSourceStream<'s> {
+     write_pos: usize,
+     /// The current block size for a new read.
+     read_block_len: usize,
++    /// The largest block read at once: half the ring, up to `MAX_BLOCK_LEN`.
++    max_block_len: usize,
+     /// Absolute position of the inner stream.
+     abs_pos: u64,
+     /// Relative position of the inner stream from the last seek or 0. This is a count of bytes
+@@ -76,7 +79,8 @@ impl<'s> MediaSourceStream<'s> {
+     pub fn new(source: Box<dyn MediaSource + 's>, options: MediaSourceStreamOptions) -> Self {
+         // The buffer length must be a power of 2, and > the maximum read block length.
+         assert!(options.buffer_len.count_ones() == 1);
+-        assert!(options.buffer_len > Self::MAX_BLOCK_LEN);
++        assert!(options.buffer_len >= 2 * Self::MIN_BLOCK_LEN);
++        let max_block_len = cmp::min(options.buffer_len / 2, Self::MAX_BLOCK_LEN);
+ 
+         MediaSourceStream {
+             inner: source,
+@@ -85,11 +89,24 @@ impl<'s> MediaSourceStream<'s> {
+             read_pos: 0,
+             write_pos: 0,
+             read_block_len: Self::MIN_BLOCK_LEN,
++            max_block_len,
+             abs_pos: 0,
+             rel_pos: 0,
+         }
+     }
+ 
++    /// How far scoring a format may read, of the `wanted` bytes. A ring smaller than the default
++    /// is not grown for it: it stays that large for as long as the stream is read.
++    pub(crate) fn score_depth(&self, wanted: u16) -> u16 {
++        if self.max_block_len < Self::MAX_BLOCK_LEN {
++            let room = self.ring.len() - self.max_block_len;
++            u16::try_from(room).map_or(wanted, |room| room.min(wanted))
++        }
++        else {
++            wanted
++        }
++    }
++
+     /// Returns if the ring buffer has been exhausted. This is a marginally more efficient way of
+     /// checking if `unread_buffer_len() == 0`.
+     #[inline(always)]
+@@ -129,7 +146,7 @@ impl<'s> MediaSourceStream<'s> {
+ 
+             // Grow the read block length exponentially to reduce the overhead of buffering on
+             // consecutive seeks.
+-            self.read_block_len = cmp::min(self.read_block_len << 1, Self::MAX_BLOCK_LEN);
++            self.read_block_len = cmp::min(self.read_block_len << 1, self.max_block_len);
+         }
+ 
+         Ok(())
+@@ -189,7 +206,7 @@ impl<'s> MediaSourceStream<'s> {
+         self.rel_pos += read_len as u64;
+ 
+         // Clamp to the largest possible block size that fits best for the amount read.
+-        self.read_block_len = read_len.min(Self::MAX_BLOCK_LEN).next_power_of_two();
++        self.read_block_len = read_len.min(self.max_block_len).next_power_of_two();
+ 
+         // Now, writeback into the ring buffer using what was read into `buf`.
+ 
+@@ -476,10 +493,10 @@ impl SeekBuffered for MediaSourceStream<'_> {
+     fn ensure_seekback_buffer(&mut self, len: usize) {
+         let ring_len = self.ring.len();
+ 
+-        // A fetch can overwrite a maximum of MAX_BLOCK_LEN bytes in the ring. Therefore, for there
+-        // to always be `len` bytes available for seekback, the ring must be len + MAX_BLOCK_LEN in
++        // A fetch can overwrite a maximum of max_block_len bytes in the ring. Therefore, for there
++        // to always be `len` bytes available for seekback, the ring must be len + max_block_len in
+         // length. Round-up to the next power-of-2 as that is an invariant of the ring.
+-        let new_ring_len = (Self::MAX_BLOCK_LEN + len).next_power_of_two();
++        let new_ring_len = (self.max_block_len + len).next_power_of_two();
+ 
+         // Only grow the ring if necessary.
+         if ring_len < new_ring_len {
+@@ -564,7 +581,7 @@ impl SeekBuffered for MediaSourceStream<'_> {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{MediaSourceStream, ReadBytes, SeekBuffered};
++    use super::{MediaSourceStream, MediaSourceStreamOptions, ReadBytes, SeekBuffered};
+     use std::io::{Cursor, Read};
+ 
+     /// Generate a random vector of bytes of the specified length using a PRNG.
+@@ -669,6 +686,37 @@ mod tests {
+         assert_eq!(upper, mss.read_byte().unwrap());
+     }
+ 
++    #[test]
++    fn a_small_ring_reads_back_everything_and_keeps_half_for_seekback() {
++        let data = generate_random_bytes(5 * 96 * 1024);
++        let options = MediaSourceStreamOptions { buffer_len: 16 * 1024 };
++        let mut mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), options);
++
++        // Single bytes, then blocks larger than the ring, across many wrap-arounds.
++        for byte in &data[..40 * 1024] {
++            assert_eq!(*byte, mss.read_byte().unwrap());
++        }
++        let mut block = vec![0; 40 * 1024];
++        ReadBytes::read_buf_exact(&mut mss, &mut block).unwrap();
++        assert_eq!(block[..], data[40 * 1024..80 * 1024]);
++
++        // Half the ring stays behind whatever the last read was.
++        mss.read_byte().unwrap();
++        assert_eq!(mss.seek_buffered_rel(-8 * 1024), 80 * 1024 + 1 - 8 * 1024);
++        for byte in &data[80 * 1024 + 1 - 8 * 1024..96 * 1024] {
++            assert_eq!(*byte, mss.read_byte().unwrap());
++        }
++
++        // A demuxer that asks for more seekback still gets it.
++        mss.ensure_seekback_buffer(20 * 1024);
++        mss.ignore_bytes(64 * 1024).unwrap();
++        let pos = mss.pos();
++        assert_eq!(mss.seek_buffered_rel(-20 * 1024), pos - 20 * 1024);
++        let mut rest = Vec::new();
++        mss.read_to_end(&mut rest).unwrap();
++        assert_eq!(rest[..], data[(pos - 20 * 1024) as usize..]);
++    }
++
+     #[test]
+     fn verify_reading_be() {
+         let data = generate_random_bytes(1024 * 1024);
+diff --git a/src/units.rs b/src/units.rs
+index 833ee37..7a5eca5 100644
+--- a/src/units.rs
++++ b/src/units.rs
+@@ -1118,7 +1118,6 @@ impl fmt::Display for TimeBase {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use std::i64;
+ 
+     use super::{Duration, Time, TimeBase, Timestamp};
+ 
+diff --git a/src/util.rs b/src/util.rs
+index f88238a..b9fd9f6 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -277,7 +277,6 @@ pub mod clamp {
+     #[cfg(test)]
+     mod tests {
+         use super::*;
+-        use std::{i8, i16, i32, i64, u8, u16, u32, u64};
+ 
+         #[test]
+         fn verify_clamp() {

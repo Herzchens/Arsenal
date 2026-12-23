@@ -1,0 +1,71 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 70ce8ae..b221176 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2024"
+ rust-version = "1.85"
+ name = "symphonia-bundle-flac"
+-version = "0.6.1"
++version = "0.6.1+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+@@ -22,7 +22,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Pure Rust FLAC demuxer and decoder (a part of project Symphonia)."
+-homepage = "https://github.com/pdeljanov/Symphonia"
+ readme = "README.md"
+ keywords = [
+     "audio",
+diff --git a/src/decoder.rs b/src/decoder.rs
+index 086c945..d059838 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -657,7 +657,7 @@ fn verify_rice_signed_to_i32() {
+     assert_eq!(rice_signed_to_i32(9), -5);
+     assert_eq!(rice_signed_to_i32(10), 5);
+ 
+-    assert_eq!(rice_signed_to_i32(u32::max_value()), -2_147_483_648);
++    assert_eq!(rice_signed_to_i32(u32::MAX), -2_147_483_648);
+ }
+ 
+ fn fixed_predict(order: u32, buf: &mut [i32]) {
+diff --git a/src/demuxer.rs b/src/demuxer.rs
+index ff3ea22..eb59bdc 100644
+--- a/src/demuxer.rs
++++ b/src/demuxer.rs
+@@ -135,12 +135,9 @@ impl<'s> FlacReader<'s> {
+                         return decode_error("flac: cuesheet block before stream info");
+                     }
+                 }
+-                // Picture blocks are read as Visuals.
+-                MetadataBlockType::Picture => {
+-                    metadata_builder.add_visual(read_flac_picture_block(&mut block_stream)?);
+-                }
+-                // Padding blocks are skipped.
+-                MetadataBlockType::Padding => {
++                // Padding blocks are skipped, and so are pictures: they may be megabytes long, and
++                // would have to be read before the first packet.
++                MetadataBlockType::Padding | MetadataBlockType::Picture => {
+                     block_stream.ignore_bytes(u64::from(header.block_len))?;
+                 }
+                 // Unknown block encountered. Skip these blocks as they may be part of a future
+diff --git a/src/parser.rs b/src/parser.rs
+index 3521afe..6e10767 100644
+--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -639,11 +639,7 @@ fn strict_frame_header_check(
+         ChannelAssignment::RightSide => 2,
+     };
+ 
+-    if num_frame_channels != stream_info.channels.count() as u32 {
+-        return false;
+-    }
+-
+-    true
++    num_frame_channels == stream_info.channels.count() as u32
+ }
+ 
+ #[inline(always)]

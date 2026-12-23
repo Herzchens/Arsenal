@@ -1,0 +1,128 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index d0bcb76..5327187 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2021"
+ rust-version = "1.85"
+ name = "tungstenite"
+-version = "0.30.0"
++version = "0.30.0+1"
+ authors = [
+     "Alexey Galakhov",
+     "Daniel Abramov",
+diff --git a/src/protocol/frame/mod.rs b/src/protocol/frame/mod.rs
+index 51cd54f..75ab7c2 100644
+--- a/src/protocol/frame/mod.rs
++++ b/src/protocol/frame/mod.rs
+@@ -117,6 +117,8 @@ pub(super) struct FrameCodec {
+     out_buffer_write_len: usize,
+     /// Header and remaining size of the incoming packet being processed.
+     header: Option<(FrameHeader, u64)>,
++    /// The size `in_buffer` is given back after a frame that outgrew it.
++    in_buf_len: usize,
+ }
+ 
+ impl FrameCodec {
+@@ -129,6 +131,7 @@ impl FrameCodec {
+             max_out_buffer_len: usize::MAX,
+             out_buffer_write_len: 0,
+             header: None,
++            in_buf_len,
+         }
+     }
+ 
+@@ -143,6 +146,7 @@ impl FrameCodec {
+             max_out_buffer_len: usize::MAX,
+             out_buffer_write_len: 0,
+             header: None,
++            in_buf_len: min_in_buf_len,
+         }
+     }
+ 
+@@ -165,7 +169,7 @@ impl FrameCodec {
+         unmask: bool,
+         accept_unmasked: bool,
+     ) -> Result<Option<Frame>> {
+-        let max_size = max_size.unwrap_or_else(usize::max_value);
++        let max_size = max_size.unwrap_or(usize::MAX);
+ 
+         let mut payload = loop {
+             if self.header.is_none() {
+@@ -197,7 +201,11 @@ impl FrameCodec {
+             if let Some((_, len)) = &self.header {
+                 let len = *len as usize;
+                 if len <= self.in_buffer.len() {
+-                    break self.in_buffer.split_to(len);
++                    let payload = self.in_buffer.split_to(len);
++                    if len > self.in_buf_len {
++                        self.shrink_in_buffer();
++                    }
++                    break payload;
+                 }
+             }
+ 
+@@ -230,6 +238,16 @@ impl FrameCodec {
+         Ok(Some(frame))
+     }
+ 
++    /// Moves what follows a frame larger than the read buffer into a buffer of
++    /// the configured size. Otherwise the rest of the allocation that held the
++    /// frame stays the read buffer for the life of the connection, and every
++    /// later read zeroes all of it.
++    fn shrink_in_buffer(&mut self) {
++        let mut in_buffer = BytesMut::with_capacity(self.in_buf_len.max(self.in_buffer.len()));
++        in_buffer.extend_from_slice(&self.in_buffer);
++        self.in_buffer = in_buffer;
++    }
++
+     /// Read into available `in_buffer` capacity.
+     fn read_in(&mut self, stream: &mut impl Read) -> io::Result<usize> {
+         let len = self.in_buffer.len();
+@@ -296,10 +314,30 @@ mod tests {
+ 
+     use crate::error::{CapacityError, Error};
+ 
+-    use super::{Frame, FrameSocket};
++    use super::{Frame, FrameCodec, FrameSocket};
+ 
+     use std::io::Cursor;
+ 
++    #[test]
++    fn a_frame_larger_than_the_read_buffer_does_not_keep_it_large() {
++        let big = vec![7u8; 40_000];
++        let mut raw = vec![0x82, 0x7E];
++        raw.extend_from_slice(&(big.len() as u16).to_be_bytes());
++        raw.extend_from_slice(&big);
++        raw.extend_from_slice(&[0x82, 0x02, 0x03, 0x04]);
++        let mut stream = Cursor::new(raw);
++        let mut codec = FrameCodec::new(4096);
++
++        let first = codec.read_frame(&mut stream, None, false, true).unwrap().unwrap();
++        assert_eq!(first.payload(), &big[..]);
++        assert!(codec.in_buffer.capacity() <= 4096, "{}", codec.in_buffer.capacity());
++        drop(first);
++
++        let second = codec.read_frame(&mut stream, None, false, true).unwrap().unwrap();
++        assert_eq!(second.payload(), &[0x03, 0x04][..]);
++        assert!(codec.read_frame(&mut stream, None, false, true).unwrap().is_none());
++    }
++
+     #[test]
+     fn read_frames() {
+         env_logger::init();
+diff --git a/src/protocol/message.rs b/src/protocol/message.rs
+index 51ccf4b..c077249 100644
+--- a/src/protocol/message.rs
++++ b/src/protocol/message.rs
+@@ -113,8 +113,8 @@ impl IncompleteMessage {
+     /// Add more data to an existing message.
+     pub fn extend<T: AsRef<[u8]>>(&mut self, tail: T, size_limit: Option<usize>) -> Result<()> {
+         // Always have a max size. This ensures an error in case of concatenating two buffers
+-        // of more than `usize::max_value()` bytes in total.
+-        let max_size = size_limit.unwrap_or_else(usize::max_value);
++        // of more than `usize::MAX` bytes in total.
++        let max_size = size_limit.unwrap_or(usize::MAX);
+         let my_size = self.len();
+         let portion_size = tail.as_ref().len();
+         // Be careful about integer overflows here.

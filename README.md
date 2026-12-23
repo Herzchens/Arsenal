@@ -221,6 +221,10 @@ step. Its first packet is now sent at once and the second keeps to the step, so
 music starts up to 20 ms sooner. A call moved here from a full worker is in the
 middle of its sound and gets no such packet.
 
+Answers: what was asked of a track while the mixer let go of it, such as
+`get_info`, was never answered, and whoever awaited it waited forever. It is told
+now that the track has finished.
+
 Tasks: the task of a call held room for the futures that connect it, 10.7 KiB for
 as long as the call lasts. They are boxed, which leaves 1.7 KiB.
 

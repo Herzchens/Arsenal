@@ -175,6 +175,8 @@ Security:
 - Removed the `native` TLS feature.
 - With `internals`, `ParkedMixer` methods return `MixerGone` instead of `()`.
 - Requires `serenity` 0.13, `davey` 0.2 and `serde-aux` 5 from this repository.
+- `manager::Iter` has no lifetime. It goes over the calls there were when it was
+  made, so it holds no lock while it is used.
 
 Also: gateway-only items are gated on `gateway`; clippy findings fixed over every
 feature set; the DCA metadata URL is the repository; redundant `homepage`
@@ -230,6 +232,12 @@ as long as the call lasts. They are boxed, which leaves 1.7 KiB.
 
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.
+
+Dependencies: tracks are opened on the blocking threads of the Tokio runtime
+instead of a `rusty_pool` of its own. `dashmap`, `enum-map` and `nohash-hasher`
+gave way to maps and an array of the standard library, behind the locks of
+`parking_lot` where they are shared. Of `futures` only what is used is built, and
+`davey` comes without its fingerprints.
 
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The

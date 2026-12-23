@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..2a1b115 100644
+index e3bf0c2..ca30fbb 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -19,7 +19,7 @@ index e3bf0c2..2a1b115 100644
  documentation = "https://docs.rs/songbird"
  readme = "README.md"
  keywords = [
-@@ -48,42 +47,42 @@ rustdoc-args = [
+@@ -48,42 +47,40 @@ rustdoc-args = [
  
  [features]
  builtin-queue = []
@@ -50,13 +50,13 @@ index e3bf0c2..2a1b115 100644
      "dep:davey",
      "dep:discortp",
      "dep:flume",
-     "dep:nohash-hasher",
+-    "dep:nohash-hasher",
      "dep:parking_lot",
      "dep:rand",
 -    "dep:reqwest",
      "dep:ringbuf",
 -    "dep:rubato",
-     "dep:rusty_pool",
+-    "dep:rusty_pool",
 -    "dep:serde-aux",
      "dep:serenity-voice-model",
      "dep:socket2",
@@ -70,7 +70,7 @@ index e3bf0c2..2a1b115 100644
      "dep:url",
      "dep:uuid",
      "tokio?/fs",
-@@ -95,6 +94,10 @@ driver = [
+@@ -95,6 +92,10 @@ driver = [
      "tokio?/sync",
      "tokio?/time",
  ]
@@ -81,7 +81,14 @@ index e3bf0c2..2a1b115 100644
  full-doc = [
      "default",
      "tungstenite",
-@@ -111,20 +114,24 @@ gateway = [
+@@ -104,27 +105,30 @@ full-doc = [
+ ]
+ gateway = [
+     "dep:async-trait",
+-    "dep:dashmap",
+     "dep:flume",
+     "dep:parking_lot",
+     "dep:tokio",
      "tokio?/sync",
      "tokio?/time",
  ]
@@ -114,7 +121,7 @@ index e3bf0c2..2a1b115 100644
  rustls = [
      "reqwest?/rustls-tls",
      "serenity?/rustls_backend",
-@@ -146,13 +153,11 @@ name = "songbird"
+@@ -146,13 +150,11 @@ name = "songbird"
  path = "src/lib.rs"
  bench = false
  
@@ -131,7 +138,7 @@ index e3bf0c2..2a1b115 100644
  
  [dependencies.async-trait]
  version = "0.1"
-@@ -167,25 +172,18 @@ version = "1"
+@@ -167,24 +169,14 @@ version = "1"
  optional = true
  
  [dependencies.chacha20poly1305]
@@ -141,35 +148,35 @@ index e3bf0c2..2a1b115 100644
 -[dependencies.crypto-common]
 -version = "0.1"
 -features = ["std"]
+-optional = true
+-
+-[dependencies.dashmap]
+-version = "6.1.0"
 +version = "0.11.0"
  optional = true
 +default-features = false
- 
- [dependencies.dashmap]
- version = "6.1.0"
- optional = true
  
  [dependencies.davey]
 -version = "0.1.2"
 +version = "0.2.0"
  optional = true
- 
+-
 -[dependencies.derivative]
 -version = "2"
--
++default-features = false
+ 
  [dependencies.discortp]
  version = "0.6"
- features = [
-@@ -196,15 +194,14 @@ features = [
+@@ -196,22 +188,19 @@ features = [
  optional = true
  default-features = false
  
 -[dependencies.either]
 -version = "1.9.0"
 -
- [dependencies.enum-map]
- version = "2.7.3"
- 
+-[dependencies.enum-map]
+-version = "2.7.3"
+-
  [dependencies.flume]
  version = "0.11"
 +features = ["async"]
@@ -178,7 +185,19 @@ index e3bf0c2..2a1b115 100644
  
  [dependencies.futures]
  version = "0.3"
-@@ -228,7 +225,7 @@ optional = true
+-
+-[dependencies.nohash-hasher]
+-version = "0.2.0"
+-optional = true
++features = [
++    "async-await",
++    "std",
++]
++default-features = false
+ 
+ [dependencies.nonmax]
+ version = "0.5.5"
+@@ -228,7 +217,7 @@ optional = true
  version = "1"
  
  [dependencies.rand]
@@ -187,7 +206,7 @@ index e3bf0c2..2a1b115 100644
  optional = true
  
  [dependencies.reqwest]
-@@ -238,7 +235,7 @@ optional = true
+@@ -238,30 +227,26 @@ optional = true
  default-features = false
  
  [dependencies.ringbuf]
@@ -196,7 +215,15 @@ index e3bf0c2..2a1b115 100644
  optional = true
  
  [dependencies.rubato]
-@@ -254,14 +251,14 @@ version = "1"
+ version = "0.16"
+ optional = true
+ 
+-[dependencies.rusty_pool]
+-version = "0.7"
+-optional = true
+-
+ [dependencies.serde]
+ version = "1"
  features = ["derive"]
  
  [dependencies.serde-aux]
@@ -213,7 +240,7 @@ index e3bf0c2..2a1b115 100644
  features = [
      "voice",
      "gateway",
-@@ -274,7 +271,7 @@ version = "0.3"
+@@ -274,7 +259,7 @@ version = "0.3"
  optional = true
  
  [dependencies.socket2]
@@ -222,7 +249,7 @@ index e3bf0c2..2a1b115 100644
  optional = true
  
  [dependencies.stream_lib]
-@@ -324,9 +321,6 @@ optional = true
+@@ -324,9 +309,6 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -232,7 +259,7 @@ index e3bf0c2..2a1b115 100644
  [dependencies.twilight-gateway]
  version = ">= 0.16.0, <= 0.17"
  optional = true
-@@ -337,10 +331,6 @@ version = ">= 0.16.0, <= 0.17"
+@@ -337,10 +319,6 @@ version = ">= 0.16.0, <= 0.17"
  optional = true
  default-features = false
  
@@ -657,13 +684,13 @@ index 78df425..f0a0442 100644
  
      fn negotiate_cryptomode() {
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..fe204fe 100644
+index 54e4515..2af4f63 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
-@@ -1,11 +1,9 @@
+@@ -1,11 +1,8 @@
  use std::{collections::HashMap, time::Duration};
  
- use nohash_hasher::{BuildNoHashHasher, IntMap};
+-use nohash_hasher::{BuildNoHashHasher, IntMap};
 -use tokio::time::{Instant as TokInstant, Interval};
 +use tokio::time::Instant as TokInstant;
  use tracing::info;
@@ -673,7 +700,16 @@ index 54e4515..fe204fe 100644
  use super::*;
  
  const THREAD_CULL_TIMER: Duration = Duration::from_secs(60);
-@@ -24,6 +22,8 @@ pub(crate) struct Idle {
+@@ -15,7 +12,7 @@ const THREAD_CULL_TIMER: Duration = Duration::from_secs(60);
+ pub(crate) struct Idle {
+     config: Config,
+     cull_timer: Duration,
+-    tasks: IntMap<TaskId, ParkedMixer>,
++    tasks: HashMap<TaskId, ParkedMixer>,
+     // track taskids which are live to prevent their realloc? unlikely w u64 but still
+     pub(crate) stats: Arc<StatBlock>,
+     rx: Receiver<SchedulerMessage>,
+@@ -24,6 +21,8 @@ pub(crate) struct Idle {
      next_worker_id: WorkerId,
      workers: Vec<Worker>,
      to_cull: Vec<TaskId>,
@@ -682,15 +718,18 @@ index 54e4515..fe204fe 100644
  }
  
  impl Idle {
-@@ -33,7 +33,6 @@ impl Idle {
+@@ -31,9 +30,8 @@ impl Idle {
+         let (tx, rx) = flume::unbounded();
+ 
          let stats = Arc::default();
-         let tasks = HashMap::with_capacity_and_hasher(128, BuildNoHashHasher::default());
+-        let tasks = HashMap::with_capacity_and_hasher(128, BuildNoHashHasher::default());
++        let tasks = HashMap::with_capacity(128);
  
 -        // TODO: include heap of keepalive sending times?
          let out = Self {
              config,
              cull_timer: THREAD_CULL_TIMER,
-@@ -45,6 +44,7 @@ impl Idle {
+@@ -45,6 +43,7 @@ impl Idle {
              next_worker_id: WorkerId::new(),
              workers: Vec::with_capacity(16),
              to_cull: vec![],
@@ -698,7 +737,7 @@ index 54e4515..fe204fe 100644
          };
  
          (out, tx)
-@@ -52,21 +52,25 @@ impl Idle {
+@@ -52,21 +51,25 @@ impl Idle {
  
      /// Run the inner task until all external `Scheduler` handles are dropped.
      async fn run(&mut self) {
@@ -729,7 +768,7 @@ index 54e4515..fe204fe 100644
          tokio::select! {
              biased;
              msg = self.rx.recv_async() => match msg {
-@@ -77,20 +81,24 @@ impl Idle {
+@@ -77,20 +80,24 @@ impl Idle {
                      mixer.spawn_forwarder(self.tx.clone(), id);
                      self.tasks.insert(id, mixer);
                      self.stats.add_idle_mixer();
@@ -756,7 +795,7 @@ index 54e4515..fe204fe 100644
                                      // Recreate message forwarding task.
                                      task.spawn_forwarder(self.tx.clone(), id);
                                  } else {
-@@ -99,14 +107,16 @@ impl Idle {
+@@ -99,14 +106,16 @@ impl Idle {
                                  }
                              },
                              Ok(false) => {},
@@ -774,7 +813,7 @@ index 54e4515..fe204fe 100644
                  },
                  Ok(SchedulerMessage::GetStats(tx)) => {
                      _ = tx.send(self.workers.iter().map(Worker::stats).collect());
-@@ -115,24 +125,27 @@ impl Idle {
+@@ -115,24 +124,27 @@ impl Idle {
                      return false;
                  },
              },
@@ -808,7 +847,7 @@ index 54e4515..fe204fe 100644
                              self.workers.swap_remove(i);
                              continue;
                          }
-@@ -144,7 +157,11 @@ impl Idle {
+@@ -144,7 +156,11 @@ impl Idle {
          }
  
          for id in self.to_cull.drain(..) {
@@ -821,7 +860,7 @@ index 54e4515..fe204fe 100644
                  _ = tx.send_async(()).await;
              }
          }
-@@ -152,6 +169,13 @@ impl Idle {
+@@ -152,6 +168,13 @@ impl Idle {
          true
      }
  
@@ -835,7 +874,7 @@ index 54e4515..fe204fe 100644
      /// Promote a task to a live mixer thread.
      fn schedule_mixer(&mut self, mut task: ParkedMixer, id: TaskId, avoid: Option<WorkerId>) {
          if task.send_gateway_speaking().is_ok() {
-@@ -223,10 +247,12 @@ mod test {
+@@ -223,10 +246,12 @@ mod test {
      use super::*;
      use crate::{
          constants::test_data::FILE_WEBM_TARGET,
@@ -849,7 +888,7 @@ index 54e4515..fe204fe 100644
      use tokio::runtime::Handle;
  
      #[tokio::test]
-@@ -242,6 +268,93 @@ mod test {
+@@ -242,6 +267,93 @@ mod test {
          assert_eq!(sched.worker_threads(), 0);
      }
  
@@ -943,7 +982,7 @@ index 54e4515..fe204fe 100644
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -275,6 +388,107 @@ mod test {
+@@ -275,6 +387,107 @@ mod test {
          );
      }
  
@@ -1051,7 +1090,7 @@ index 54e4515..fe204fe 100644
      #[tokio::test]
      async fn excess_threads_are_cleaned_up() {
          const TEST_TIMER: Duration = Duration::from_millis(500);
-@@ -309,6 +523,7 @@ mod test {
+@@ -309,6 +522,7 @@ mod test {
                  last_cost: None,
                  cull_handle: None,
              };
@@ -1059,7 +1098,7 @@ index 54e4515..fe204fe 100644
              core.stats.add_idle_mixer();
              core.stats.move_mixer_to_live();
              worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
-@@ -316,20 +531,22 @@ mod test {
+@@ -316,20 +530,22 @@ mod test {
              core.workers.push(worker);
          }
  
@@ -1591,10 +1630,15 @@ index 4efcd71..c225acd 100644
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
 diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
-index 5460df3..8b7a0ad 100644
+index 5460df3..cbeb01f 100644
 --- a/src/driver/scheduler/task.rs
 +++ b/src/driver/scheduler/task.rs
-@@ -9,9 +9,10 @@ use rand::random;
+@@ -4,14 +4,14 @@ use std::{
+ };
+ 
+ use flume::{Receiver, Sender};
+-use nohash_hasher::IsEnabled;
+ use rand::random;
  use tokio::runtime::Handle;
  
  use crate::{
@@ -1606,7 +1650,7 @@ index 5460df3..8b7a0ad 100644
          mixer::Mixer,
      },
      Config,
-@@ -19,6 +20,11 @@ use crate::{
+@@ -19,6 +19,11 @@ use crate::{
  
  use super::SchedulerMessage;
  
@@ -1618,7 +1662,16 @@ index 5460df3..8b7a0ad 100644
  /// Typesafe counter used to identify individual mixer/worker instances.
  #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
  pub struct ResId<T>(u64, PhantomData<T>);
-@@ -43,6 +49,8 @@ impl<T: Copy> ResId<T> {
+@@ -34,8 +39,6 @@ pub struct TaskMarker;
+ #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+ pub struct WorkerMarker;
+ 
+-impl<T> IsEnabled for ResId<T> {}
+-
+ #[allow(missing_docs)]
+ impl<T: Copy> ResId<T> {
+     #[must_use]
+@@ -43,6 +46,8 @@ impl<T: Copy> ResId<T> {
          Self::default()
      }
  
@@ -1627,7 +1680,7 @@ index 5460df3..8b7a0ad 100644
      pub fn incr(&mut self) -> Self {
          let out = *self;
          self.0 = self.0.wrapping_add(1);
-@@ -62,6 +70,19 @@ impl<T: Copy> Default for ResId<T> {
+@@ -62,6 +67,19 @@ impl<T: Copy> Default for ResId<T> {
      }
  }
  
@@ -1647,7 +1700,7 @@ index 5460df3..8b7a0ad 100644
  /// An idle mixer instance, externally controlled by a `Driver`.
  ///
  /// Since we do not allocate packet buffers for idle threads, this
-@@ -135,7 +156,11 @@ impl ParkedMixer {
+@@ -135,7 +153,11 @@ impl ParkedMixer {
      }
  
      /// Returns whether the mixer should exit and be cleaned up.
@@ -1660,7 +1713,7 @@ index 5460df3..8b7a0ad 100644
          match msg {
              MixerMessage::SetConn(conn, ssrc) => {
                  // Overridden because payload-specific fields are carried
-@@ -161,7 +186,7 @@ impl ParkedMixer {
+@@ -161,7 +183,7 @@ impl ParkedMixer {
  
                  self.mixer
                      .do_rebuilds(events_failure, conn_failure)
@@ -1669,7 +1722,7 @@ index 5460df3..8b7a0ad 100644
                      .map(|()| should_exit)
              },
          }
-@@ -172,11 +197,12 @@ impl ParkedMixer {
+@@ -172,11 +194,12 @@ impl ParkedMixer {
      ///
      /// As we init our UDP sockets as non-blocking via Tokio -> `into_std`, it is
      /// safe to call UDP packet sends like this.
@@ -1687,14 +1740,15 @@ index 5460df3..8b7a0ad 100644
  
          let ka_err = self
              .mixer
-@@ -192,17 +218,49 @@ impl ParkedMixer {
+@@ -192,17 +215,49 @@ impl ParkedMixer {
  
          self.mixer
              .do_rebuilds(events_failure, conn_failure)
 -            .map_err(|_| ())
 +            .map_err(|_| MixerGone)
-+    }
-+
+     }
+ 
+-    pub fn send_gateway_speaking(&mut self) -> Result<(), ()> {
 +    /// Does what was asked of the tracks, as far as that takes no worker.
 +    ///
 +    /// # Errors
@@ -1720,9 +1774,8 @@ index 5460df3..8b7a0ad 100644
 +        } else {
 +            latest
 +        }
-     }
- 
--    pub fn send_gateway_speaking(&mut self) -> Result<(), ()> {
++    }
++
 +    /// Tells the voice gateway that this mixer is about to speak.
 +    ///
 +    /// # Errors
@@ -2221,6 +2274,32 @@ index 1040d43..1c21d65 100644
              trace!("Event processor finished.");
          });
  
+diff --git a/src/driver/tasks/message/udp_rx.rs b/src/driver/tasks/message/udp_rx.rs
+index 3866453..5b361ea 100644
+--- a/src/driver/tasks/message/udp_rx.rs
++++ b/src/driver/tasks/message/udp_rx.rs
+@@ -2,8 +2,9 @@
+ 
+ use super::Interconnect;
+ use crate::driver::DecodeConfig;
+-use dashmap::{DashMap, DashSet};
++use parking_lot::Mutex;
+ use serenity_voice_model::id::UserId;
++use std::collections::{HashMap, HashSet};
+ 
+ pub enum UdpRxMessage {
+     SetConfig(DecodeConfig),
+@@ -12,7 +13,7 @@ pub enum UdpRxMessage {
+ 
+ #[derive(Debug, Default)]
+ pub struct SsrcTracker {
+-    pub disconnected_users: DashSet<UserId>,
+-    pub user_ssrc_map: DashMap<UserId, u32>,
+-    pub ssrc_user_map: DashMap<u32, UserId>,
++    pub disconnected_users: Mutex<HashSet<UserId>>,
++    pub user_ssrc_map: Mutex<HashMap<UserId, u32>>,
++    pub ssrc_user_map: Mutex<HashMap<u32, UserId>>,
+ }
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
 index 17e5369..7c745f0 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
@@ -2951,6 +3030,74 @@ index 25f2599..2664707 100644
 +        assert_eq!(prepared_len(&mut mixer), 0);
 +    }
 +}
+diff --git a/src/driver/tasks/mixer/pool.rs b/src/driver/tasks/mixer/pool.rs
+index 66042fa..1a0ef35 100644
+--- a/src/driver/tasks/mixer/pool.rs
++++ b/src/driver/tasks/mixer/pool.rs
+@@ -6,8 +6,7 @@ use crate::{
+     Config,
+ };
+ use flume::Sender;
+-use rusty_pool::ThreadPool;
+-use std::{result::Result as StdResult, sync::Arc, time::Duration};
++use std::{result::Result as StdResult, sync::Arc};
+ use symphonia_core::{
+     formats::{SeekMode, SeekTo},
+     io::MediaSource,
+@@ -16,16 +15,12 @@ use tokio::runtime::Handle;
+ 
+ #[derive(Clone)]
+ pub struct BlockyTaskPool {
+-    pool: ThreadPool,
+     handle: Handle,
+ }
+ 
+ impl BlockyTaskPool {
+     pub fn new(handle: Handle) -> Self {
+-        Self {
+-            pool: ThreadPool::new(0, 64, Duration::from_secs(5)),
+-            handle,
+-        }
++        Self { handle }
+     }
+ 
+     pub fn create(
+@@ -36,7 +31,7 @@ impl BlockyTaskPool {
+         config: Arc<Config>,
+     ) {
+         // Moves an Input from Lazy -> Live.
+-        // We either do this on this pool, or move it to the tokio executor as the source requires.
++        // We either do this on tokio's blocking threads, or as a task as the source requires.
+         // This takes a seek_time to pass on and execute *after* parsing (i.e., back-seek on
+         // read-only stream).
+         match input {
+@@ -48,7 +43,7 @@ impl BlockyTaskPool {
+                         far_pool.send_to_parse(out, lazy, callback, seek_time, config);
+                     });
+                 } else {
+-                    self.pool.execute(move || {
++                    self.handle.spawn_blocking(move || {
+                         let out = lazy.create();
+                         far_pool.send_to_parse(out, lazy, callback, seek_time, config);
+                     });
+@@ -87,7 +82,7 @@ impl BlockyTaskPool {
+     ) {
+         let pool_clone = self.clone();
+ 
+-        self.pool.execute(move || {
++        self.handle.spawn_blocking(move || {
+             match input.promote(config.codec_registry, config.format_registry) {
+                 Ok(LiveInput::Parsed(parsed)) => match seek_time {
+                     // If seek time is zero, then wipe it out.
+@@ -121,7 +116,7 @@ impl BlockyTaskPool {
+     ) {
+         let pool_clone = self.clone();
+ 
+-        self.pool.execute(move || match rec {
++        self.handle.spawn_blocking(move || match rec {
+             Some(rec) if (!input.supports_backseek) && backseek_needed => {
+                 pool_clone.create(callback, Input::Lazy(rec), Some(seek_time), config);
+             },
 diff --git a/src/driver/tasks/mixer/state.rs b/src/driver/tasks/mixer/state.rs
 index 74c0019..89ac967 100644
 --- a/src/driver/tasks/mixer/state.rs
@@ -3073,7 +3220,7 @@ index ef04898..be87026 100644
 +    }
 +}
 diff --git a/src/driver/tasks/udp_rx/mod.rs b/src/driver/tasks/udp_rx/mod.rs
-index 2ced1e5..d6b6e1d 100644
+index 2ced1e5..ba92fbe 100644
 --- a/src/driver/tasks/udp_rx/mod.rs
 +++ b/src/driver/tasks/udp_rx/mod.rs
 @@ -65,7 +65,7 @@ impl UdpRx {
@@ -3085,7 +3232,34 @@ index 2ced1e5..d6b6e1d 100644
                  },
                  msg = self.rx.recv_async() => {
                      match msg {
-@@ -150,7 +150,7 @@ impl UdpRx {
+@@ -115,21 +115,11 @@ impl UdpRx {
+                     let now = Instant::now();
+ 
+                     // check ssrc map to see if the WS task has informed us of any disconnects.
+-                    loop {
+-                        // This is structured in an odd way to prevent deadlocks.
+-                        // while-let seemed to keep the dashmap iter() alive for block scope, rather than
+-                        // just the initialiser.
+-                        let id = {
+-                            if let Some(id) = self.ssrc_signalling.disconnected_users.iter().next().map(|v| *v.key()) {
+-                                id
+-                            } else {
+-                                break;
+-                            }
+-                        };
+-
+-                        _ = self.ssrc_signalling.disconnected_users.remove(&id);
+-                        if let Some((_, ssrc)) = self.ssrc_signalling.user_ssrc_map.remove(&id) {
+-                            let _ = self.ssrc_signalling.ssrc_user_map.remove(&ssrc);
++                    let gone = std::mem::take(&mut *self.ssrc_signalling.disconnected_users.lock());
++                    for id in gone {
++                        let ssrc = self.ssrc_signalling.user_ssrc_map.lock().remove(&id);
++                        if let Some(ssrc) = ssrc {
++                            self.ssrc_signalling.ssrc_user_map.lock().remove(&ssrc);
+ 
+                             if let Some(state) = self.decoder_map.get_mut(&ssrc) {
+                                 // don't cleanup immediately: leave for later cycle
+@@ -150,7 +140,7 @@ impl UdpRx {
          }
      }
  
@@ -3094,19 +3268,24 @@ index 2ced1e5..d6b6e1d 100644
          // NOTE: errors here (and in general for UDP) are not fatal to the connection.
          // Panics should be avoided due to adversarial nature of rx'd packets,
          // but correct handling should not prompt a reconnect.
-@@ -214,7 +214,10 @@ impl UdpRx {
-                         let Some(user_id) = self.ssrc_signalling.ssrc_user_map.get(&ssrc) else {
+@@ -211,10 +201,14 @@ impl UdpRx {
+                         // Silently drop encrypted packets if it's not possible to decrypt them for
+                         // one reason or another; otherwise there'd be error logs for trying to decode
+                         // Opus
+-                        let Some(user_id) = self.ssrc_signalling.ssrc_user_map.get(&ssrc) else {
++                        let user_id = self.ssrc_signalling.ssrc_user_map.lock().get(&ssrc).copied();
++                        let Some(user_id) = user_id else {
++                            return;
++                        };
++                        let Ok(mut session) = self.dave_session.write() else {
                              return;
                          };
 -                        let Some(ref mut dave_session) = *self.dave_session.write().unwrap() else {
-+                        let Ok(mut session) = self.dave_session.write() else {
-+                            return;
-+                        };
 +                        let Some(dave_session) = session.as_mut() else {
                              return;
                          };
  
-@@ -233,12 +236,14 @@ impl UdpRx {
+@@ -233,12 +227,14 @@ impl UdpRx {
                                  ));
                                  body[..decrypted_body.len()].copy_from_slice(&decrypted_body);
                              },
@@ -3124,7 +3303,7 @@ index 2ced1e5..d6b6e1d 100644
                                  // Silently drop encrypted packets for users whose ratchets are not configured yet.
                                  return;
                              },
-@@ -321,30 +326,32 @@ impl UdpRx {
+@@ -321,30 +317,32 @@ impl UdpRx {
      }
  }
  
@@ -3204,7 +3383,7 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..ca7f1f8 100644
+index c62b871..dcf6af5 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
 @@ -13,7 +13,7 @@ use crate::{
@@ -3297,6 +3476,26 @@ index c62b871..ca7f1f8 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
+@@ -259,8 +276,8 @@ impl AuxNetwork {
+             GatewayEvent::Speaking(ev) => {
+                 #[cfg(feature = "receive")]
+                 if let Some(user_id) = &ev.user_id {
+-                    self.ssrc_signalling.user_ssrc_map.insert(*user_id, ev.ssrc);
+-                    self.ssrc_signalling.ssrc_user_map.insert(ev.ssrc, *user_id);
++                    self.ssrc_signalling.user_ssrc_map.lock().insert(*user_id, ev.ssrc);
++                    self.ssrc_signalling.ssrc_user_map.lock().insert(ev.ssrc, *user_id);
+                 }
+ 
+                 drop(interconnect.events.send(EventMessage::FireCoreEvent(
+@@ -273,7 +290,7 @@ impl AuxNetwork {
+             GatewayEvent::ClientDisconnect(ev) => {
+                 #[cfg(feature = "receive")]
+                 {
+-                    self.ssrc_signalling.disconnected_users.insert(ev.user_id);
++                    self.ssrc_signalling.disconnected_users.lock().insert(ev.user_id);
+                 }
+ 
+                 self.recognized_user_ids.remove(&ev.user_id);
 @@ -304,7 +321,7 @@ impl AuxNetwork {
                  if ev.transition_id == 0 {
                      self.execute_dave_transition(ev.transition_id);
@@ -3437,10 +3636,54 @@ index 7c36f80..2eead09 100644
      #[must_use]
      pub fn test_with_opus(handle: &Handle) -> DummyMixer {
          // should add a single opus-based track.
+diff --git a/src/events/core.rs b/src/events/core.rs
+index 9f58b7e..51e4257 100644
+--- a/src/events/core.rs
++++ b/src/events/core.rs
+@@ -32,7 +32,7 @@
+ /// [`EventData`]: super::EventData
+ /// [`SpeakingStateUpdate`]: Self::SpeakingStateUpdate
+ /// [`ClientDisconnect`]: Self::ClientDisconnect
+-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, enum_map::Enum)]
++#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+ #[non_exhaustive]
+ pub enum CoreEvent {
+     /// Speaking state update from the WS gateway, typically describing how another voice
 diff --git a/src/events/store.rs b/src/events/store.rs
-index 9e5e943..8a6cbc0 100644
+index 9e5e943..90f5cda 100644
 --- a/src/events/store.rs
 +++ b/src/events/store.rs
+@@ -3,7 +3,6 @@ use crate::{
+     constants::*,
+     tracks::{ReadyState, TrackHandle, TrackState},
+ };
+-use enum_map::EnumMap;
+ use std::collections::{BinaryHeap, HashMap};
+ use tracing::info;
+ 
+@@ -16,7 +15,8 @@ use tracing::info;
+ /// [`EventData`]: EventData
+ pub struct EventStore {
+     timed: BinaryHeap<EventData>,
+-    untimed: Box<EnumMap<UntimedEvent, Vec<EventData>>>,
++    /// Indexed by [`UntimedEvent::index`].
++    untimed: Box<[Vec<EventData>; UntimedEvent::COUNT]>,
+     local_only: bool,
+ }
+ 
+@@ -55,10 +55,10 @@ impl EventStore {
+ 
+         match evt.event {
+             Event::Core(c) => {
+-                self.untimed[c.into()].push(evt);
++                self.untimed[UntimedEvent::Core(c).index()].push(evt);
+             },
+             Event::Track(t) => {
+-                self.untimed[t.into()].push(evt);
++                self.untimed[UntimedEvent::Track(t).index()].push(evt);
+             },
+             Event::Delayed(_) | Event::Periodic(_, _) => {
+                 self.timed.push(evt);
 @@ -96,6 +96,11 @@ impl EventStore {
          }
      }
@@ -3453,6 +3696,24 @@ index 9e5e943..8a6cbc0 100644
      /// Processes all events due up to and including `now`.
      pub(crate) fn timed_event_ready(&self, now: Duration) -> bool {
          self.timed.peek().is_some_and(|evt| {
+@@ -118,7 +123,7 @@ impl EventStore {
+         // another necessitates that they be different event types, thus entries,
+         // convincing the compiler of this is non-trivial without making them dedicated
+         // fields.
+-        let mut events = std::mem::take(&mut self.untimed[untimed_event]);
++        let mut events = std::mem::take(&mut self.untimed[untimed_event.index()]);
+         if !events.is_empty() {
+             // TODO: Possibly use tombstones to prevent realloc/memcpys?
+             // i.e., never shrink array, replace ended tracks with <DEAD>,
+@@ -140,7 +145,7 @@ impl EventStore {
+                     i += 1;
+                 };
+             }
+-            self.untimed[untimed_event] = events;
++            self.untimed[untimed_event.index()] = events;
+         }
+     }
+ }
 @@ -173,12 +178,13 @@ impl GlobalEvents {
  
      pub(crate) async fn tick(
@@ -3477,6 +3738,72 @@ index 9e5e943..8a6cbc0 100644
  
                  let event_store = events
                      .get_mut(i)
+@@ -206,7 +212,7 @@ impl GlobalEvents {
+         }
+ 
+         for (evt, indices) in &self.awaiting_tick {
+-            let untimed = (*evt).into();
++            let untimed = UntimedEvent::from(*evt);
+ 
+             if !indices.is_empty() {
+                 info!("Firing {:?} for {:?}", evt, indices);
+@@ -234,7 +240,7 @@ impl GlobalEvents {
+             }
+ 
+             // Global untimed track events.
+-            if !self.store.untimed[untimed].is_empty() && !indices.is_empty() {
++            if !self.store.untimed[untimed.index()].is_empty() && !indices.is_empty() {
+                 let global_ctx: Vec<(&TrackState, &TrackHandle)> = indices
+                     .iter()
+                     .map(|i| {
+diff --git a/src/events/track.rs b/src/events/track.rs
+index da82f4f..8660a90 100644
+--- a/src/events/track.rs
++++ b/src/events/track.rs
+@@ -10,7 +10,7 @@
+ /// returns `None`.
+ ///
+ /// [`EventData`]: super::EventData
+-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, enum_map::Enum)]
++#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+ #[non_exhaustive]
+ pub enum TrackEvent {
+     /// The attached track has resumed playing.
+diff --git a/src/events/untimed.rs b/src/events/untimed.rs
+index 957a437..717e24e 100644
+--- a/src/events/untimed.rs
++++ b/src/events/untimed.rs
+@@ -6,7 +6,7 @@ use super::*;
+ /// returns `None`.
+ ///
+ /// [`EventData`]: EventData
+-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, enum_map::Enum)]
++#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+ #[non_exhaustive]
+ pub enum UntimedEvent {
+     /// Untimed events belonging to a track, such as state changes, end, or loops.
+@@ -16,6 +16,21 @@ pub enum UntimedEvent {
+     Core(CoreEvent),
+ }
+ 
++impl UntimedEvent {
++    const TRACKS: usize = TrackEvent::Error as usize + 1;
++
++    /// How many untimed events there are.
++    pub(crate) const COUNT: usize = Self::TRACKS + CoreEvent::DriverDisconnect as usize + 1;
++
++    /// A number below [`Self::COUNT`] for each event.
++    pub(crate) const fn index(self) -> usize {
++        match self {
++            Self::Track(event) => event as usize,
++            Self::Core(event) => Self::TRACKS + event as usize,
++        }
++    }
++}
++
+ impl From<TrackEvent> for UntimedEvent {
+     fn from(evt: TrackEvent) -> Self {
+         UntimedEvent::Track(evt)
 diff --git a/src/info.rs b/src/info.rs
 index 809fb3a..2a90ee1 100644
 --- a/src/info.rs
@@ -3874,10 +4201,112 @@ index 6984ef0..5a9be3e 100644
      async fn ytdl_search_3() {
          let mut ytdl = YoutubeDl::new_search(Client::new(), "test");
 diff --git a/src/manager.rs b/src/manager.rs
-index 9f37b7e..a91a911 100644
+index 9f37b7e..e489cbe 100644
 --- a/src/manager.rs
 +++ b/src/manager.rs
-@@ -394,7 +394,7 @@ impl Songbird {
+@@ -10,7 +10,6 @@ use crate::{
+ };
+ #[cfg(feature = "serenity")]
+ use async_trait::async_trait;
+-use dashmap::DashMap;
+ #[cfg(feature = "serenity")]
+ use futures::channel::mpsc::UnboundedSender as Sender;
+ use parking_lot::RwLock as PRwLock;
+@@ -22,7 +21,10 @@ use serenity::{
+         voice::VoiceState,
+     },
+ };
+-use std::sync::{Arc, OnceLock};
++use std::{
++    collections::HashMap,
++    sync::{Arc, OnceLock},
++};
+ use tokio::sync::Mutex;
+ #[cfg(feature = "serenity")]
+ use tracing::debug;
+@@ -44,7 +46,7 @@ struct ClientData {
+ #[derive(Debug)]
+ pub struct Songbird {
+     client_data: OnceLock<ClientData>,
+-    calls: DashMap<GuildId, Arc<Mutex<Call>>>,
++    calls: PRwLock<HashMap<GuildId, Arc<Mutex<Call>>>>,
+     sharder: Sharder,
+     config: PRwLock<Config>,
+ }
+@@ -71,7 +73,7 @@ impl Songbird {
+     pub fn serenity_from_config(config: Config) -> Arc<Self> {
+         Arc::new(Self {
+             client_data: OnceLock::new(),
+-            calls: DashMap::new(),
++            calls: PRwLock::default(),
+             sharder: Sharder::Serenity(SerenitySharder::default()),
+             config: config.initialise_disposer().into(),
+         })
+@@ -113,7 +115,7 @@ impl Songbird {
+                 shard_count: sender_map.shard_count(),
+                 user_id: user_id.into(),
+             }),
+-            calls: DashMap::new(),
++            calls: PRwLock::default(),
+             sharder: Sharder::Twilight(sender_map),
+             config: config.initialise_disposer().into(),
+         }
+@@ -138,9 +140,7 @@ impl Songbird {
+     ///
+     /// [`Call`]: Call
+     pub fn get<G: Into<GuildId>>(&self, guild_id: G) -> Option<Arc<Mutex<Call>>> {
+-        self.calls
+-            .get(&guild_id.into())
+-            .map(|mapref| Arc::clone(&mapref))
++        self.calls.read().get(&guild_id.into()).map(Arc::clone)
+     }
+ 
+     /// Retrieves a [`Call`] for the given guild, creating a new one if
+@@ -159,6 +159,7 @@ impl Songbird {
+ 
+     fn get_or_insert_inner(&self, guild_id: GuildId) -> Arc<Mutex<Call>> {
+         self.calls
++            .write()
+             .entry(guild_id)
+             .or_insert_with(|| {
+                 let info = self
+@@ -184,10 +185,12 @@ impl Songbird {
+             .clone()
+     }
+ 
+-    /// Creates an iterator for all [`Call`]s currently managed.
+-    pub fn iter(&self) -> Iter<'_> {
++    /// Creates an iterator for all [`Call`]s managed at this moment.
++    pub fn iter(&self) -> Iter {
++        let calls = self.calls.read();
++        let calls: Vec<_> = calls.iter().map(|(id, call)| (*id, Arc::clone(call))).collect();
+         Iter {
+-            inner: self.calls.iter().map(|x| (*x.key(), Arc::clone(x.value()))),
++            inner: calls.into_iter(),
+         }
+     }
+ 
+@@ -345,15 +348,15 @@ impl Songbird {
+ 
+     async fn remove_inner(&self, guild_id: GuildId) -> JoinResult<()> {
+         self.leave(guild_id).await?;
+-        self.calls.remove(&guild_id);
++        self.calls.write().remove(&guild_id);
+         Ok(())
+     }
+ }
+ 
+-impl<'a> IntoIterator for &'a Songbird {
+-    type Item = <Iter<'a> as Iterator>::Item;
++impl IntoIterator for &Songbird {
++    type Item = <Iter as Iterator>::Item;
+ 
+-    type IntoIter = Iter<'a>;
++    type IntoIter = Iter;
+ 
+     fn into_iter(self) -> Self::IntoIter {
+         self.iter()
+@@ -394,7 +397,7 @@ impl Songbird {
                  if self
                      .client_data
                      .get()
@@ -3886,19 +4315,52 @@ index 9f37b7e..a91a911 100644
                  {
                      return;
                  }
+@@ -464,18 +467,12 @@ impl VoiceGatewayManager for Songbird {
+     }
+ }
+ 
+-type DashMapIter<'a> = dashmap::iter::Iter<'a, GuildId, Arc<Mutex<Call>>>;
+-type InnerIter<'a> = std::iter::Map<
+-    DashMapIter<'a>,
+-    fn(<DashMapIter<'a> as Iterator>::Item) -> (GuildId, Arc<Mutex<Call>>),
+->;
+-
+ /// An iterator over all [`Call`]s currently stored in the manager instance.
+-pub struct Iter<'a> {
+-    inner: InnerIter<'a>,
++pub struct Iter {
++    inner: std::vec::IntoIter<(GuildId, Arc<Mutex<Call>>)>,
+ }
+ 
+-impl Iterator for Iter<'_> {
++impl Iterator for Iter {
+     type Item = (GuildId, Arc<Mutex<Call>>);
+ 
+     fn next(&mut self) -> Option<Self::Item> {
 diff --git a/src/shards.rs b/src/shards.rs
-index dce5ae2..ed601b8 100644
+index dce5ae2..50a36e4 100644
 --- a/src/shards.rs
 +++ b/src/shards.rs
-@@ -4,7 +4,6 @@ use crate::{error::JoinResult, id::*};
+@@ -3,9 +3,6 @@
+ use crate::{error::JoinResult, id::*};
  use async_trait::async_trait;
  #[cfg(feature = "serenity")]
- use dashmap::DashMap;
+-use dashmap::DashMap;
 -use derivative::Derivative;
- #[cfg(feature = "serenity")]
+-#[cfg(feature = "serenity")]
  use futures::channel::mpsc::{TrySendError, UnboundedSender as Sender};
  #[cfg(feature = "serenity")]
-@@ -55,8 +54,6 @@ impl TwilightMap {
+ use parking_lot::{lock_api::RwLockWriteGuard, Mutex as PMutex, RwLock as PRwLock};
+@@ -14,7 +11,7 @@ use serde_json::json;
+ #[cfg(feature = "serenity")]
+ use serenity::gateway::ShardRunnerMessage;
+ #[cfg(feature = "serenity")]
+-use std::result::Result as StdResult;
++use std::{collections::HashMap, result::Result as StdResult};
+ use std::sync::Arc;
+ #[cfg(feature = "serenity")]
+ use tracing::{debug, error};
+@@ -55,8 +52,6 @@ impl TwilightMap {
      }
  }
  
@@ -3907,7 +4369,7 @@ index dce5ae2..ed601b8 100644
  #[non_exhaustive]
  /// Source of individual shard connection handles.
  pub enum Sharder {
-@@ -67,7 +64,20 @@ pub enum Sharder {
+@@ -67,7 +62,20 @@ pub enum Sharder {
      /// Twilight-specific wrapper for a map of command senders.
      Twilight(Arc<TwilightMap>),
      /// A generic shard handle source.
@@ -3929,7 +4391,25 @@ index dce5ae2..ed601b8 100644
  }
  
  /// Trait for a generic shard cluster or other handle source.
-@@ -146,8 +156,7 @@ impl SerenitySharder {
+@@ -123,12 +131,15 @@ impl Sharder {
+ ///
+ /// This is updated and maintained by the library, and is designed to prevent
+ /// message loss during rebalances and reconnects.
+-pub struct SerenitySharder(DashMap<u32, Arc<SerenityShardHandle>>);
++pub struct SerenitySharder(PRwLock<HashMap<u32, Arc<SerenityShardHandle>>>);
+ 
+ #[cfg(feature = "serenity")]
+ impl SerenitySharder {
+     fn get_or_insert_shard_handle(&self, shard_id: u32) -> Arc<SerenityShardHandle> {
+-        self.0.entry(shard_id).or_default().clone()
++        if let Some(handle) = self.0.read().get(&shard_id) {
++            return Arc::clone(handle);
++        }
++        Arc::clone(self.0.write().entry(shard_id).or_default())
+     }
+ 
+     fn register_shard_handle(&self, shard_id: u32, sender: Sender<ShardRunnerMessage>) {
+@@ -146,8 +157,7 @@ impl SerenitySharder {
      }
  }
  
@@ -3939,7 +4419,7 @@ index dce5ae2..ed601b8 100644
  #[non_exhaustive]
  /// A reference to an individual websocket connection.
  pub enum Shard {
-@@ -158,7 +167,20 @@ pub enum Shard {
+@@ -158,7 +168,20 @@ pub enum Shard {
      /// Handle to a map of twilight command senders.
      Twilight(Arc<TwilightMap>, u32),
      /// Handle to a generic shard instance.

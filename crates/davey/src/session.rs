@@ -6,8 +6,6 @@ use openmls::{
   prelude::{hash_ref::ProposalRef, tls_codec::Serialize, *},
   schedule::EpochAuthenticator,
 };
-use openmls_basic_credential::SignatureKeyPair;
-use openmls_rust_crypto::OpenMlsRustCrypto;
 #[cfg(feature = "pyo3")]
 use pyo3::prelude::*;
 use std::{borrow::Cow, collections::HashMap, fmt::Debug, num::NonZeroU16};
@@ -15,7 +13,12 @@ use tracing::{debug, trace, warn};
 
 #[cfg(feature = "fingerprint")]
 use crate::pairwise_fingerprints_internal;
-use crate::{errors::*, generate_key_fingerprint, signing_key_pair::SigningKeyPair};
+use crate::{
+  errors::*,
+  generate_key_fingerprint,
+  provider::{Provider, SessionKey},
+  signing_key_pair::SigningKeyPair,
+};
 
 use super::{
   cryptor::{
@@ -99,10 +102,10 @@ pub struct CommitWelcome {
 
 pub struct DaveSession {
   protocol_version: NonZeroU16,
-  provider: OpenMlsRustCrypto,
+  provider: Provider,
   ciphersuite: Ciphersuite,
   group_id: GroupId,
-  signer: SignatureKeyPair,
+  signer: SessionKey,
   credential_with_key: CredentialWithKey,
 
   external_sender: Option<ExternalSender>,
@@ -129,7 +132,7 @@ impl DaveSession {
     Ok(DaveSession {
       protocol_version,
       ciphersuite,
-      provider: OpenMlsRustCrypto::default(),
+      provider: Provider::default(),
       group_id,
       signer,
       credential_with_key,
@@ -178,19 +181,11 @@ impl DaveSession {
     user_id: u64,
     channel_id: u64,
     key_pair: Option<&SigningKeyPair>,
-  ) -> Result<(Ciphersuite, GroupId, SignatureKeyPair, CredentialWithKey), InitError> {
+  ) -> Result<(Ciphersuite, GroupId, SessionKey, CredentialWithKey), InitError> {
     let ciphersuite = dave_protocol_version_to_ciphersuite(protocol_version)?;
     let credential = BasicCredential::new(user_id.to_be_bytes().into());
     let group_id = GroupId::from_slice(&channel_id.to_be_bytes());
-    let signer = if let Some(key_pair) = key_pair {
-      SignatureKeyPair::from_raw(
-        ciphersuite.signature_algorithm(),
-        key_pair.private.clone(),
-        key_pair.public.clone(),
-      )
-    } else {
-      SignatureKeyPair::new(ciphersuite.signature_algorithm())?
-    };
+    let signer = SessionKey::from(key_pair.cloned().unwrap_or_else(SigningKeyPair::generate));
     let credential_with_key = CredentialWithKey {
       credential: credential.into(),
       signature_key: signer.public().into(),

@@ -748,6 +748,8 @@ name = "davey"
 version = "0.2.0"
 dependencies = [
  "aes-gcm",
+ "getrandom 0.4.3",
+ "hkdf",
  "hmac",
  "napi",
  "napi-derive",
@@ -755,6 +757,7 @@ dependencies = [
  "num-traits",
  "openmls",
  "openmls_basic_credential",
+ "openmls_memory_storage",
  "openmls_rust_crypto",
  "openmls_traits",
  "p256",

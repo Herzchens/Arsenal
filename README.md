@@ -169,7 +169,7 @@ Also: gateway-only items are gated on `gateway`; clippy findings fixed over ever
 feature set; the DCA metadata URL is the repository; redundant `homepage`
 removed, license text added.
 
-Memory: the voice gateway socket reads into 8 KiB instead of tungstenite's
+Memory: the voice gateway socket reads into 1 KiB instead of tungstenite's
 128 KiB, which it keeps and zeroes on every read for the life of a call. Larger
 frames, such as DAVE commits, still get their whole length.
 The mixer builds its Opus encoder (48 KiB) for the first frame it mixes, so a
@@ -209,6 +209,9 @@ A call that starts to play on a worker that serves others also waited for their
 step. Its first packet is now sent at once and the second keeps to the step, so
 music starts up to 20 ms sooner. A call moved here from a full worker is in the
 middle of its sound and gets no such packet.
+
+Tasks: the task of a call held room for the futures that connect it, 10.7 KiB for
+as long as the call lasts. They are boxed, which leaves 1.7 KiB.
 
 Keepalives: a call that was connected long after it was made sent one for every
 five seconds in between, fifty a second. It sends one.

@@ -13,10 +13,9 @@ use pyo3::prelude::*;
 use std::{borrow::Cow, collections::HashMap, fmt::Debug, num::NonZeroU16};
 use tracing::{debug, trace, warn};
 
-use crate::{
-  errors::*, generate_key_fingerprint, pairwise_fingerprints_internal,
-  signing_key_pair::SigningKeyPair,
-};
+#[cfg(feature = "fingerprint")]
+use crate::pairwise_fingerprints_internal;
+use crate::{errors::*, generate_key_fingerprint, signing_key_pair::SigningKeyPair};
 
 use super::{
   cryptor::{
@@ -657,6 +656,7 @@ impl DaveSession {
   /// Get the verification code of another member of the group.
   /// This is the equivalent of `generateDisplayableCode(getPairwiseFingerprint(0, userId), 45, 5)`.
   /// See [Displayable Codes](https://daveprotocol.com/#displayable-codes) in the DAVE whitepaper.
+  #[cfg(feature = "fingerprint")]
   pub fn get_verification_code(&self, user_id: u64) -> Result<String, GetVerificationCodeError> {
     let fingerprints = self.get_key_fingerprint_pair(0, user_id)?;
     let output = pairwise_fingerprints_internal(fingerprints)?;
@@ -666,6 +666,7 @@ impl DaveSession {
 
   /// Create a pairwise fingerprint of you and another member.
   /// See [Verification Fingerprint](https://daveprotocol.com/#verification-fingerprint) in the DAVE whitepaper.
+  #[cfg(feature = "fingerprint")]
   pub fn get_pairwise_fingerprint(
     &self,
     version: u16,

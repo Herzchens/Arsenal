@@ -33,6 +33,7 @@ pub enum GenerateKeyFingerprintError {
   KeyIsEmpty,
 }
 
+#[cfg(feature = "fingerprint")]
 #[derive(Error, Debug)]
 pub enum GeneratePairwiseFingerprintError {
   #[error("failed to generate key fingerprint: {0}")]
@@ -173,6 +174,7 @@ pub enum ProcessCommitError {
   UpdatingRatchetsFailed(#[from] UpdateRatchetsError),
 }
 
+#[cfg(feature = "fingerprint")]
 #[derive(Error, Debug)]
 pub enum GetVerificationCodeError {
   #[error("{0}")]
@@ -189,6 +191,7 @@ pub enum GetPairwiseFingerprintError {
   NoEstablishedGroup,
   #[error("user is not a member of the group")]
   UserNotInGroup,
+  #[cfg(feature = "fingerprint")]
   #[error("error while generating pairwise fingerprint: {0}")]
   GeneratingPairwiseFingerprint(#[from] GeneratePairwiseFingerprintError),
   #[error("error while generating key fingerprint: {0}")]

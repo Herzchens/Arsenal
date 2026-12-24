@@ -195,6 +195,8 @@ mixes in (23 KiB).
 The Opus decoder of a track (40 KiB) is built for its first decoded packet in the
 same way.
 
+A move to a channel that Discord does not answer, as for one that does not exist,
+keeps the call where it is. It lost the working connection.
 Discord is told that the call is silent when it connects with nothing to play and
 when it leaves in the middle of a track. Clients otherwise went on showing it as
 speaking.

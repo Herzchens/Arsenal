@@ -252,9 +252,10 @@ Also `flume` 0.12, `tokio-websockets` 0.13, `twilight` 0.18, `rubato` 5,
 
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
-`yt-dlp` tests and example read one of those files over HTTP instead of a
-Bandcamp page,
-which answers CI runners with a bot challenge.
+tests that read over HTTP or drive `yt-dlp` get them from a server of their
+own, so a busy site fails none of them. The `yt-dlp` example reads one from
+GitHub instead of a Bandcamp page, which answers CI runners with a bot
+challenge.
 
 ## reqwest 0.13.5+1
 

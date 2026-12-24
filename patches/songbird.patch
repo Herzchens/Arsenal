@@ -505,7 +505,7 @@ index 9674874..62ed5cf 100644
          self
      }
 diff --git a/src/constants.rs b/src/constants.rs
-index d4197d2..3da4b4d 100644
+index d4197d2..c1b7a70 100644
 --- a/src/constants.rs
 +++ b/src/constants.rs
 @@ -28,6 +28,7 @@ pub const TIMESTEP_LENGTH: Duration = Duration::from_millis(1000 / AUDIO_FRAME_R
@@ -516,13 +516,88 @@ index d4197d2..3da4b4d 100644
  pub(crate) const RESAMPLE_OUTPUT_FRAME_SIZE: usize = MONO_FRAME_SIZE / 2;
  
  /// The maximum number of bad frames to allow in an Opus source before blocking passthrough.
-@@ -88,10 +89,11 @@ pub const DAVE_MAGIC_MARKER: [u8; 2] = [0xfa, 0xfa];
+@@ -88,10 +89,86 @@ pub const DAVE_MAGIC_MARKER: [u8; 2] = [0xfa, 0xfa];
  #[cfg(test)]
  #[allow(clippy::doc_markdown, missing_docs)]
  pub mod test_data {
 -    /// URL for a source which YTDL must extract.
-+    /// URL for a source which YTDL must extract. A plain file, because music sites
-+    /// answer CI runners with bot challenges.
++    use std::{
++        io::{BufRead, BufReader, Result, Write},
++        net::{SocketAddr, TcpListener, TcpStream},
++        sync::OnceLock,
++        thread,
++    };
++
++    /// URL of a file in `resources`, from a server of our own: a test should not fail
++    /// because a site is busy.
++    pub fn served(name: &str) -> String {
++        static SERVER: OnceLock<SocketAddr> = OnceLock::new();
++        let address = SERVER.get_or_init(|| {
++            let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
++            let address = listener.local_addr().expect("a bound socket");
++            thread::spawn(move || {
++                for stream in listener.incoming().flatten() {
++                    // A client that hangs up early is no failure of the test.
++                    thread::spawn(move || drop(answer(&stream)));
++                }
++            });
++            address
++        });
++        format!("http://{address}/{}", name.replace(' ', "%20"))
++    }
++
++    fn answer(mut stream: &TcpStream) -> Result<()> {
++        let mut lines = BufReader::new(stream).lines();
++        let request = lines.next().transpose()?.unwrap_or_default();
++        let mut start = None;
++        for line in lines {
++            let line = line?.to_ascii_lowercase();
++            if line.is_empty() {
++                break;
++            }
++            if let Some(range) = line.strip_prefix("range: bytes=") {
++                start = range
++                    .split('-')
++                    .next()
++                    .and_then(|n| n.parse::<usize>().ok());
++            }
++        }
++        let mut words = request.split(' ');
++        let method = words.next().unwrap_or_default();
++        let path = words.next().unwrap_or_default().replace("%20", " ");
++        let Ok(file) = std::fs::read(format!("resources{path}")) else {
++            return stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
++        };
++        let kind = match path.rsplit('.').next() {
++            Some("mp3") => "audio/mpeg",
++            Some("opus") => "audio/ogg",
++            Some("webm") => "audio/webm",
++            _ => "application/octet-stream",
++        };
++        let from = start.unwrap_or(0).min(file.len());
++        let status = match start {
++            Some(_) => format!(
++                "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
++                file.len() - 1,
++                file.len()
++            ),
++            None => "200 OK".into(),
++        };
++        let body = &file[from..];
++        write!(
++            stream,
++            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
++             Accept-Ranges: bytes\r\nConnection: close\r\n\r\n",
++            body.len()
++        )?;
++        if method != "HEAD" {
++            stream.write_all(body)?;
++        }
++        Ok(())
++    }
++
++    /// Name of a source which YTDL must extract, for [`served`]. A plain file, because
++    /// music sites answer CI runners with bot challenges.
      ///
      /// Referenced under CC BY-NC-SA 3.0 -- https://creativecommons.org/licenses/by-nc-sa/3.0/
 -    pub const YTDL_TARGET: &str = "https://cloudkicker.bandcamp.com/track/94-days";
@@ -530,6 +605,33 @@ index d4197d2..3da4b4d 100644
  
      /// URL for a source that has both a playlist and a music video,
      /// which YTDL should extract.
+@@ -100,20 +177,20 @@ pub mod test_data {
+     pub const YTDL_PLAYLIST_TARGET: &str =
+         "https://www.youtube.com/watch?v=KSgEFfWZ-W0&list=OLAK5uy_l2x81ffbpevMSjUn7NniL_rNLulWM3n6g&index=7";
+ 
+-    /// URL for a source which can be read via an Http Request.
++    /// Name of a source for [`served`], to be read via an Http Request.
+     ///
+     /// Referenced under CC BY-NC-SA 3.0 -- https://creativecommons.org/licenses/by-nc-sa/3.0/
+-    pub const HTTP_TARGET: &str = "https://github.com/FelixMcFelix/songbird/raw/symphonia/resources/Cloudkicker%20-%202011%2007.mp3";
++    pub const HTTP_TARGET: &str = "Cloudkicker - 2011 07.mp3";
+ 
+-    /// URL for an opus/ogg source which can be read via an Http Request.
++    /// Name of an opus/ogg source for [`served`], to be read via an Http Request.
+     ///
+     /// Referenced under CC BY 3.0 -- https://creativecommons.org/licenses/by/3.0/
+-    pub const HTTP_OPUS_TARGET: &str = "https://github.com/FelixMcFelix/songbird/raw/symphonia/resources/Cloudkicker%20-%20Making%20Will%20Mad.opus";
++    pub const HTTP_OPUS_TARGET: &str = "Cloudkicker - Making Will Mad.opus";
+ 
+-    /// URL for an opus/webm source which can be read via an Http Request.
++    /// Name of an opus/webm source for [`served`], to be read via an Http Request.
+     ///
+     /// Referenced under CC BY 3.0 -- https://creativecommons.org/licenses/by/3.0/
+-    pub const HTTP_WEBM_TARGET: &str = "https://github.com/FelixMcFelix/songbird/raw/symphonia/resources/Cloudkicker%20-%20Making%20Will%20Mad.webm";
++    pub const HTTP_WEBM_TARGET: &str = "Cloudkicker - Making Will Mad.webm";
+ 
+     /// Path to a DCA source.
+     ///
 diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
 index bc06c07..5169d2d 100644
 --- a/src/driver/connection/mod.rs
@@ -6124,6 +6226,84 @@ index 6ae1627..b088e03 100644
 +        tracks.find(|track| track.id == self.track_id)?.time_base
 +    }
 +}
+diff --git a/src/input/sources/http.rs b/src/input/sources/http.rs
+index 47a0219..beab8db 100644
+--- a/src/input/sources/http.rs
++++ b/src/input/sources/http.rs
+@@ -218,26 +218,26 @@ impl From<HttpRequest> for Input {
+ mod tests {
+     use super::*;
+     use crate::{
+-        constants::test_data::{HTTP_OPUS_TARGET, HTTP_TARGET, HTTP_WEBM_TARGET},
++        constants::test_data::{served, HTTP_OPUS_TARGET, HTTP_TARGET, HTTP_WEBM_TARGET},
+         input::input_tests::*,
+     };
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_track_plays() {
+-        track_plays_mixed(|| HttpRequest::new(Client::new(), HTTP_TARGET.into())).await;
++        track_plays_mixed(|| HttpRequest::new(Client::new(), served(HTTP_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_forward_seek_correct() {
+-        forward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_TARGET.into())).await;
++        forward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_backward_seek_correct() {
+-        backward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_TARGET.into())).await;
++        backward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_TARGET))).await;
+     }
+ 
+     // NOTE: this covers youtube audio in a non-copyright-violating way, since
+@@ -245,36 +245,36 @@ mod tests {
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_opus_track_plays() {
+-        track_plays_passthrough(|| HttpRequest::new(Client::new(), HTTP_OPUS_TARGET.into())).await;
++        track_plays_passthrough(|| HttpRequest::new(Client::new(), served(HTTP_OPUS_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_opus_forward_seek_correct() {
+-        forward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_OPUS_TARGET.into())).await;
++        forward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_OPUS_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_opus_backward_seek_correct() {
+-        backward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_OPUS_TARGET.into())).await;
++        backward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_OPUS_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_webm_track_plays() {
+-        track_plays_passthrough(|| HttpRequest::new(Client::new(), HTTP_WEBM_TARGET.into())).await;
++        track_plays_passthrough(|| HttpRequest::new(Client::new(), served(HTTP_WEBM_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_webm_forward_seek_correct() {
+-        forward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_WEBM_TARGET.into())).await;
++        forward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_WEBM_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(10_000)]
+     async fn http_webm_backward_seek_correct() {
+-        backward_seek_correct(|| HttpRequest::new(Client::new(), HTTP_WEBM_TARGET.into())).await;
++        backward_seek_correct(|| HttpRequest::new(Client::new(), served(HTTP_WEBM_TARGET))).await;
+     }
+ }
 diff --git a/src/input/sources/mod.rs b/src/input/sources/mod.rs
 index 4f94c5b..929c078 100644
 --- a/src/input/sources/mod.rs
@@ -6145,10 +6325,15 @@ index 4f94c5b..929c078 100644
  use std::{
      io::{ErrorKind as IoErrorKind, Result as IoResult, SeekFrom},
 diff --git a/src/input/sources/ytdl.rs b/src/input/sources/ytdl.rs
-index 6984ef0..5a9be3e 100644
+index 6984ef0..41ec7d1 100644
 --- a/src/input/sources/ytdl.rs
 +++ b/src/input/sources/ytdl.rs
-@@ -273,7 +273,7 @@ mod tests {
+@@ -269,11 +269,11 @@ mod tests {
+     #[tokio::test]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_track_plays() {
+-        track_plays_mixed(|| YoutubeDl::new(Client::new(), YTDL_TARGET)).await;
++        track_plays_mixed(|| YoutubeDl::new(Client::new(), served(YTDL_TARGET))).await;
      }
  
      #[tokio::test]
@@ -6157,6 +6342,22 @@ index 6984ef0..5a9be3e 100644
      #[ntest::timeout(20_000)]
      async fn ytdl_page_with_playlist_plays() {
          track_plays_passthrough(|| YoutubeDl::new(Client::new(), YTDL_PLAYLIST_TARGET)).await;
+@@ -282,13 +282,13 @@ mod tests {
+     #[tokio::test]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_forward_seek_correct() {
+-        forward_seek_correct(|| YoutubeDl::new(Client::new(), YTDL_TARGET)).await;
++        forward_seek_correct(|| YoutubeDl::new(Client::new(), served(YTDL_TARGET))).await;
+     }
+ 
+     #[tokio::test]
+     #[ntest::timeout(20_000)]
+     async fn ytdl_backward_seek_correct() {
+-        backward_seek_correct(|| YoutubeDl::new(Client::new(), YTDL_TARGET)).await;
++        backward_seek_correct(|| YoutubeDl::new(Client::new(), served(YTDL_TARGET))).await;
+     }
+ 
+     #[tokio::test]
 @@ -300,7 +300,7 @@ mod tests {
      }
  
@@ -6624,10 +6825,10 @@ index 16fe0fe..770672a 100644
      use crate::{
          driver::Driver,
 diff --git a/src/tracks/state.rs b/src/tracks/state.rs
-index 3f2bb65..df85209 100644
+index 3f2bb65..827ad50 100644
 --- a/src/tracks/state.rs
 +++ b/src/tracks/state.rs
-@@ -31,13 +31,13 @@ pub struct TrackState {
+@@ -31,16 +31,16 @@ pub struct TrackState {
  }
  
  impl TrackState {
@@ -6644,7 +6845,20 @@ index 3f2bb65..df85209 100644
 +#[cfg(all(test, feature = "http-inputs"))]
  mod tests {
      use super::*;
-     use crate::{constants::test_data::YTDL_TARGET, driver::Driver, input::YoutubeDl, Config};
+-    use crate::{constants::test_data::YTDL_TARGET, driver::Driver, input::YoutubeDl, Config};
++    use crate::{constants::test_data::{served, YTDL_TARGET}, driver::Driver, input::YoutubeDl, Config};
+     use reqwest::Client;
+ 
+     #[tokio::test]
+@@ -49,7 +49,7 @@ mod tests {
+         let (t_handle, config) = Config::test_cfg(true);
+         let mut driver = Driver::new(config.clone());
+ 
+-        let file = YoutubeDl::new(Client::new(), YTDL_TARGET);
++        let file = YoutubeDl::new(Client::new(), served(YTDL_TARGET));
+         let handle = driver.play(Track::from(file));
+ 
+         let state = t_handle
 diff --git a/src/ws.rs b/src/ws.rs
 index 3631981..a8f523c 100644
 --- a/src/ws.rs

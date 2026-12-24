@@ -906,7 +906,7 @@ index 5ceee0f..9426269 100644
      }
  }
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
-index 54e4515..2af4f63 100644
+index 54e4515..5fdc4ee 100644
 --- a/src/driver/scheduler/idle.rs
 +++ b/src/driver/scheduler/idle.rs
 @@ -1,11 +1,8 @@
@@ -1101,7 +1101,7 @@ index 54e4515..2af4f63 100644
      use crate::{
          constants::test_data::FILE_WEBM_TARGET,
 -        driver::{tasks::mixer::Mixer, OutputMode},
-+        driver::{tasks::mixer::Mixer, OutputMessage, OutputMode, TickMessage},
++        driver::{tasks::{message::WsMessage, mixer::Mixer}, OutputMessage, OutputMode, TickMessage},
 +        events::{Event, EventContext, EventHandler},
          input::File,
          Driver,
@@ -1204,7 +1204,7 @@ index 54e4515..2af4f63 100644
      #[tokio::test]
      async fn active_mixers_spawn_threads() {
          let config = Config {
-@@ -275,6 +387,107 @@ mod test {
+@@ -275,6 +387,118 @@ mod test {
          );
      }
  
@@ -1272,6 +1272,17 @@ index 54e4515..2af4f63 100644
 +        panic!("the call outlived its driver");
 +    }
 +
++    /// Otherwise clients go on showing the bot as speaking.
++    #[tokio::test]
++    async fn a_call_that_ends_in_a_track_says_that_it_is_silent() {
++        let ((mut mixer, _listeners), _track) =
++            Mixer::test_with_float_unending(Handle::current(), false);
++        let (gateway, told) = flume::unbounded();
++        mixer.ws = Some(gateway);
++        mixer.handle_message(MixerMessage::DropConn, &mut []);
++        assert!(matches!(told.try_recv(), Ok(WsMessage::Speaking(false))));
++    }
++
 +    #[tokio::test]
 +    async fn threads_end_with_the_last_call() {
 +        let config = Config::default();
@@ -1312,7 +1323,7 @@ index 54e4515..2af4f63 100644
      #[tokio::test]
      async fn excess_threads_are_cleaned_up() {
          const TEST_TIMER: Duration = Duration::from_millis(500);
-@@ -309,6 +522,7 @@ mod test {
+@@ -309,6 +533,7 @@ mod test {
                  last_cost: None,
                  cull_handle: None,
              };
@@ -1320,7 +1331,7 @@ index 54e4515..2af4f63 100644
              core.stats.add_idle_mixer();
              core.stats.move_mixer_to_live();
              worker.schedule_mixer(next_id.incr(), send_mixer).unwrap();
-@@ -316,20 +530,22 @@ mod test {
+@@ -316,20 +541,22 @@ mod test {
              core.workers.push(worker);
          }
  
@@ -3051,7 +3062,7 @@ index 17e5369..b112c65 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..7c53864 100644
+index 25f2599..7d76ed7 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,7 +31,14 @@ use discortp::{
@@ -3235,7 +3246,16 @@ index 25f2599..7c53864 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -291,23 +322,8 @@ impl Mixer {
+@@ -266,6 +297,8 @@ impl Mixer {
+                 Ok(())
+             },
+             MixerMessage::DropConn => {
++                // A track that is cut off here has no last frames to say so.
++                self.send_gateway_not_speaking();
+                 self.conn_active = None;
+                 Ok(())
+             },
+@@ -291,23 +324,8 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -3261,7 +3281,7 @@ index 25f2599..7c53864 100644
                  }
  
                  self.config = Arc::new(
-@@ -333,18 +349,13 @@ impl Mixer {
+@@ -333,18 +351,13 @@ impl Mixer {
  
                  Ok(())
              },
@@ -3287,7 +3307,7 @@ index 25f2599..7c53864 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,10 +396,33 @@ impl Mixer {
+@@ -385,10 +398,33 @@ impl Mixer {
          Ok(())
      }
  
@@ -3321,7 +3341,7 @@ index 25f2599..7c53864 100644
          self.track_handles.push(handle.clone());
          self.interconnect
              .events
-@@ -415,6 +449,27 @@ impl Mixer {
+@@ -415,6 +451,27 @@ impl Mixer {
  
      #[inline]
      pub(crate) fn audio_commands_events(&mut self) -> Result<()> {
@@ -3349,7 +3369,7 @@ index 25f2599..7c53864 100644
          // Apply user commands.
          for (i, track) in self.tracks.iter_mut().enumerate() {
              // This causes fallible event system changes,
-@@ -488,10 +543,6 @@ impl Mixer {
+@@ -488,10 +545,6 @@ impl Mixer {
              }
          }
  
@@ -3360,7 +3380,7 @@ index 25f2599..7c53864 100644
          Ok(())
      }
  
-@@ -507,6 +558,7 @@ impl Mixer {
+@@ -507,6 +560,7 @@ impl Mixer {
          }
      }
  
@@ -3368,7 +3388,7 @@ index 25f2599..7c53864 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -518,21 +570,9 @@ impl Mixer {
+@@ -518,21 +572,9 @@ impl Mixer {
  
      #[inline]
      pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
@@ -3391,7 +3411,7 @@ index 25f2599..7c53864 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,10 +602,14 @@ impl Mixer {
+@@ -562,10 +604,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -3408,7 +3428,7 @@ index 25f2599..7c53864 100644
                              [..n * self.config.mix_mode.channels()],
                      );
                  }
-@@ -589,10 +633,11 @@ impl Mixer {
+@@ -589,10 +635,11 @@ impl Mixer {
  
                      OutputMessage::Passthrough(opus_frame)
                  },
@@ -3424,7 +3444,7 @@ index 25f2599..7c53864 100644
              };
  
              self.raw_msg = Some(msg);
-@@ -606,8 +651,8 @@ impl Mixer {
+@@ -606,8 +653,8 @@ impl Mixer {
          let out = self.prep_packet(mix_len, packet);
  
          // Zero out all planes of the mix buffer if any audio was written.
@@ -3435,7 +3455,7 @@ index 25f2599..7c53864 100644
                  plane.fill(0.0);
              }
          }
-@@ -617,7 +662,9 @@ impl Mixer {
+@@ -617,7 +664,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -3446,7 +3466,7 @@ index 25f2599..7c53864 100644
  
          let conn = self
              .conn_active
-@@ -638,26 +685,34 @@ impl Mixer {
+@@ -638,26 +687,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -3498,7 +3518,7 @@ index 25f2599..7c53864 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +783,9 @@ impl Mixer {
+@@ -728,7 +785,9 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -3509,7 +3529,7 @@ index 25f2599..7c53864 100644
              }
          }
  
-@@ -832,8 +889,8 @@ impl Mixer {
+@@ -832,8 +891,8 @@ impl Mixer {
              }
  
              let (mix_type, status) = mix_logic::mix_symph_indiv(
@@ -3520,7 +3540,7 @@ index 25f2599..7c53864 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +939,82 @@ impl Mixer {
+@@ -882,3 +941,82 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -4019,7 +4039,7 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..dcf6af5 100644
+index c62b871..0affdac 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
 @@ -13,7 +13,7 @@ use crate::{
@@ -4039,16 +4059,54 @@ index c62b871..dcf6af5 100644
      },
      time::Duration,
  };
-@@ -40,7 +41,7 @@ use tokio::{
+@@ -40,7 +41,36 @@ use tokio::{
  };
  #[cfg(feature = "tungstenite")]
  use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 -use tracing::{debug, info, instrument, trace, warn};
 +use tracing::{debug, error, info, instrument, trace, warn};
++
++/// What Discord was told about this end speaking.
++///
++/// A new connection has told it nothing, and that is not the same as silence:
++/// clients may still show the bot as speaking from when it left mid-track.
++#[derive(Debug)]
++struct Told {
++    speaking: SpeakingState,
++    once: bool,
++}
++
++impl Told {
++    fn nothing() -> Self {
++        Self {
++            speaking: SpeakingState::empty(),
++            once: false,
++        }
++    }
++
++    /// What to send so that Discord knows; `None` if it does already.
++    fn update(&mut self, is_speaking: bool) -> Option<SpeakingState> {
++        if self.once && self.speaking.contains(SpeakingState::MICROPHONE) == is_speaking {
++            return None;
++        }
++        self.once = true;
++        self.speaking.set(SpeakingState::MICROPHONE, is_speaking);
++        Some(self.speaking)
++    }
++}
  
  pub(crate) struct AuxNetwork {
      rx: Receiver<WsMessage>,
-@@ -65,18 +66,34 @@ pub(crate) struct AuxNetwork {
+@@ -50,7 +80,7 @@ pub(crate) struct AuxNetwork {
+     ssrc: u32,
+     heartbeat_interval: Duration,
+ 
+-    speaking: SpeakingState,
++    speaking: Told,
+     last_heartbeat_nonce: Option<u64>,
+ 
+     attempt_idx: usize,
+@@ -65,18 +95,34 @@ pub(crate) struct AuxNetwork {
      ssrc_signalling: Arc<SsrcTracker>,
  }
  
@@ -4094,7 +4152,35 @@ index c62b871..dcf6af5 100644
          let mut recognized_user_ids = HashSet::new();
  
          recognized_user_ids.insert(info.user_id.into());
-@@ -173,7 +190,7 @@ impl AuxNetwork {
+@@ -89,7 +135,7 @@ impl AuxNetwork {
+             ssrc,
+             heartbeat_interval: Duration::from_secs_f64(heartbeat_interval / 1000.0),
+ 
+-            speaking: SpeakingState::empty(),
++            speaking: Told::nothing(),
+             last_heartbeat_nonce: None,
+ 
+             attempt_idx,
+@@ -149,14 +195,14 @@ impl AuxNetwork {
+                             next_heartbeat = self.next_heartbeat();
+                         },
+                         Ok(WsMessage::Speaking(is_speaking)) => {
+-                            if self.speaking.contains(SpeakingState::MICROPHONE) != is_speaking && !self.dont_send {
+-                                self.speaking.set(SpeakingState::MICROPHONE, is_speaking);
+-                                info!("Changing to {:?}", self.speaking);
++                            let change = if self.dont_send { None } else { self.speaking.update(is_speaking) };
++                            if let Some(speaking) = change {
++                                info!("Changing to {speaking:?}");
+ 
+                                 let ssu_status = self.ws_client
+                                     .send_json(&GatewayEvent::from(Speaking {
+                                         delay: Some(0),
+-                                        speaking: self.speaking,
++                                        speaking,
+                                         ssrc: self.ssrc,
+                                         user_id: None,
+                                     }))
+@@ -173,7 +219,7 @@ impl AuxNetwork {
                              }
                          },
                          Ok(WsMessage::Deliver(msg)) => {
@@ -4103,7 +4189,7 @@ index c62b871..dcf6af5 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
-@@ -195,7 +212,7 @@ impl AuxNetwork {
+@@ -195,7 +241,7 @@ impl AuxNetwork {
                              true
                          },
                          Ok(Some(msg)) => {
@@ -4112,7 +4198,7 @@ index c62b871..dcf6af5 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
-@@ -259,8 +276,8 @@ impl AuxNetwork {
+@@ -259,8 +305,8 @@ impl AuxNetwork {
              GatewayEvent::Speaking(ev) => {
                  #[cfg(feature = "receive")]
                  if let Some(user_id) = &ev.user_id {
@@ -4123,7 +4209,7 @@ index c62b871..dcf6af5 100644
                  }
  
                  drop(interconnect.events.send(EventMessage::FireCoreEvent(
-@@ -273,7 +290,7 @@ impl AuxNetwork {
+@@ -273,7 +319,7 @@ impl AuxNetwork {
              GatewayEvent::ClientDisconnect(ev) => {
                  #[cfg(feature = "receive")]
                  {
@@ -4132,7 +4218,7 @@ index c62b871..dcf6af5 100644
                  }
  
                  self.recognized_user_ids.remove(&ev.user_id);
-@@ -304,7 +321,7 @@ impl AuxNetwork {
+@@ -304,7 +350,7 @@ impl AuxNetwork {
                  if ev.transition_id == 0 {
                      self.execute_dave_transition(ev.transition_id);
                  } else if ev.protocol_version == 0 {
@@ -4141,7 +4227,7 @@ index c62b871..dcf6af5 100644
                          dave_session.set_passthrough_mode(true, Some(120));
                      }
  
-@@ -331,7 +348,7 @@ impl AuxNetwork {
+@@ -331,7 +377,7 @@ impl AuxNetwork {
                  }
              },
              GatewayEvent::DaveMlsExternalSender(ev) => {
@@ -4150,7 +4236,7 @@ index c62b871..dcf6af5 100644
                      if let Err(e) = dave_session.set_external_sender(&ev.external_sender) {
                          warn!(error = ?e, "error setting MLS external sender");
                      }
-@@ -342,7 +359,7 @@ impl AuxNetwork {
+@@ -342,7 +388,7 @@ impl AuxNetwork {
                      DaveMlsProposalsOperationType::Append => davey::ProposalsOperationType::APPEND,
                      DaveMlsProposalsOperationType::Revoke => davey::ProposalsOperationType::REVOKE,
                  };
@@ -4159,7 +4245,7 @@ index c62b871..dcf6af5 100644
                  {
                      match dave_session.process_proposals(
                          operation_type,
-@@ -449,7 +466,7 @@ impl AuxNetwork {
+@@ -449,7 +495,7 @@ impl AuxNetwork {
          &mut self,
          commit_message: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessCommitError>> {
@@ -4168,7 +4254,7 @@ index c62b871..dcf6af5 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_commit(commit_message))
-@@ -459,7 +476,7 @@ impl AuxNetwork {
+@@ -459,7 +505,7 @@ impl AuxNetwork {
          &mut self,
          welcome: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessWelcomeError>> {
@@ -4177,7 +4263,7 @@ index c62b871..dcf6af5 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_welcome(welcome))
-@@ -473,7 +490,7 @@ impl AuxNetwork {
+@@ -473,7 +519,7 @@ impl AuxNetwork {
              let channel_id = self.info.channel_id.0.into();
  
              let key_package =
@@ -4186,7 +4272,7 @@ index c62b871..dcf6af5 100644
                      dave_session.reinit(dave_protocol_version, user_id, channel_id, None)?;
                      dave_session.create_key_package()?
                  } else {
-@@ -481,7 +498,7 @@ impl AuxNetwork {
+@@ -481,7 +527,7 @@ impl AuxNetwork {
                          davey::DaveSession::new(dave_protocol_version, user_id, channel_id, None)?;
                      let key_package = dave_session.create_key_package()?;
  
@@ -4195,7 +4281,7 @@ index c62b871..dcf6af5 100644
  
                      key_package
                  };
-@@ -491,7 +508,7 @@ impl AuxNetwork {
+@@ -491,7 +537,7 @@ impl AuxNetwork {
                      key_package,
                  }))
                  .await?;
@@ -4204,7 +4290,7 @@ index c62b871..dcf6af5 100644
              dave_session.reset()?;
              dave_session.set_passthrough_mode(true, Some(10));
          }
-@@ -511,7 +528,7 @@ impl AuxNetwork {
+@@ -511,7 +557,7 @@ impl AuxNetwork {
  
          // Upgraded from transport-only encryption
          if transition_id > 0 && old_version == 0 && new_version != 0 {
@@ -4213,7 +4299,7 @@ index c62b871..dcf6af5 100644
                  dave_session.set_passthrough_mode(true, Some(10));
              }
          }
-@@ -520,6 +537,21 @@ impl AuxNetwork {
+@@ -520,6 +566,21 @@ impl AuxNetwork {
      }
  }
  
@@ -4235,6 +4321,25 @@ index c62b871..dcf6af5 100644
  #[instrument(skip(interconnect, aux))]
  pub(crate) async fn runner(mut interconnect: Interconnect, mut aux: AuxNetwork) {
      trace!("WS thread started.");
+@@ -555,3 +616,18 @@ fn ws_error_is_not_final(err: &WsError) -> bool {
+         },
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_new_connection_says_that_it_is_silent() {
++        let mut told = Told::nothing();
++        assert_eq!(told.update(false), Some(SpeakingState::empty()));
++        assert_eq!(told.update(false), None);
++        assert_eq!(told.update(true), Some(SpeakingState::MICROPHONE));
++        assert_eq!(told.update(true), None);
++        assert_eq!(told.update(false), Some(SpeakingState::empty()));
++    }
++}
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
 index 7c36f80..2eead09 100644
 --- a/src/driver/test_impls.rs

@@ -195,6 +195,10 @@ mixes in (23 KiB).
 The Opus decoder of a track (40 KiB) is built for its first decoded packet in the
 same way.
 
+Discord is told that the call is silent when it connects with nothing to play and
+when it leaves in the middle of a track. Clients otherwise went on showing it as
+speaking.
+
 Scheduling: an overloaded worker sends the packets of the current tick before it
 gives a mixer away. It did so in between, and each packet then went out under
 the header of another mixer, or not at all.

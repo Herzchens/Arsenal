@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 96d4917..2c31aa7 100644
+index 96d4917..6e8b15b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -100,7 +100,8 @@ index 96d4917..2c31aa7 100644
 -optional = true
 -
  [dependencies.dashmap]
- version = "5.5.3"
+-version = "5.5.3"
++version = "6.2.1"
  features = ["serde"]
  optional = true
  
@@ -130,15 +131,18 @@ index 96d4917..2c31aa7 100644
  features = [
      "multipart",
      "stream",
-@@ -244,6 +204,7 @@ version = "0.1.0"
+@@ -244,19 +204,16 @@ version = "0.1.0"
  
  [dependencies.serde_json]
  version = "1.0.108"
 +features = ["raw_value"]
  
  [dependencies.serenity-voice-model]
- version = "0.2.1"
-@@ -253,10 +214,6 @@ optional = true
+-version = "0.2.1"
++version = "0.3"
+ optional = true
+ 
+ [dependencies.simd-json]
  version = "0.13.4"
  optional = true
  
@@ -154,11 +158,20 @@ index 96d4917..2c31aa7 100644
  
  [dependencies.tokio-tungstenite]
 -version = "0.21.0"
-+version = "0.26.2"
++version = "0.30"
 +features = ["url"]
  optional = true
  
  [dependencies.tracing]
+@@ -285,7 +243,7 @@ version = "0.1.40"
+ features = ["log"]
+ 
+ [dependencies.typemap_rev]
+-version = "0.3.0"
++version = "0.4"
+ optional = true
+ 
+ [dependencies.typesize]
 @@ -305,10 +263,6 @@ optional = true
  version = "2.4.1"
  features = ["serde"]
@@ -734,10 +747,68 @@ index 3b329da..714ad08 100644
              guild.welcome_screen.clone_from(&self.guild.welcome_screen);
              guild.application_id = self.guild.application_id;
 diff --git a/src/cache/mod.rs b/src/cache/mod.rs
-index 03b767e..cf1c18a 100644
+index 03b767e..40dc5c5 100644
 --- a/src/cache/mod.rs
 +++ b/src/cache/mod.rs
-@@ -776,6 +776,32 @@ mod test {
+@@ -50,17 +50,19 @@ pub(crate) mod wrappers;
+ 
+ #[cfg(feature = "temp_cache")]
+ pub(crate) use wrappers::MaybeOwnedArc;
+-use wrappers::{BuildHasher, MaybeMap, ReadOnlyMapRef};
++#[cfg(feature = "temp_cache")]
++use wrappers::BuildHasher;
++use wrappers::{Map, MaybeMap, ReadOnlyMapRef};
+ 
+-type MessageCache = DashMap<ChannelId, HashMap<MessageId, Message>, BuildHasher>;
++type MessageCache = Map<ChannelId, HashMap<MessageId, Message>>;
+ 
+ struct NotSend;
+ 
+ enum CacheRefInner<'a, K, V, T> {
+     #[cfg(feature = "temp_cache")]
+     Arc(Arc<V>),
+-    DashRef(Ref<'a, K, V, BuildHasher>),
+-    DashMappedRef(MappedRef<'a, K, T, V, BuildHasher>),
++    DashRef(Ref<'a, K, V>),
++    DashMappedRef(MappedRef<'a, K, T, V>),
+     ReadGuard(parking_lot::RwLockReadGuard<'a, V>),
+ }
+ 
+@@ -82,11 +84,11 @@ impl<'a, K, V, T> CacheRef<'a, K, V, T> {
+         Self::new(CacheRefInner::Arc(inner.get_inner()))
+     }
+ 
+-    fn from_ref(inner: Ref<'a, K, V, BuildHasher>) -> Self {
++    fn from_ref(inner: Ref<'a, K, V>) -> Self {
+         Self::new(CacheRefInner::DashRef(inner))
+     }
+ 
+-    fn from_mapped_ref(inner: MappedRef<'a, K, T, V, BuildHasher>) -> Self {
++    fn from_mapped_ref(inner: MappedRef<'a, K, T, V>) -> Self {
+         Self::new(CacheRefInner::DashMappedRef(inner))
+     }
+ 
+@@ -217,7 +219,7 @@ pub struct Cache {
+     /// This is simply a vecdeque so we can keep track of the order of messages inserted into the
+     /// cache. When a maximum number of messages are in a channel's cache, we can pop the front and
+     /// remove that ID from the cache.
+-    pub(crate) message_queue: DashMap<ChannelId, VecDeque<MessageId>, BuildHasher>,
++    pub(crate) message_queue: Map<ChannelId, VecDeque<MessageId>>,
+ 
+     // Miscellanous fixed-size data
+     // ---
+@@ -282,8 +284,8 @@ impl Cache {
+ 
+             users: MaybeMap(settings.cache_users.then(DashMap::default)),
+ 
+-            messages: DashMap::default(),
+-            message_queue: DashMap::default(),
++            messages: Map::default(),
++            message_queue: Map::default(),
+ 
+             shard_data: RwLock::new(CachedShardData {
+                 total: 1,
+@@ -776,6 +778,32 @@ mod test {
      use crate::cache::{Cache, CacheUpdate, Settings};
      use crate::model::prelude::*;
  
@@ -796,10 +867,101 @@ index 071499a..497daee 100644
      }
  }
 diff --git a/src/cache/wrappers.rs b/src/cache/wrappers.rs
-index 2e9de08..14aaf96 100644
+index 2e9de08..d00c2a6 100644
 --- a/src/cache/wrappers.rs
 +++ b/src/cache/wrappers.rs
-@@ -114,7 +114,14 @@ pub(crate) struct MaybeOwnedArc<T>(
+@@ -14,15 +14,15 @@ use typesize::TypeSize;
+ /// A wrapper around Option<DashMap<K, V>> to ease disabling specific cache fields.
+ pub(crate) struct MaybeMap<K: Eq + Hash, V>(pub(crate) Option<DashMap<K, V, BuildHasher>>);
+ impl<K: Eq + Hash, V> MaybeMap<K, V> {
+-    pub fn iter(&self) -> impl Iterator<Item = RefMulti<'_, K, V, BuildHasher>> {
++    pub fn iter(&self) -> impl Iterator<Item = RefMulti<'_, K, V>> {
+         Option::iter(&self.0).flat_map(DashMap::iter)
+     }
+ 
+-    pub fn get(&self, k: &K) -> Option<Ref<'_, K, V, BuildHasher>> {
++    pub fn get(&self, k: &K) -> Option<Ref<'_, K, V>> {
+         self.0.as_ref()?.get(k)
+     }
+ 
+-    pub fn get_mut(&self, k: &K) -> Option<RefMut<'_, K, V, BuildHasher>> {
++    pub fn get_mut(&self, k: &K) -> Option<RefMut<'_, K, V>> {
+         self.0.as_ref()?.get_mut(k)
+     }
+ 
+@@ -53,14 +53,55 @@ impl<K: Eq + Hash, V> MaybeMap<K, V> {
+     }
+ }
+ 
++/// A map that is always there. `typesize` only measures maps of older versions of `dashmap`.
++#[derive(Debug)]
++pub(crate) struct Map<K: Eq + Hash, V>(DashMap<K, V, BuildHasher>);
++
++impl<K: Eq + Hash, V> Default for Map<K, V> {
++    fn default() -> Self {
++        Self(DashMap::default())
++    }
++}
++
++impl<K: Eq + Hash, V> std::ops::Deref for Map<K, V> {
++    type Target = DashMap<K, V, BuildHasher>;
++
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++
++#[cfg(feature = "typesize")]
++impl<K: Eq + Hash + TypeSize, V: TypeSize> TypeSize for Map<K, V> {
++    fn extra_size(&self) -> usize {
++        map_extra_size(&self.0)
++    }
++
++    fn get_collection_item_count(&self) -> Option<usize> {
++        Some(self.0.len())
++    }
++}
++
++#[cfg(feature = "typesize")]
++fn map_extra_size<K, V>(map: &DashMap<K, V, BuildHasher>) -> usize
++where
++    K: Eq + Hash + TypeSize,
++    V: TypeSize,
++{
++    let entries: usize =
++        map.iter().map(|entry| entry.key().get_size() + entry.value().get_size()).sum();
++    let free = map.capacity().saturating_sub(map.len());
++    entries + free * (std::mem::size_of::<K>() + std::mem::size_of::<V>())
++}
++
+ #[cfg(feature = "typesize")]
+ impl<K: Eq + Hash + TypeSize, V: TypeSize> TypeSize for MaybeMap<K, V> {
+     fn extra_size(&self) -> usize {
+-        self.0.as_ref().map(DashMap::extra_size).unwrap_or_default()
++        self.0.as_ref().map(map_extra_size).unwrap_or_default()
+     }
+ 
+     fn get_collection_item_count(&self) -> Option<usize> {
+-        self.0.as_ref().and_then(DashMap::get_collection_item_count)
++        self.0.as_ref().map(DashMap::len)
+     }
+ }
+ 
+@@ -69,11 +110,11 @@ impl<K: Eq + Hash + TypeSize, V: TypeSize> TypeSize for MaybeMap<K, V> {
+ /// map without allowing mutation of internal cache fields, which could cause issues.
+ pub struct ReadOnlyMapRef<'a, K: Eq + Hash, V>(Option<&'a DashMap<K, V, BuildHasher>>);
+ impl<K: Eq + Hash, V> ReadOnlyMapRef<'_, K, V> {
+-    pub fn iter(&self) -> impl Iterator<Item = RefMulti<'_, K, V, BuildHasher>> {
++    pub fn iter(&self) -> impl Iterator<Item = RefMulti<'_, K, V>> {
+         self.0.into_iter().flat_map(DashMap::iter)
+     }
+ 
+-    pub fn get(&self, k: &K) -> Option<Ref<'_, K, V, BuildHasher>> {
++    pub fn get(&self, k: &K) -> Option<Ref<'_, K, V>> {
+         self.0?.get(k)
+     }
+ 
+@@ -114,7 +155,14 @@ pub(crate) struct MaybeOwnedArc<T>(
  #[cfg(feature = "temp_cache")]
  impl<T> MaybeOwnedArc<T> {
      pub(crate) fn new(inner: T) -> Self {
@@ -815,7 +977,7 @@ index 2e9de08..14aaf96 100644
      }
  
      pub(crate) fn get_inner(self) -> Arc<T> {
-@@ -150,6 +157,6 @@ impl<T> std::ops::Deref for MaybeOwnedArc<T> {
+@@ -150,6 +198,6 @@ impl<T> std::ops::Deref for MaybeOwnedArc<T> {
  #[cfg(feature = "temp_cache")]
  impl<T> Clone for MaybeOwnedArc<T> {
      fn clone(&self) -> Self {

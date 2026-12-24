@@ -16,24 +16,34 @@ run() {
     esac
 }
 
-has() { [ -d "crates/$1" ]; }
+has() { grep -q "^$1 = { path" Cargo.toml; }
 
-others=()
-for dir in crates/*/; do
-    name=$(basename "$dir")
-    [ "$name" = songbird ] && continue
-    [ "$name" = reqwest ] && continue
-    [ "$name" = tungstenite ] && continue
-    # hax-lib also publishes a `hax-lib-macros`, so name this one by version.
-    [ "$name" = hax-lib-macros ] && name=hax-lib-macros@0.3.7+1
-    others+=(-p "$name")
-done
+others=() mirrored=()
+while read -r dir; do
+    case "$dir" in
+        crates/songbird) ;;
+        # hax-lib also publishes a `hax-lib-macros`, so name this one by version.
+        crates/hax-lib-macros) others+=(-p hax-lib-macros@0.3.7+1) ;;
+        crates/*) others+=(-p "${dir#crates/}") ;;
+        # Taken as published but for our patches: `name-version`.
+        mirror/*) name=${dir#mirror/}; mirrored+=(-p "${name%-*}") ;;
+    esac
+done < <(sed -n 's/^    "\([a-z]*\/.*\)",$/\1/p' Cargo.toml)
 
 # `serenity` names its features because `absolute_ratelimits` only exists to
 # stop the build.
 full=()
 if has serenity; then
     full=(--features serenity/full,serenity/simd_json,serenity/temp_cache,serenity/tokio_task_builder,serenity/typesize)
+fi
+if ((${#mirrored[@]})); then
+    echo "== patched copies: ${mirrored[*]}"
+    # Symphonia asks clippy to refuse `unwrap`, but uses it in its own tests.
+    if [ "$1" = clippy ]; then
+        cargo clippy --locked --lib "${mirrored[@]}" -- -D warnings
+    else
+        run "$1" "${mirrored[@]}"
+    fi
 fi
 echo "== every feature: ${others[*]}"
 run "$1" "${others[@]}" "${full[@]}"
@@ -50,7 +60,7 @@ fi
 # need dev-dependencies that are not in this lock.
 if has tungstenite && [ "$1" = clippy ]; then
     echo "== tungstenite library"
-    cargo clippy --locked -p tungstenite@0.26.2+1 --lib -- -D warnings
+    cargo clippy --locked -p tungstenite@0.30.0+1 --lib -- -D warnings
 fi
 
 if has songbird; then

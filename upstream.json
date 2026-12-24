@@ -59,45 +59,5 @@
     ],
     "sha256": "371362adce10df3244fbf93475ac53391aedd425482f160a9dbb3e042577de8b",
     "version": "0.6.1"
-  },
-  "symphonia-codec-aac": {
-    "fork": "0.5.5+1",
-    "omitted": [
-      ".cargo_vcs_info.json",
-      "Cargo.lock",
-      "Cargo.toml.orig"
-    ],
-    "sha256": "4c263845aa86881416849c1729a54c7f55164f8b96111dba59de46849e73a790",
-    "version": "0.5.5"
-  },
-  "symphonia-core": {
-    "fork": "0.5.5+1",
-    "omitted": [
-      ".cargo_vcs_info.json",
-      "Cargo.lock",
-      "Cargo.toml.orig"
-    ],
-    "sha256": "ea00cc4f79b7f6bb7ff87eddc065a1066f3a43fe1875979056672c9ef948c2af",
-    "version": "0.5.5"
-  },
-  "symphonia-format-isomp4": {
-    "fork": "0.5.5+1",
-    "omitted": [
-      ".cargo_vcs_info.json",
-      "Cargo.lock",
-      "Cargo.toml.orig"
-    ],
-    "sha256": "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5",
-    "version": "0.5.5"
-  },
-  "tungstenite": {
-    "fork": "0.26.2+1",
-    "omitted": [
-      ".cargo_vcs_info.json",
-      "Cargo.lock",
-      "Cargo.toml.orig"
-    ],
-    "sha256": "4793cb5e56680ecbb1d843515b23b6de9a75eb04b66643e256a396d43be33c13",
-    "version": "0.26.2"
   }
 }

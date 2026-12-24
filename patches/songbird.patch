@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..ca30fbb 100644
+index e3bf0c2..7bde236 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -81,7 +81,7 @@ index e3bf0c2..ca30fbb 100644
  full-doc = [
      "default",
      "tungstenite",
-@@ -104,27 +105,30 @@ full-doc = [
+@@ -104,55 +105,58 @@ full-doc = [
  ]
  gateway = [
      "dep:async-trait",
@@ -108,6 +108,8 @@ index e3bf0c2..ca30fbb 100644
 +    "driver",
 +    "dep:reqwest",
 +    "dep:stream_lib",
++    "reqwest/rustls",
++    "stream_lib/rustls",
  ]
  receive = [
      "dep:bytes",
@@ -119,9 +121,29 @@ index e3bf0c2..ca30fbb 100644
 +    "dep:rubato",
 +]
  rustls = [
-     "reqwest?/rustls-tls",
+-    "reqwest?/rustls-tls",
      "serenity?/rustls_backend",
-@@ -146,13 +150,11 @@ name = "songbird"
+-    "stream_lib?/rustls-tls",
+     "tokio-tungstenite?/rustls-tls-webpki-roots",
+-    "tokio-websockets?/ring",
+-    "tokio-websockets?/rustls-native-roots",
+-    "twilight-gateway?/rustls-native-roots",
+ ]
+ tungstenite = ["dep:tokio-tungstenite"]
+ twilight = [
+     "dep:twilight-gateway",
+     "dep:twilight-model",
++    "twilight-gateway/rustls-native-roots",
++]
++tws = [
++    "dep:tokio-websockets",
++    "tokio-websockets/ring",
++    "tokio-websockets/rustls-native-roots",
+ ]
+-tws = ["dep:tokio-websockets"]
+ 
+ [lib]
+ name = "songbird"
  path = "src/lib.rs"
  bench = false
  
@@ -138,7 +160,7 @@ index e3bf0c2..ca30fbb 100644
  
  [dependencies.async-trait]
  version = "0.1"
-@@ -167,24 +169,14 @@ version = "1"
+@@ -167,24 +171,14 @@ version = "1"
  optional = true
  
  [dependencies.chacha20poly1305]
@@ -167,7 +189,7 @@ index e3bf0c2..ca30fbb 100644
  
  [dependencies.discortp]
  version = "0.6"
-@@ -196,22 +188,19 @@ features = [
+@@ -196,22 +190,19 @@ features = [
  optional = true
  default-features = false
  
@@ -178,7 +200,8 @@ index e3bf0c2..ca30fbb 100644
 -version = "2.7.3"
 -
  [dependencies.flume]
- version = "0.11"
+-version = "0.11"
++version = "0.12"
 +features = ["async"]
  optional = true
 +default-features = false
@@ -197,7 +220,7 @@ index e3bf0c2..ca30fbb 100644
  
  [dependencies.nonmax]
  version = "0.5.5"
-@@ -228,7 +217,7 @@ optional = true
+@@ -228,25 +219,21 @@ optional = true
  version = "1"
  
  [dependencies.rand]
@@ -206,24 +229,28 @@ index e3bf0c2..ca30fbb 100644
  optional = true
  
  [dependencies.reqwest]
-@@ -238,30 +227,26 @@ optional = true
+-version = "0.12.2"
++version = "0.13"
+ features = ["stream"]
+ optional = true
  default-features = false
  
  [dependencies.ringbuf]
 -version = "0.4"
-+version = "0.5.2"
++version = "0.6"
  optional = true
  
  [dependencies.rubato]
- version = "0.16"
- optional = true
- 
--[dependencies.rusty_pool]
--version = "0.7"
+-version = "0.16"
 -optional = true
 -
+-[dependencies.rusty_pool]
+-version = "0.7"
++version = "5.1"
+ optional = true
+ 
  [dependencies.serde]
- version = "1"
+@@ -254,14 +241,14 @@ version = "1"
  features = ["derive"]
  
  [dependencies.serde-aux]
@@ -240,7 +267,7 @@ index e3bf0c2..ca30fbb 100644
  features = [
      "voice",
      "gateway",
-@@ -274,7 +259,7 @@ version = "0.3"
+@@ -274,11 +261,11 @@ version = "0.3"
  optional = true
  
  [dependencies.socket2]
@@ -249,7 +276,50 @@ index e3bf0c2..ca30fbb 100644
  optional = true
  
  [dependencies.stream_lib]
-@@ -324,9 +309,6 @@ optional = true
+-version = "0.5.2"
++version = "0.6"
+ optional = true
+ default-features = false
+ 
+@@ -287,12 +274,12 @@ version = "1"
+ optional = true
+ 
+ [dependencies.symphonia]
+-version = "0.5.2"
++version = "0.6.1"
+ optional = true
+ default-features = false
+ 
+ [dependencies.symphonia-core]
+-version = "0.5.2"
++version = "0.6.1"
+ optional = true
+ 
+ [dependencies.tokio]
+@@ -301,7 +288,7 @@ optional = true
+ default-features = false
+ 
+ [dependencies.tokio-tungstenite]
+-version = "0.26"
++version = "0.30"
+ features = ["url"]
+ optional = true
+ 
+@@ -311,12 +298,9 @@ features = ["io"]
+ optional = true
+ 
+ [dependencies.tokio-websockets]
+-version = "0.11"
++version = "0.13"
+ features = [
+     "client",
+-    "fastrand",
+-    "sha1_smol",
+-    "simd",
+ ]
+ optional = true
+ 
+@@ -324,23 +308,16 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -257,9 +327,14 @@ index e3bf0c2..ca30fbb 100644
 -version = "0.2"
 -
  [dependencies.twilight-gateway]
- version = ">= 0.16.0, <= 0.17"
+-version = ">= 0.16.0, <= 0.17"
++version = "0.18"
  optional = true
-@@ -337,10 +319,6 @@ version = ">= 0.16.0, <= 0.17"
+ default-features = false
+ 
+ [dependencies.twilight-model]
+-version = ">= 0.16.0, <= 0.17"
++version = "0.18"
  optional = true
  default-features = false
  
@@ -270,6 +345,23 @@ index e3bf0c2..ca30fbb 100644
  [dependencies.url]
  version = "2"
  optional = true
+@@ -353,14 +330,11 @@ optional = true
+ [dev-dependencies.byteorder]
+ version = "1"
+ 
+-[dev-dependencies.criterion]
+-version = "0.5"
+-
+ [dev-dependencies.ntest]
+-version = "0.9"
++version = "0.10"
+ 
+ [dev-dependencies.symphonia]
+-version = "0.5.2"
++version = "0.6.1"
+ features = [
+     "aac",
+     "isomp4",
 diff --git b/LICENSE.md b/LICENSE.md
 new file mode 100644
 index 0000000..a64d792
@@ -311,12 +403,15 @@ index 771145c..0679ac8 100644
  
  #[cfg(any(
 diff --git a/src/config.rs b/src/config.rs
-index 9674874..7aebb1d 100644
+index 9674874..62ed5cf 100644
 --- a/src/config.rs
 +++ b/src/config.rs
-@@ -22,14 +22,12 @@ use crate::driver::SchedulerConfig;
+@@ -20,16 +20,14 @@ use crate::driver::test_config::*;
+ use crate::driver::SchedulerConfig;
+ 
  #[cfg(feature = "driver")]
- use symphonia::core::{codecs::CodecRegistry, probe::Probe};
+-use symphonia::core::{codecs::CodecRegistry, probe::Probe};
++use symphonia::core::{codecs::registry::CodecRegistry, formats::probe::Probe};
  
 -use derivative::Derivative;
  #[cfg(all(feature = "driver", feature = "receive"))]
@@ -683,6 +778,31 @@ index 78df425..f0a0442 100644
      #[test]
  
      fn negotiate_cryptomode() {
+diff --git a/src/driver/mix_mode.rs b/src/driver/mix_mode.rs
+index 5ceee0f..9426269 100644
+--- a/src/driver/mix_mode.rs
++++ b/src/driver/mix_mode.rs
+@@ -1,5 +1,8 @@
+ use opus2::Channels;
+-use symphonia_core::audio::Layout;
++use symphonia_core::audio::{
++    layouts::{CHANNEL_LAYOUT_MONO, CHANNEL_LAYOUT_STEREO},
++    Channels as Layout,
++};
+ 
+ use crate::constants::{MONO_FRAME_SIZE, STEREO_FRAME_SIZE};
+ 
+@@ -40,8 +43,8 @@ impl MixMode {
+ 
+     pub(crate) const fn symph_layout(self) -> Layout {
+         match self {
+-            Self::Mono => Layout::Mono,
+-            Self::Stereo => Layout::Stereo,
++            Self::Mono => CHANNEL_LAYOUT_MONO,
++            Self::Stereo => CHANNEL_LAYOUT_STEREO,
+         }
+     }
+ }
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
 index 54e4515..2af4f63 100644
 --- a/src/driver/scheduler/idle.rs
@@ -2301,7 +2421,7 @@ index 3866453..5b361ea 100644
 +    pub ssrc_user_map: Mutex<HashMap<u32, UserId>>,
  }
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
-index 17e5369..7c745f0 100644
+index 17e5369..b112c65 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
 +++ b/src/driver/tasks/mixer/mix_logic.rs
 @@ -1,4 +1,6 @@
@@ -2341,7 +2461,7 @@ index 17e5369..7c745f0 100644
      // the input stream to use
      input: &mut Parsed,
      // resampler state and positions into partially read packets
-@@ -49,11 +52,14 @@ pub fn mix_symph_indiv(
+@@ -49,25 +52,28 @@ pub fn mix_symph_indiv(
      mut opus_slot: Option<&mut [u8]>,
  ) -> (MixType, MixStatus) {
      let mut samples_written = 0;
@@ -2357,7 +2477,25 @@ index 17e5369..7c745f0 100644
  
      while samples_written != MONO_FRAME_SIZE {
          // fetch a packet: either in progress, passthrough (early exit), or
-@@ -107,15 +113,18 @@ pub fn mix_symph_indiv(
+         let source_packet = if local_state.inner_pos != 0 {
+             Some(input.decoder.last_decoded())
+-        } else if let Ok(pkt) = input.format.next_packet() {
+-            if pkt.track_id() != input.track_id {
++        } else if let Ok(Some(pkt)) = input.format.next_packet() {
++            if pkt.track_id != input.track_id {
+                 continue;
+             }
+ 
+-            let buf = pkt.buf();
++            let buf = &pkt.data[..];
+ 
+             // Opus packet passthrough special case.
+-            if codec_type == CODEC_TYPE_OPUS && local_state.passthrough != Passthrough::Block {
++            if codec_type == CODEC_ID_OPUS && local_state.passthrough != Passthrough::Block {
+                 if let Some(slot) = opus_slot.as_mut() {
+                     let sample_ct = if buf.is_empty() || buf.len() > i32::MAX as usize {
+                         None
+@@ -107,35 +113,27 @@ pub fn mix_symph_indiv(
  
          // Cleanup: failed to get the next packet, but still have to convert and mix scratch.
          if source_packet.is_none() {
@@ -2366,41 +2504,52 @@ index 17e5369..7c745f0 100644
 +                let MixBuffers { mix, scratch, .. } =
 +                    &mut **buffers.get_or_insert_with(|| Box::new(MixBuffers::new(mix_mode)));
                  // fill up remainder of buf with zeroes, resample, mix
-                 let (chan_c, resampler, rs_out_buf) = local_state.resampler.as_mut().unwrap();
+-                let (chan_c, resampler, rs_out_buf) = local_state.resampler.as_mut().unwrap();
 -                let in_len = resample_scratch.frames();
+-                let to_render = resampler.input_frames_next().saturating_sub(in_len);
++                let resampler = local_state.resampler.as_mut().unwrap();
 +                let in_len = scratch.frames();
-                 let to_render = resampler.input_frames_next().saturating_sub(in_len);
++                let to_render = resampler.needed().saturating_sub(in_len);
  
                  if to_render != 0 {
 -                    resample_scratch.render_reserved(Some(to_render));
 -                    for plane in resample_scratch.planes_mut().planes() {
-+                    scratch.render_reserved(Some(to_render));
-+                    for plane in scratch.planes_mut().planes() {
-                         for val in &mut plane[in_len..] {
-                             *val = 0.0f32;
-                         }
-@@ -125,17 +134,17 @@ pub fn mix_symph_indiv(
+-                        for val in &mut plane[in_len..] {
+-                            *val = 0.0f32;
+-                        }
+-                    }
++                    scratch.render_silence(Some(to_render));
+                 }
+ 
                  // Luckily, we make use of the WHOLE input buffer here.
-                 resampler
-                     .process_into_buffer(
+-                resampler
+-                    .process_into_buffer(
 -                        &resample_scratch.planes().planes()[..*chan_c],
-+                        &scratch.planes().planes()[..*chan_c],
-                         rs_out_buf,
-                         None,
-                     )
-                     .unwrap();
+-                        rs_out_buf,
+-                        None,
+-                    )
+-                    .unwrap();
++                resampler.run(&planes(scratch, resampler.output.len()));
  
                  // Calculate true end position using sample rate math
 -                let ratio = (rs_out_buf[0].len() as f32) / (resample_scratch.frames() as f32);
-+                let ratio = (rs_out_buf[0].len() as f32) / (scratch.frames() as f32);
++                let ratio = (resampler.output[0].len() as f32) / (scratch.frames() as f32);
                  let out_samples = (ratio * (in_len as f32)).round() as usize;
  
 -                mix_resampled(rs_out_buf, symph_mix, samples_written, volume);
-+                mix_resampled(rs_out_buf, mix, samples_written, volume);
++                mix_resampled(&resampler.output, mix, samples_written, volume);
  
                  samples_written += out_samples;
              }
-@@ -152,6 +161,11 @@ pub fn mix_symph_indiv(
+@@ -145,13 +143,18 @@ pub fn mix_symph_indiv(
+ 
+         let source_packet = source_packet.unwrap();
+ 
+-        let in_rate = source_packet.spec().rate;
++        let in_rate = source_packet.spec().rate();
+         let pkt_frames = source_packet.frames();
+ 
+         if pkt_frames == 0 {
              continue;
          }
  
@@ -2412,7 +2561,7 @@ index 17e5369..7c745f0 100644
          if in_rate == SAMPLE_RATE_RAW as u32 {
              // No need to resample: mix as standard.
              let samples_marched = mix_over_ref(
-@@ -166,7 +180,19 @@ pub fn mix_symph_indiv(
+@@ -166,51 +169,48 @@ pub fn mix_symph_indiv(
  
              local_state.inner_pos += samples_marched;
              local_state.inner_pos %= pkt_frames;
@@ -2431,9 +2580,177 @@ index 17e5369..7c745f0 100644
 +        #[cfg(feature = "resample")]
 +        {
              // NOTE: this should NEVER change in one stream.
-             let chan_c = source_packet.spec().channels.count();
-             let (_, resampler, rs_out_buf) = local_state.resampler.get_or_insert_with(|| {
-@@ -349,6 +375,7 @@ where
+-            let chan_c = source_packet.spec().channels.count();
+-            let (_, resampler, rs_out_buf) = local_state.resampler.get_or_insert_with(|| {
+-                // TODO: integ. error handling here.
+-                let resampler = FftFixedOut::new(
+-                    in_rate as usize,
+-                    SAMPLE_RATE_RAW,
+-                    RESAMPLE_OUTPUT_FRAME_SIZE,
+-                    4,
+-                    chan_c,
+-                )
+-                .expect("Failed to create resampler.");
+-                let out_buf = resampler.output_buffer_allocate(true);
+-
+-                (chan_c, resampler, out_buf)
+-            });
++            let chan_c = source_packet.spec().channels().count();
++            let resampler = local_state
++                .resampler
++                .get_or_insert_with(|| ToOutputRate::new(in_rate as usize, chan_c));
+ 
+             let inner_pos = local_state.inner_pos;
+ 
+-            let needed_in_frames = resampler.input_frames_next();
++            let needed_in_frames = resampler.needed();
+             let available_frames = pkt_frames - inner_pos;
+ 
+             let force_copy = resample_in_progress || needed_in_frames > available_frames;
+-            if (!force_copy) && matches!(source_packet, AudioBufferRef::F32(_)) {
++            if (!force_copy) && matches!(source_packet, GenericAudioBufferRef::F32(_)) {
+                 // This is the only case where we can pull off a straight resample...
+                 // I would really like if this could be a slice of slices,
+                 // but the technology just isn't there yet. And I don't feel like
+                 // writing unsafe transformations to do so.
+ 
+                 // NOTE: if let needed as if-let && {bool} is nightly only.
+-                if let AudioBufferRef::F32(s_pkt) = source_packet {
++                if let GenericAudioBufferRef::F32(s_pkt) = source_packet {
+                     let refs: Vec<&[f32]> = s_pkt
+-                        .planes()
+-                        .planes()
+-                        .iter()
++                        .iter_planes()
+                         .map(|s| &s[inner_pos..][..needed_in_frames])
+                         .collect();
+ 
+                     local_state.inner_pos += needed_in_frames;
+                     local_state.inner_pos %= pkt_frames;
+ 
+-                    resampler
+-                        .process_into_buffer(&refs, rs_out_buf, None)
+-                        .unwrap();
++                    resampler.run(&refs);
+                 } else {
+                     unreachable!()
+                 }
+@@ -221,7 +221,7 @@ pub fn mix_symph_indiv(
+                 let missing_frames = needed_in_frames - old_scratch_len;
+                 let frames_to_take = available_frames.min(missing_frames);
+ 
+-                resample_scratch.render_reserved(Some(frames_to_take));
++                resample_scratch.render_uninit(Some(frames_to_take));
+                 copy_into_resampler(
+                     &source_packet,
+                     resample_scratch,
+@@ -234,13 +234,7 @@ pub fn mix_symph_indiv(
+                 local_state.inner_pos %= pkt_frames;
+ 
+                 if resample_scratch.frames() == needed_in_frames {
+-                    resampler
+-                        .process_into_buffer(
+-                            &resample_scratch.planes().planes()[..chan_c],
+-                            rs_out_buf,
+-                            None,
+-                        )
+-                        .unwrap();
++                    resampler.run(&planes(resample_scratch, chan_c));
+                     resample_scratch.clear();
+                     resample_in_progress = false;
+                 } else {
+@@ -250,7 +244,7 @@ pub fn mix_symph_indiv(
+                 }
+             }
+ 
+-            let samples_marched = mix_resampled(rs_out_buf, symph_mix, samples_written, volume);
++            let samples_marched = mix_resampled(&resampler.output, symph_mix, samples_written, volume);
+ 
+             samples_written += samples_marched;
+         }
+@@ -261,23 +255,23 @@ pub fn mix_symph_indiv(
+ 
+ #[inline]
+ fn mix_over_ref(
+-    source: &AudioBufferRef<'_>,
++    source: &GenericAudioBufferRef<'_>,
+     target: &mut AudioBuffer<f32>,
+     source_pos: usize,
+     dest_pos: usize,
+     volume: f32,
+ ) -> usize {
+     match source {
+-        AudioBufferRef::U8(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::U16(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::U24(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::U32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::S8(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::S16(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::S24(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::S32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::F32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+-        AudioBufferRef::F64(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::U8(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::U16(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::U24(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::U32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::S8(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::S16(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::S24(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::S32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::F32(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
++        GenericAudioBufferRef::F64(v) => mix_symph_buffer(v, target, source_pos, dest_pos, volume),
+     }
+ }
+ 
+@@ -298,18 +292,15 @@ where
+ 
+     let mix_ct = src_usable.min(tgt_usable);
+ 
+-    let target_chans = target.spec().channels.count();
++    let target_chans = target.spec().channels().count();
+     let target_mono = target_chans == 1;
+-    let source_chans = source.spec().channels.count();
++    let source_chans = source.spec().channels().count();
+     let source_mono = source_chans == 1;
+ 
+-    let source_planes = source.planes();
+-    let source_raw_planes = source_planes.planes();
+-
+     if source_mono {
+         // mix this signal into *all* output channels at req'd volume.
+-        let source_plane = source_raw_planes[0];
+-        for d_plane in &mut (*target.planes_mut().planes()) {
++        let source_plane = &source[0];
++        for d_plane in target.iter_planes_mut() {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct]
+                 .iter_mut()
+                 .zip(source_plane[source_pos..source_pos + mix_ct].iter())
+@@ -321,9 +312,8 @@ where
+         // mix all signals into the one target channel: reduce aggregate volume
+         // by n_channels.
+         let vol_adj = 1.0 / (source_chans as f32);
+-        let mut t_planes = target.planes_mut();
+-        let d_plane = &mut *t_planes.planes()[0];
+-        for s_plane in source_raw_planes {
++        let d_plane = &mut target[0];
++        for s_plane in source.iter_planes() {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct]
+                 .iter_mut()
+                 .zip(s_plane[source_pos..source_pos + mix_ct].iter())
+@@ -333,10 +323,7 @@ where
+         }
+     } else {
+         // stereo -> stereo: don't change volume, map input -> output channels w/ no duplication
+-        for (d_plane, s_plane) in (*target.planes_mut().planes())
+-            .iter_mut()
+-            .zip(source_raw_planes[..].iter())
+-        {
++        for (d_plane, s_plane) in target.iter_planes_mut().zip(source.iter_planes()) {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct]
+                 .iter_mut()
+                 .zip(s_plane[source_pos..source_pos + mix_ct].iter())
+@@ -349,6 +336,7 @@ where
      mix_ct
  }
  
@@ -2441,15 +2758,127 @@ index 17e5369..7c745f0 100644
  #[inline]
  fn mix_resampled(
      source: &[Vec<f32>],
-@@ -397,6 +424,7 @@ fn mix_resampled(
+@@ -358,7 +346,7 @@ fn mix_resampled(
+ ) -> usize {
+     let mix_ct = source[0].len();
+ 
+-    let target_chans = target.spec().channels.count();
++    let target_chans = target.spec().channels().count();
+     let target_mono = target_chans == 1;
+     let source_chans = source.len();
+     let source_mono = source_chans == 1;
+@@ -366,7 +354,7 @@ fn mix_resampled(
+     // see `mix_symph_buffer` for explanations of stereo<->mono logic.
+     if source_mono {
+         let source_plane = &source[0];
+-        for d_plane in &mut (*target.planes_mut().planes()) {
++        for d_plane in target.iter_planes_mut() {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct]
+                 .iter_mut()
+                 .zip(source_plane)
+@@ -376,18 +364,14 @@ fn mix_resampled(
+         }
+     } else if target_mono {
+         let vol_adj = 1.0 / (source_chans as f32);
+-        let mut t_planes = target.planes_mut();
+-        let d_plane = &mut *t_planes.planes()[0];
++        let d_plane = &mut target[0];
+         for s_plane in source {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct].iter_mut().zip(s_plane) {
+                 *d += volume * vol_adj * s;
+             }
+         }
+     } else {
+-        for (d_plane, s_plane) in (*target.planes_mut().planes())
+-            .iter_mut()
+-            .zip(source[..].iter())
+-        {
++        for (d_plane, s_plane) in target.iter_planes_mut().zip(source) {
+             for (d, s) in d_plane[dest_pos..dest_pos + mix_ct].iter_mut().zip(s_plane) {
+                 *d += volume * (*s);
+             }
+@@ -397,28 +381,77 @@ fn mix_resampled(
      mix_ct
  }
  
++/// A resampler to 48 kHz, with the output of its last run.
++#[cfg(feature = "resample")]
++pub struct ToOutputRate {
++    fft: Fft<f32>,
++    pub(crate) output: Vec<Vec<f32>>,
++}
++
++#[cfg(feature = "resample")]
++impl ToOutputRate {
++    pub(crate) fn new(rate: usize, channels: usize) -> Self {
++        // TODO: integ. error handling here.
++        let fft = Fft::new_custom(
++            rate,
++            SAMPLE_RATE_RAW,
++            RESAMPLE_OUTPUT_FRAME_SIZE,
++            4,
++            channels,
++            WindowFunction::BlackmanHarris2,
++            FixedSync::Output,
++        )
++        .expect("Failed to create resampler.");
++        let output = vec![vec![0.0; fft.output_frames_max()]; channels];
++
++        Self { fft, output }
++    }
++
++    /// The frames which the next run takes.
++    pub(crate) fn needed(&self) -> usize {
++        self.fft.input_frames_next()
++    }
++
++    pub(crate) fn run(&mut self, input: &[&[f32]]) {
++        let channels = self.output.len();
++        let frames = self.output[0].len();
++        let input = SequentialSliceOfSlices::new(input, channels, self.needed()).unwrap();
++        let mut output =
++            SequentialSliceOfVecs::new_mut(&mut self.output, channels, frames).unwrap();
++        self.fft.process_into_buffer(&input, &mut output, None).unwrap();
++    }
++}
++
++/// The first `count` channels, the way the resampler takes them.
++#[cfg(feature = "resample")]
++pub(crate) fn planes(source: &AudioBuffer<f32>, count: usize) -> Vec<&[f32]> {
++    source.iter_planes().take(count).collect()
++}
++
 +#[cfg(feature = "resample")]
  #[inline]
  pub(crate) fn copy_into_resampler(
-     source: &AudioBufferRef<'_>,
-@@ -419,6 +447,7 @@ pub(crate) fn copy_into_resampler(
+-    source: &AudioBufferRef<'_>,
++    source: &GenericAudioBufferRef<'_>,
+     target: &mut AudioBuffer<f32>,
+     source_pos: usize,
+     dest_pos: usize,
+     len: usize,
+ ) -> usize {
+     match source {
+-        AudioBufferRef::U8(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::U16(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::U24(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::U32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::S8(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::S16(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::S24(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::S32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::F32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
+-        AudioBufferRef::F64(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::U8(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::U16(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::U24(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::U32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::S8(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::S16(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::S24(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::S32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::F32(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
++        GenericAudioBufferRef::F64(v) => copy_symph_buffer(v, target, source_pos, dest_pos, len),
      }
  }
  
@@ -2457,7 +2886,19 @@ index 17e5369..7c745f0 100644
  #[inline]
  fn copy_symph_buffer<S>(
      source: &AudioBuffer<S>,
-@@ -444,3 +473,49 @@ where
+@@ -430,10 +463,7 @@ fn copy_symph_buffer<S>(
+ where
+     S: Sample + IntoSample<f32>,
+ {
+-    for (d_plane, s_plane) in (*target.planes_mut().planes())
+-        .iter_mut()
+-        .zip(source.planes().planes()[..].iter())
+-    {
++    for (d_plane, s_plane) in target.iter_planes_mut().zip(source.iter_planes()) {
+         for (d, s) in d_plane[dest_pos..dest_pos + len]
+             .iter_mut()
+             .zip(s_plane[source_pos..source_pos + len].iter())
+@@ -444,3 +474,49 @@ where
  
      len
  }
@@ -2508,18 +2949,49 @@ index 17e5369..7c745f0 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..2664707 100644
+index 25f2599..7c53864 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
-@@ -31,6 +31,7 @@ use discortp::{
+@@ -31,7 +31,14 @@ use discortp::{
  use flume::{Receiver, SendError, Sender, TryRecvError};
  use opus2::{Application as CodingMode, Bitrate, Encoder as OpusEncoder, SoftClip};
  use rand::random;
+-use rubato::{FftFixedOut, Resampler};
 +#[cfg(feature = "resample")]
- use rubato::{FftFixedOut, Resampler};
++use rubato::{
++    audioadapter_buffers::direct::{SequentialSliceOfSlices, SequentialSliceOfVecs},
++    Fft,
++    FixedSync,
++    Resampler,
++    WindowFunction,
++};
  use std::{
      io::Write,
-@@ -60,7 +61,8 @@ pub struct Mixer {
+     result::Result as StdResult,
+@@ -39,11 +46,18 @@ use std::{
+     time::{Duration, Instant},
+ };
+ use symphonia_core::{
+-    audio::{AudioBuffer, AudioBufferRef, Layout, SampleBuffer, Signal, SignalSpec},
+-    codecs::CODEC_TYPE_OPUS,
+-    conv::IntoSample,
++    audio::{
++        conv::IntoSample,
++        layouts::CHANNEL_LAYOUT_STEREO,
++        sample::Sample,
++        Audio,
++        AudioBuffer,
++        AudioMut,
++        AudioSpec,
++        GenericAudioBufferRef,
++    },
++    codecs::audio::well_known::CODEC_ID_OPUS,
+     formats::SeekTo,
+-    sample::Sample,
+     units::Time,
+ };
+ use tokio::runtime::Handle;
+@@ -60,7 +74,8 @@ pub struct Mixer {
      pub conn_active: Option<MixerConnection>,
      pub deadline: Instant,
      pub disposer: DisposalThread,
@@ -2529,7 +3001,7 @@ index 25f2599..2664707 100644
      pub interconnect: Interconnect,
      pub mix_rx: Receiver<MixerMessage>,
      pub muted: bool,
-@@ -76,10 +78,11 @@ pub struct Mixer {
+@@ -76,10 +91,11 @@ pub struct Mixer {
  
      pub tracks: Vec<InternalTrack>,
      track_handles: Vec<TrackHandle>,
@@ -2544,7 +3016,7 @@ index 25f2599..2664707 100644
  
      #[cfg(test)]
      pub remaining_loops: Option<u64>,
-@@ -88,6 +91,30 @@ pub struct Mixer {
+@@ -88,6 +104,29 @@ pub struct Mixer {
      raw_msg: Option<OutputMessage>,
  }
  
@@ -2555,19 +3027,18 @@ index 25f2599..2664707 100644
 +    /// Samples of one track on their way to its resampler.
 +    scratch: AudioBuffer<f32>,
 +    /// `mix` as libopus takes it, interleaved.
-+    interleaved: SampleBuffer<f32>,
++    interleaved: Vec<f32>,
 +}
 +
 +impl MixBuffers {
 +    fn new(mode: MixMode) -> Self {
-+        let frames = MONO_FRAME_SIZE as u64;
-+        let spec = |layout| SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, layout);
-+        let mut mix = AudioBuffer::new(frames, spec(mode.symph_layout()));
-+        mix.render_reserved(Some(MONO_FRAME_SIZE));
++        let spec = |layout| AudioSpec::new(SAMPLE_RATE_RAW as u32, layout);
++        let mut mix = AudioBuffer::new(spec(mode.symph_layout()), MONO_FRAME_SIZE);
++        mix.render_silence(Some(MONO_FRAME_SIZE));
 +        Self {
 +            mix,
-+            scratch: AudioBuffer::new(frames, spec(Layout::Stereo)),
-+            interleaved: SampleBuffer::new(frames, spec(mode.symph_layout())),
++            scratch: AudioBuffer::new(spec(CHANNEL_LAYOUT_STEREO), MONO_FRAME_SIZE),
++            interleaved: vec![0.0; mode.sample_count_in_frame()],
 +        }
 +    }
 +}
@@ -2575,7 +3046,7 @@ index 25f2599..2664707 100644
  fn new_encoder(bitrate: Bitrate, mix_mode: MixMode) -> Result<OpusEncoder> {
      let mut encoder = OpusEncoder::new(SAMPLE_RATE, mix_mode.to_opus(), CodingMode::Audio)?;
      encoder.set_bitrate(bitrate)?;
-@@ -104,8 +131,6 @@ impl Mixer {
+@@ -104,8 +143,6 @@ impl Mixer {
          config: Config,
      ) -> Self {
          let bitrate = DEFAULT_BITRATE;
@@ -2584,7 +3055,7 @@ index 25f2599..2664707 100644
          let soft_clip = SoftClip::new(config.mix_mode.to_opus());
  
          let keepalive_packet = [0u8; MutableKeepalivePacket::minimum_packet_size()];
-@@ -115,30 +140,9 @@ impl Mixer {
+@@ -115,30 +152,9 @@ impl Mixer {
  
          let thread_pool = BlockyTaskPool::new(async_handle);
  
@@ -2615,7 +3086,7 @@ index 25f2599..2664707 100644
          let deadline = Instant::now();
  
          Self {
-@@ -147,7 +151,7 @@ impl Mixer {
+@@ -147,7 +163,7 @@ impl Mixer {
              conn_active: None,
              deadline,
              disposer,
@@ -2624,7 +3095,7 @@ index 25f2599..2664707 100644
              interconnect,
              mix_rx,
              muted: false,
-@@ -162,10 +166,9 @@ impl Mixer {
+@@ -162,10 +178,9 @@ impl Mixer {
  
              tracks,
              track_handles,
@@ -2637,7 +3108,7 @@ index 25f2599..2664707 100644
  
              #[cfg(test)]
              remaining_loops: None,
-@@ -175,7 +178,23 @@ impl Mixer {
+@@ -175,7 +190,23 @@ impl Mixer {
      }
  
      fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<()> {
@@ -2662,7 +3133,7 @@ index 25f2599..2664707 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -291,23 +310,8 @@ impl Mixer {
+@@ -291,23 +322,8 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -2688,7 +3159,7 @@ index 25f2599..2664707 100644
                  }
  
                  self.config = Arc::new(
-@@ -333,18 +337,13 @@ impl Mixer {
+@@ -333,18 +349,13 @@ impl Mixer {
  
                  Ok(())
              },
@@ -2714,7 +3185,7 @@ index 25f2599..2664707 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,10 +384,33 @@ impl Mixer {
+@@ -385,10 +396,33 @@ impl Mixer {
          Ok(())
      }
  
@@ -2748,7 +3219,7 @@ index 25f2599..2664707 100644
          self.track_handles.push(handle.clone());
          self.interconnect
              .events
-@@ -415,6 +437,27 @@ impl Mixer {
+@@ -415,6 +449,27 @@ impl Mixer {
  
      #[inline]
      pub(crate) fn audio_commands_events(&mut self) -> Result<()> {
@@ -2776,7 +3247,7 @@ index 25f2599..2664707 100644
          // Apply user commands.
          for (i, track) in self.tracks.iter_mut().enumerate() {
              // This causes fallible event system changes,
-@@ -488,10 +531,6 @@ impl Mixer {
+@@ -488,10 +543,6 @@ impl Mixer {
              }
          }
  
@@ -2787,7 +3258,7 @@ index 25f2599..2664707 100644
          Ok(())
      }
  
-@@ -507,6 +546,7 @@ impl Mixer {
+@@ -507,6 +558,7 @@ impl Mixer {
          }
      }
  
@@ -2795,7 +3266,7 @@ index 25f2599..2664707 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -518,21 +558,9 @@ impl Mixer {
+@@ -518,21 +570,9 @@ impl Mixer {
  
      #[inline]
      pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
@@ -2818,7 +3289,7 @@ index 25f2599..2664707 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,10 +590,14 @@ impl Mixer {
+@@ -562,10 +602,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -2826,16 +3297,16 @@ index 25f2599..2664707 100644
 +            // Not for an Opus frame that passes through: it has no samples.
 +            if let (MixType::MixedPcm(n), Some(buffers)) = (mix_len, &mut self.buffers) {
 +                // The mix is planar, and libopus wants it interleaved.
-+                buffers.interleaved.copy_interleaved_typed(&buffers.mix);
++                buffers.mix.copy_to_slice_interleaved(&mut buffers.interleaved);
 +
                  if self.config.use_softclip {
                      self.soft_clip.apply(
 -                        &mut self.sample_buffer.samples_mut()
-+                        &mut buffers.interleaved.samples_mut()
++                        &mut buffers.interleaved
                              [..n * self.config.mix_mode.channels()],
                      );
                  }
-@@ -589,10 +621,11 @@ impl Mixer {
+@@ -589,10 +633,11 @@ impl Mixer {
  
                      OutputMessage::Passthrough(opus_frame)
                  },
@@ -2846,23 +3317,23 @@ index 25f2599..2664707 100644
 +                MixType::MixedPcm(_) => {
 +                    let mixed = self.buffers.as_ref().expect("a mixed frame has its buffers");
 +                    let len = self.config.mix_mode.sample_count_in_frame();
-+                    OutputMessage::Mixed(mixed.interleaved.samples()[..len].to_vec())
++                    OutputMessage::Mixed(mixed.interleaved[..len].to_vec())
 +                },
              };
  
              self.raw_msg = Some(msg);
-@@ -606,8 +639,8 @@ impl Mixer {
+@@ -606,8 +651,8 @@ impl Mixer {
          let out = self.prep_packet(mix_len, packet);
  
          // Zero out all planes of the mix buffer if any audio was written.
 -        if matches!(mix_len, MixType::MixedPcm(a) if a > 0) {
 -            for plane in self.symph_mix.planes_mut().planes() {
 +        if let (MixType::MixedPcm(1..), Some(buffers)) = (mix_len, &mut self.buffers) {
-+            for plane in buffers.mix.planes_mut().planes() {
++            for plane in buffers.mix.iter_planes_mut() {
                  plane.fill(0.0);
              }
          }
-@@ -617,7 +650,9 @@ impl Mixer {
+@@ -617,7 +662,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -2873,7 +3344,7 @@ index 25f2599..2664707 100644
  
          let conn = self
              .conn_active
-@@ -638,26 +673,34 @@ impl Mixer {
+@@ -638,26 +685,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -2886,7 +3357,7 @@ index 25f2599..2664707 100644
 +                    return Ok(0);
 +                };
 +                encoder.encode_float(
-+                    &buffers.interleaved.samples()[..self.config.mix_mode.sample_count_in_frame()],
++                    &buffers.interleaved[..self.config.mix_mode.sample_count_in_frame()],
 +                    &mut payload[first_payload_byte..total_payload_space],
 +                )?
 +            },
@@ -2925,7 +3396,7 @@ index 25f2599..2664707 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +771,9 @@ impl Mixer {
+@@ -728,7 +783,9 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -2936,7 +3407,7 @@ index 25f2599..2664707 100644
              }
          }
  
-@@ -832,8 +877,8 @@ impl Mixer {
+@@ -832,8 +889,8 @@ impl Mixer {
              }
  
              let (mix_type, status) = mix_logic::mix_symph_indiv(
@@ -2947,7 +3418,7 @@ index 25f2599..2664707 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +927,82 @@ impl Mixer {
+@@ -882,3 +939,82 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -3010,7 +3481,7 @@ index 25f2599..2664707 100644
 +
 +        let mut packet = vec![0u8; VOICE_PACKET_MAX];
 +        let mut buffers = MixBuffers::new(mixer.config.mix_mode);
-+        buffers.interleaved.copy_interleaved_typed(&buffers.mix);
++        buffers.mix.copy_to_slice_interleaved(&mut buffers.interleaved);
 +        mixer.buffers = Some(Box::new(buffers));
 +        let silence = MixType::MixedPcm(MONO_FRAME_SIZE);
 +        assert!(mixer.prep_packet(silence, &mut packet).unwrap() > 0);
@@ -3099,25 +3570,29 @@ index 66042fa..1a0ef35 100644
                  pool_clone.create(callback, Input::Lazy(rec), Some(seek_time), config);
              },
 diff --git a/src/driver/tasks/mixer/state.rs b/src/driver/tasks/mixer/state.rs
-index 74c0019..89ac967 100644
+index 74c0019..f9bd566 100644
 --- a/src/driver/tasks/mixer/state.rs
 +++ b/src/driver/tasks/mixer/state.rs
-@@ -5,6 +5,7 @@ use crate::{
+@@ -5,7 +5,8 @@ use crate::{
      tracks::{ReadyState, SeekRequest},
  };
  use flume::Receiver;
+-use rubato::FftFixedOut;
 +#[cfg(feature = "resample")]
- use rubato::FftFixedOut;
++use super::mix_logic::ToOutputRate;
  use std::time::Instant;
  
-@@ -57,6 +58,7 @@ pub struct PreparingInfo {
+ pub enum InputState {
+@@ -57,7 +58,8 @@ pub struct PreparingInfo {
  
  pub struct DecodeState {
      pub inner_pos: usize,
+-    pub resampler: Option<(usize, FftFixedOut<f32>, Vec<Vec<f32>>)>,
 +    #[cfg(feature = "resample")]
-     pub resampler: Option<(usize, FftFixedOut<f32>, Vec<Vec<f32>>)>,
++    pub resampler: Option<ToOutputRate>,
      pub passthrough: Passthrough,
      pub passthrough_violations: u8,
+ }
 @@ -65,7 +67,10 @@ pub struct DecodeState {
  impl DecodeState {
      pub fn reset(&mut self) {
@@ -3139,7 +3614,7 @@ index 74c0019..89ac967 100644
              passthrough: Passthrough::Inactive,
              passthrough_violations: 0,
 diff --git a/src/driver/tasks/mixer/track.rs b/src/driver/tasks/mixer/track.rs
-index d75891f..005d7f8 100644
+index d75891f..4f4eae0 100644
 --- a/src/driver/tasks/mixer/track.rs
 +++ b/src/driver/tasks/mixer/track.rs
 @@ -1,5 +1,5 @@
@@ -3157,6 +3632,65 @@ index d75891f..005d7f8 100644
 +    pub(crate) commands: mpsc::Receiver<TrackCommand>,
      pub(crate) loops: LoopState,
      pub(crate) callbacks: Callbacks,
+ }
+@@ -245,13 +245,13 @@ impl<'a> InternalTrack {
+                     Ok(MixerInputResultMessage::Seek(parsed, rec, seek_res)) => {
+                         match seek_res {
+                             Ok(pos) => {
+-                                if let Some(time_base) = parsed.decoder.codec_params().time_base {
++                                if let Some(time_base) = parsed.time_base() {
+                                     // Update track's position to match the actual timestamp the
+                                     // seek landed at.
+-                                    let new_time = time_base.calc_time(pos.actual_ts);
+-                                    let time_in_float = new_time.seconds as f64 + new_time.frac;
++                                    // Before the start counts as the start.
++                                    let new_time = time_base.calc_time_saturating(pos.actual_ts);
+                                     self.position =
+-                                        std::time::Duration::from_secs_f64(time_in_float);
++                                        Duration::from_secs_f64(new_time.as_secs_f64().max(0.0));
+ 
+                                     self.callbacks.seeked(self.position);
+                                     self.callbacks.playable();
+@@ -342,7 +342,10 @@ impl<'a> InternalTrack {
+ 
+         let backseek_needed = time < self.position;
+ 
+-        let time = Time::from(time.as_secs_f64());
++        let time = i64::try_from(time.as_secs())
++            .ok()
++            .and_then(|secs| Time::try_new(secs, time.subsec_nanos()))
++            .unwrap_or(Time::MAX);
+         let mut ts = SeekTo::Time {
+             time,
+             track_id: None,
+diff --git a/src/driver/tasks/mixer/util.rs b/src/driver/tasks/mixer/util.rs
+index 3dcb059..e21bcc4 100644
+--- a/src/driver/tasks/mixer/util.rs
++++ b/src/driver/tasks/mixer/util.rs
+@@ -1,20 +1,16 @@
+-use symphonia_core::{formats::SeekTo, units::Time};
++use symphonia_core::formats::SeekTo;
+ 
+ // SeekTo lacks Copy and Clone... somehow.
+ pub fn copy_seek_to(pos: &SeekTo) -> SeekTo {
+     match *pos {
+         SeekTo::Time { time, track_id } => SeekTo::Time { time, track_id },
+-        SeekTo::TimeStamp { ts, track_id } => SeekTo::TimeStamp { ts, track_id },
++        SeekTo::Timestamp { ts, track_id } => SeekTo::Timestamp { ts, track_id },
+     }
+ }
+ 
+ pub fn seek_to_is_zero(pos: &SeekTo) -> bool {
+     match *pos {
+-        SeekTo::Time { time, .. } =>
+-            time == Time {
+-                seconds: 0,
+-                frac: 0.0,
+-            },
+-        SeekTo::TimeStamp { ts, .. } => ts == 0,
++        SeekTo::Time { time, .. } => time.is_zero(),
++        SeekTo::Timestamp { ts, .. } => ts.is_zero(),
+     }
  }
 diff --git a/src/driver/tasks/mod.rs b/src/driver/tasks/mod.rs
 index ef04898..be87026 100644
@@ -3848,10 +4382,62 @@ index 809fb3a..2a90ee1 100644
      fn finalise(&mut self) -> Option<ConnectionInfo> {
          if self.endpoint.is_some() && self.session_id.is_some() && self.token.is_some() {
 diff --git a/src/input/adapters/cached/compressed.rs b/src/input/adapters/cached/compressed.rs
-index 81f01af..2c95542 100644
+index 81f01af..77731ff 100644
 --- a/src/input/adapters/cached/compressed.rs
 +++ b/src/input/adapters/cached/compressed.rs
-@@ -228,7 +228,7 @@ fn create_metadata(
+@@ -33,10 +33,10 @@ use streamcatcher::{
+ };
+ use symphonia_core::{
+     audio::Channels as SChannels,
+-    codecs::CodecRegistry,
++    codecs::registry::CodecRegistry,
++    formats::probe::Probe,
+     io::MediaSource,
+-    meta::{MetadataRevision, StandardTagKey, Value},
+-    probe::{Probe, ProbedMetadata},
++    meta::{Metadata as SMetadata, MetadataRevision, StandardTag},
+ };
+ use tracing::{debug, trace};
+ 
+@@ -159,7 +159,7 @@ impl Compressed {
+         // }
+ 
+         let track_info = parsed.decoder.codec_params();
+-        let chan_count = track_info.channels.map_or(2, SChannels::count);
++        let chan_count = track_info.channels.as_ref().map_or(2, SChannels::count);
+ 
+         let (channels, stereo) = if chan_count >= 2 {
+             (Channels::Stereo, true)
+@@ -173,15 +173,11 @@ impl Compressed {
+         let codec_type = parsed.decoder.codec_params().codec;
+         let encoding = config
+             .codec_registry
+-            .get_codec(codec_type)
+-            .map(|v| v.short_name.to_string());
+-
+-        let format_meta_hold = parsed.format.metadata();
+-        let format_meta = format_meta_hold.current();
++            .get_audio_decoder(codec_type)
++            .map(|v| v.codec.info.short_name.to_string());
+ 
+         let metadata = create_metadata(
+-            &mut parsed.meta,
+-            format_meta,
++            &mut parsed.format.metadata(),
+             &mut encoder,
+             chan_count as u8,
+             encoding,
+@@ -217,8 +213,7 @@ impl Compressed {
+ }
+ 
+ fn create_metadata(
+-    probe_metadata: &mut ProbedMetadata,
+-    track_metadata: Option<&MetadataRevision>,
++    metadata: &mut SMetadata<'_>,
+     opus: &mut OpusEncoder,
+     channels: u8,
+     encoding: Option<String>,
+@@ -228,7 +223,7 @@ fn create_metadata(
          tool: Tool {
              name: env!("CARGO_PKG_NAME").into(),
              version: env!("CARGO_PKG_VERSION").into(),
@@ -3860,6 +4446,372 @@ index 81f01af..2c95542 100644
              author: Some(env!("CARGO_PKG_AUTHORS").into()),
          },
      };
+@@ -274,11 +269,13 @@ fn create_metadata(
+         comments: None,
+     };
+ 
+-    if let Some(meta) = probe_metadata.get() {
+-        apply_meta_to_dca(&mut info, &mut origin, meta.current());
++    // Later revisions win: what the container says comes after what surrounds it.
++    while let Some(revision) = metadata.pop() {
++        apply_meta_to_dca(&mut info, &mut origin, &revision);
++    }
++    if let Some(revision) = metadata.current() {
++        apply_meta_to_dca(&mut info, &mut origin, revision);
+     }
+-
+-    apply_meta_to_dca(&mut info, &mut origin, track_metadata);
+ 
+     Ok(DcaMetadata {
+         dca,
+@@ -289,43 +286,20 @@ fn create_metadata(
+     })
+ }
+ 
+-fn apply_meta_to_dca(info: &mut Info, origin: &mut Origin, src_meta: Option<&MetadataRevision>) {
+-    if let Some(meta) = src_meta {
+-        for tag in meta.tags() {
+-            match tag.std_key {
+-                Some(StandardTagKey::Album) =>
+-                    if let Value::String(s) = &tag.value {
+-                        info.album = Some(s.clone());
+-                    },
+-                Some(StandardTagKey::Artist) =>
+-                    if let Value::String(s) = &tag.value {
+-                        info.artist = Some(s.clone());
+-                    },
+-                Some(StandardTagKey::Comment) =>
+-                    if let Value::String(s) = &tag.value {
+-                        info.comments = Some(s.clone());
+-                    },
+-                Some(StandardTagKey::Genre) =>
+-                    if let Value::String(s) = &tag.value {
+-                        info.genre = Some(s.clone());
+-                    },
+-                Some(StandardTagKey::TrackTitle) =>
+-                    if let Value::String(s) = &tag.value {
+-                        info.title = Some(s.clone());
+-                    },
+-                Some(StandardTagKey::Url | StandardTagKey::UrlSource) => {
+-                    if let Value::String(s) = &tag.value {
+-                        origin.url = Some(s.clone());
+-                    }
+-                },
+-                _ => {},
+-            }
+-        }
+-
+-        for _visual in meta.visuals() {
+-            // FIXME: will require MIME type inspection and Base64 conversion.
+-        }
++fn apply_meta_to_dca(info: &mut Info, origin: &mut Origin, meta: &MetadataRevision) {
++    for tag in meta.media.tags.iter().filter_map(|tag| tag.std.as_ref()) {
++        let (field, value) = match tag {
++            StandardTag::Album(s) => (&mut info.album, s),
++            StandardTag::Artist(s) => (&mut info.artist, s),
++            StandardTag::Comment(s) => (&mut info.comments, s),
++            StandardTag::Genre(s) => (&mut info.genre, s),
++            StandardTag::TrackTitle(s) => (&mut info.title, s),
++            StandardTag::Url(s) | StandardTag::UrlSource(s) => (&mut origin.url, s),
++            _ => continue,
++        };
++        *field = Some(value.to_string());
+     }
++    // FIXME: visuals will require MIME type inspection and Base64 conversion.
+ }
+ 
+ /// Transform applied inside [`Compressed`], converting a floating-point PCM
+diff --git a/src/input/adapters/cached/decompressed.rs b/src/input/adapters/cached/decompressed.rs
+index b70c34f..dfc0914 100644
+--- a/src/input/adapters/cached/decompressed.rs
++++ b/src/input/adapters/cached/decompressed.rs
+@@ -81,6 +81,7 @@ impl Decompressed {
+         let track_info = parsed.decoder.codec_params();
+         let chan_count = track_info
+             .channels
++            .as_ref()
+             .map(Channels::count)
+             .ok_or(CodecCacheError::UnknownChannelCount)?;
+         let sample_rate = SAMPLE_RATE_RAW as u32;
+diff --git a/src/input/adapters/cached/util.rs b/src/input/adapters/cached/util.rs
+index fda26ce..662b55a 100644
+--- a/src/input/adapters/cached/util.rs
++++ b/src/input/adapters/cached/util.rs
+@@ -1,17 +1,22 @@
+-use crate::{constants::*, driver::tasks::mixer::mix_logic, input::Parsed};
++use crate::{constants::*, driver::tasks::mixer::mix_logic::{self, ToOutputRate}, input::Parsed};
+ 
+ use byteorder::{LittleEndian, WriteBytesExt};
+-use rubato::{FftFixedOut, Resampler};
+ use std::{
+     io::{ErrorKind as IoErrorKind, Read, Result as IoResult, Seek, Write},
+     mem,
+     ops::Range,
+ };
+ use symphonia_core::{
+-    audio::{AudioBuffer, AudioBufferRef, Layout, Signal, SignalSpec},
+-    conv::IntoSample,
++    audio::{
++        conv::IntoSample,
++        layouts::CHANNEL_LAYOUT_STEREO,
++        sample::Sample,
++        Audio,
++        AudioBuffer,
++        AudioSpec,
++        GenericAudioBufferRef,
++    },
+     io::MediaSource,
+-    sample::Sample,
+ };
+ 
+ const SAMPLE_LEN: usize = mem::size_of::<f32>();
+@@ -34,13 +39,11 @@ pub struct ToAudioBytes {
+ }
+ 
+ struct ResampleState {
+-    /// Used to hold outputs from resampling, *ready to be used*.
+-    resampled_data: Vec<Vec<f32>>,
+-    /// The actual resampler.
+-    resampler: FftFixedOut<f32>,
++    /// The actual resampler, with its outputs, *ready to be used*.
++    resampler: ToOutputRate,
+     /// Used to hold inputs to resampler across packet boundaries.
+     scratch: AudioBuffer<f32>,
+-    /// The range of floats in `resampled_data` which have not yet
++    /// The range of floats in the output of `resampler` which have not yet
+     /// been read.
+     resample_pos: Range<usize>,
+ }
+@@ -49,50 +52,17 @@ impl ToAudioBytes {
+     pub fn new(parsed: Parsed, chan_limit: Option<usize>) -> Self {
+         let track_info = parsed.decoder.codec_params();
+         let sample_rate = track_info.sample_rate.unwrap_or(SAMPLE_RATE_RAW as u32);
+-        let maybe_layout = track_info.channel_layout;
+-        let maybe_chans = track_info.channels;
+-
+-        let chan_count = if let Some(chans) = maybe_chans {
+-            chans.count()
+-        } else if let Some(layout) = maybe_layout {
+-            match layout {
+-                Layout::Mono => 1,
+-                Layout::Stereo => 2,
+-                Layout::TwoPointOne => 3,
+-                Layout::FivePointOne => 6,
+-            }
+-        } else {
+-            2
+-        };
++        let chans = track_info.channels.clone().unwrap_or(CHANNEL_LAYOUT_STEREO);
++        let chan_count = chans.count();
+ 
+         let chan_limit = chan_limit.unwrap_or(chan_count);
+ 
+         let resample = (sample_rate != SAMPLE_RATE_RAW as u32).then(|| {
+-            let spec = if let Some(chans) = maybe_chans {
+-                SignalSpec::new(SAMPLE_RATE_RAW as u32, chans)
+-            } else if let Some(layout) = maybe_layout {
+-                SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, layout)
+-            } else {
+-                SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo)
+-            };
+-
+-            let scratch = AudioBuffer::<f32>::new(MONO_FRAME_SIZE as u64, spec);
+-
+-            // TODO: integ. error handling here.
+-            let resampler = FftFixedOut::new(
+-                sample_rate as usize,
+-                SAMPLE_RATE_RAW,
+-                RESAMPLE_OUTPUT_FRAME_SIZE,
+-                4,
+-                chan_count,
+-            )
+-            .expect("Failed to create resampler.");
+-
+-            let resampled_data = resampler.output_buffer_allocate(true);
++            let spec = AudioSpec::new(SAMPLE_RATE_RAW as u32, chans);
++            let scratch = AudioBuffer::<f32>::new(spec, MONO_FRAME_SIZE);
+ 
+             ResampleState {
+-                resampled_data,
+-                resampler,
++                resampler: ToOutputRate::new(sample_rate as usize, chan_count),
+                 scratch,
+                 resample_pos: 0..0,
+             }
+@@ -150,7 +120,7 @@ impl Read for ToAudioBytes {
+             if let Some(resample) = self.resample.as_mut() {
+                 if !buf.is_empty() && !resample.resample_pos.is_empty() {
+                     let bytes_advanced = write_resample_buffer(
+-                        &resample.resampled_data,
++                        &resample.resampler.output,
+                         buf,
+                         &mut resample.resample_pos,
+                         &mut self.interrupted_samples,
+@@ -169,8 +139,8 @@ impl Read for ToAudioBytes {
+             // Now work with new packets.
+             let source_packet = if !self.inner_pos.is_empty() {
+                 Some(self.parsed.decoder.last_decoded())
+-            } else if let Ok(pkt) = self.parsed.format.next_packet() {
+-                if pkt.track_id() != self.parsed.track_id {
++            } else if let Ok(Some(pkt)) = self.parsed.format.next_packet() {
++                if pkt.track_id != self.parsed.track_id {
+                     continue;
+                 }
+ 
+@@ -191,27 +161,19 @@ impl Read for ToAudioBytes {
+ 
+                 if let Some(resample) = self.resample.as_mut() {
+                     if resample.scratch.frames() != 0 {
+-                        let data = &mut resample.resampled_data;
+                         let resampler = &mut resample.resampler;
+                         let in_len = resample.scratch.frames();
+-                        let to_render = resampler.input_frames_next().saturating_sub(in_len);
++                        let to_render = resampler.needed().saturating_sub(in_len);
+ 
+                         if to_render != 0 {
+-                            resample.scratch.render_reserved(Some(to_render));
+-                            for plane in resample.scratch.planes_mut().planes() {
+-                                for val in &mut plane[in_len..] {
+-                                    *val = 0.0f32;
+-                                }
+-                            }
++                            resample.scratch.render_silence(Some(to_render));
+                         }
+ 
+                         // Luckily, we make use of the WHOLE input buffer here.
+-                        resampler
+-                            .process_into_buffer(resample.scratch.planes().planes(), data, None)
+-                            .unwrap();
++                        resampler.run(&mix_logic::planes(&resample.scratch, self.chan_count));
+ 
+                         // Calculate true end position using sample rate math
+-                        let ratio = (data[0].len() as f32) / (resample.scratch.frames() as f32);
++                        let ratio = (resampler.output[0].len() as f32) / (resample.scratch.frames() as f32);
+                         let out_samples = (ratio * (in_len as f32)).round() as usize;
+ 
+                         resample.scratch.clear();
+@@ -235,31 +197,26 @@ impl Read for ToAudioBytes {
+                     continue;
+                 }
+ 
+-                let needed_in_frames = resample.resampler.input_frames_next();
++                let needed_in_frames = resample.resampler.needed();
+                 let available_frames = self.inner_pos.len();
+ 
+                 let force_copy =
+                     resample.scratch.frames() != 0 || needed_in_frames > available_frames;
+ 
+-                if (!force_copy) && matches!(source_packet, AudioBufferRef::F32(_)) {
++                if (!force_copy) && matches!(source_packet, GenericAudioBufferRef::F32(_)) {
+                     // This is the only case where we can pull off a straight resample...
+                     // I.e., skip scratch.
+ 
+                     // NOTE: if let needed as if-let && {bool} is nightly only.
+-                    if let AudioBufferRef::F32(s_pkt) = source_packet {
++                    if let GenericAudioBufferRef::F32(s_pkt) = source_packet {
+                         let refs: Vec<&[f32]> = s_pkt
+-                            .planes()
+-                            .planes()
+-                            .iter()
++                            .iter_planes()
+                             .map(|s| &s[self.inner_pos.start..][..needed_in_frames])
+                             .collect();
+ 
+                         self.inner_pos.start += needed_in_frames;
+ 
+-                        resample
+-                            .resampler
+-                            .process_into_buffer(&refs, &mut resample.resampled_data, None)
+-                            .unwrap();
++                        resample.resampler.run(&refs);
+                     } else {
+                         unreachable!()
+                     }
+@@ -271,7 +228,7 @@ impl Read for ToAudioBytes {
+                     let missing_frames = needed_in_frames - old_scratch_len;
+                     let frames_to_take = available_frames.min(missing_frames);
+ 
+-                    resample.scratch.render_reserved(Some(frames_to_take));
++                    resample.scratch.render_uninit(Some(frames_to_take));
+                     mix_logic::copy_into_resampler(
+                         &source_packet,
+                         &mut resample.scratch,
+@@ -285,19 +242,14 @@ impl Read for ToAudioBytes {
+                     if resample.scratch.frames() == needed_in_frames {
+                         resample
+                             .resampler
+-                            .process_into_buffer(
+-                                resample.scratch.planes().planes(),
+-                                &mut resample.resampled_data,
+-                                None,
+-                            )
+-                            .unwrap();
++                            .run(&mix_logic::planes(&resample.scratch, self.chan_count));
+                         resample.scratch.clear();
+                     } else {
+                         continue;
+                     }
+                 }
+ 
+-                resample.resample_pos = 0..resample.resampled_data[0].len();
++                resample.resample_pos = 0..resample.resampler.output[0].len();
+             } else {
+                 // Newest packet may be used straight away: just convert format
+                 // to ensure it's f32.
+@@ -335,7 +287,7 @@ impl MediaSource for ToAudioBytes {
+ 
+ #[inline]
+ fn write_out(
+-    source: &AudioBufferRef<'_>,
++    source: &GenericAudioBufferRef<'_>,
+     target: &mut [u8],
+     source_pos: &mut Range<usize>,
+     spillover: &mut Vec<f32>,
+@@ -343,25 +295,25 @@ fn write_out(
+     num_chans: usize,
+ ) -> usize {
+     match source {
+-        AudioBufferRef::U8(v) =>
++        GenericAudioBufferRef::U8(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::U16(v) =>
++        GenericAudioBufferRef::U16(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::U24(v) =>
++        GenericAudioBufferRef::U24(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::U32(v) =>
++        GenericAudioBufferRef::U32(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::S8(v) =>
++        GenericAudioBufferRef::S8(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::S16(v) =>
++        GenericAudioBufferRef::S16(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::S24(v) =>
++        GenericAudioBufferRef::S24(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::S32(v) =>
++        GenericAudioBufferRef::S32(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::F32(v) =>
++        GenericAudioBufferRef::F32(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+-        AudioBufferRef::F64(v) =>
++        GenericAudioBufferRef::F64(v) =>
+             write_symph_buffer(v, target, source_pos, spillover, spill_range, num_chans),
+     }
+ }
+@@ -394,7 +346,7 @@ where
+         *spill_range = 0..num_chans * SAMPLE_LEN;
+     }
+ 
+-    for (i, plane) in source.planes().planes()[..num_chans].iter().enumerate() {
++    for (i, plane) in source.iter_planes().take(num_chans).enumerate() {
+         for (j, sample) in plane[source_pos.start..][..to_write].iter().enumerate() {
+             // write this into the correct slot of buf.
+             let addr = ((j * num_chans) + i) * SAMPLE_LEN;
 diff --git a/src/input/adapters/mod.rs b/src/input/adapters/mod.rs
 index 1dab4cc..51a007e 100644
 --- a/src/input/adapters/mod.rs
@@ -3870,11 +4822,478 @@ index 1dab4cc..51a007e 100644
  pub mod cached;
  mod child;
  mod raw_adapter;
+diff --git a/src/input/codecs/dca/mod.rs b/src/input/codecs/dca/mod.rs
+index 552717e..0967160 100644
+--- a/src/input/codecs/dca/mod.rs
++++ b/src/input/codecs/dca/mod.rs
+@@ -3,82 +3,125 @@ pub use self::metadata::*;
+ 
+ use crate::constants::{SAMPLE_RATE, SAMPLE_RATE_RAW};
+ 
+-use std::io::{Seek, SeekFrom};
++use std::{
++    io::{ErrorKind as IoErrorKind, Seek, SeekFrom},
++    num::NonZeroU32,
++    sync::Arc,
++};
+ use symphonia::core::{
+-    codecs::{CodecParameters, CODEC_TYPE_OPUS},
++    audio::sample::SampleFormat,
++    codecs::{
++        audio::{well_known::CODEC_ID_OPUS, AudioCodecParameters},
++        CodecParameters,
++    },
++    common::FourCc,
+     errors::{self as symph_err, Error as SymphError, Result as SymphResult, SeekErrorKind},
+-    formats::prelude::*,
+-    io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered},
+-    meta::{Metadata as SymphMetadata, MetadataBuilder, MetadataLog, StandardTagKey, Tag, Value},
+-    probe::{Descriptor, Instantiate, QueryDescriptor},
+-    sample::SampleFormat,
++    formats::{
++        prelude::*,
++        probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable},
++    },
++    io::{MediaSource, MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered},
++    meta::{
++        Metadata as SymphMetadata,
++        MetadataBuilder,
++        MetadataId,
++        MetadataInfo,
++        MetadataLog,
++        StandardTag,
++        Tag,
++    },
++};
++
++const DCA_FORMAT_INFO: FormatInfo = FormatInfo {
++    format: FormatId::new(FourCc::new(*b"DCA1")),
++    short_name: "dca",
++    long_name: "DCA[0/1] Opus Wrapper",
+ };
+ 
+-impl QueryDescriptor for DcaReader {
+-    fn query() -> &'static [Descriptor] {
++const DCA_METADATA_INFO: MetadataInfo = MetadataInfo {
++    metadata: MetadataId::new(FourCc::new(*b"DCA1")),
++    short_name: "dca",
++    long_name: "DCA1 Metadata Block",
++};
++
++/// Timestamps count samples at 48 kHz.
++const TIME_BASE: TimeBase = TimeBase::from_recip(NonZeroU32::new(SAMPLE_RATE_RAW as u32).unwrap());
++
++impl Scoreable for DcaReader<'_> {
++    fn score(_src: ScopedStream<&mut MediaSourceStream<'_>>) -> SymphResult<Score> {
++        Ok(Score::Supported(255))
++    }
++}
++
++impl ProbeableFormat<'_> for DcaReader<'_> {
++    fn try_probe_new(
++        source: MediaSourceStream<'_>,
++        options: FormatOptions,
++    ) -> SymphResult<Box<dyn FormatReader + '_>> {
++        Ok(Box::new(DcaReader::try_new(source, options)?))
++    }
++
++    fn probe_data() -> &'static [ProbeFormatData] {
+         &[symphonia_core::support_format!(
+-            "dca",
+-            "DCA[0/1] Opus Wrapper",
++            DCA_FORMAT_INFO,
+             &["dca"],
+             &[],
+             &[b"DCA1"]
+         )]
+     }
+-
+-    fn score(_context: &[u8]) -> u8 {
+-        255
+-    }
+ }
+ 
+ struct SeekAccel {
+-    frame_offsets: Vec<(TimeStamp, u64)>,
+-    seek_index_fill_rate: u16,
+-    next_ts: TimeStamp,
++    frame_offsets: Vec<(Timestamp, u64)>,
++    period: Duration,
++    next_ts: Timestamp,
+ }
+ 
+ impl SeekAccel {
+-    fn new(options: FormatOptions, first_frame_byte_pos: u64) -> Self {
+-        let per_s = options.seek_index_fill_rate;
+-        let next_ts = (per_s as u64) * (SAMPLE_RATE_RAW as u64);
++    fn new(options: &FormatOptions, first_frame_byte_pos: u64) -> Self {
++        let samples_per_ms = SAMPLE_RATE_RAW as u64 / 1000;
++        let period = Duration::new(u64::from(options.seek_index_fill_period_ms) * samples_per_ms);
++        let start = Timestamp::new(0);
+ 
+         Self {
+-            frame_offsets: vec![(0, first_frame_byte_pos)],
+-            seek_index_fill_rate: per_s,
+-            next_ts,
++            frame_offsets: vec![(start, first_frame_byte_pos)],
++            period,
++            next_ts: start.saturating_add(period),
+         }
+     }
+ 
+-    fn update(&mut self, ts: TimeStamp, pos: u64) {
++    fn update(&mut self, ts: Timestamp, pos: u64) {
+         if ts >= self.next_ts {
+-            self.next_ts += (self.seek_index_fill_rate as u64) * (SAMPLE_RATE_RAW as u64);
++            self.next_ts = self.next_ts.saturating_add(self.period);
+             self.frame_offsets.push((ts, pos));
+         }
+     }
+ 
+-    fn get_seek_pos(&self, ts: TimeStamp) -> (TimeStamp, u64) {
++    /// The last known frame at or before `ts`, which is never before the start.
++    fn get_seek_pos(&self, ts: Timestamp) -> (Timestamp, u64) {
+         let index = self.frame_offsets.partition_point(|&(o_ts, _)| o_ts <= ts) - 1;
+         self.frame_offsets[index]
+     }
+ }
+ 
+ /// [DCA\[0/1\]](https://github.com/bwmarrin/dca) Format reader for Symphonia.
+-pub struct DcaReader {
+-    source: MediaSourceStream,
+-    track: Option<Track>,
++pub struct DcaReader<'s> {
++    source: MediaSourceStream<'s>,
++    media_info: MediaInfo,
++    track: Track,
+     metas: MetadataLog,
+     seek_accel: SeekAccel,
+-    curr_ts: TimeStamp,
+-    max_ts: Option<TimeStamp>,
++    curr_ts: Timestamp,
++    max_ts: Option<Timestamp>,
+     held_packet: Option<Packet>,
+ }
+ 
+-impl FormatReader for DcaReader {
+-    fn try_new(mut source: MediaSourceStream, options: &FormatOptions) -> SymphResult<Self> {
++impl<'s> DcaReader<'s> {
++    /// Reads the header of a DCA file.
++    pub fn try_new(mut source: MediaSourceStream<'s>, options: FormatOptions) -> SymphResult<Self> {
+         // Read in the magic number to verify it's a DCA file.
+         let magic = source.read_quad_bytes()?;
+ 
+-        // FIXME: make use of the new options.enable_gapless to apply the opus coder delay.
+-
+         let read_meta = match &magic {
+             b"DCA1" => true,
+             _ if &magic[..3] == b"DCA" => {
+@@ -90,16 +133,16 @@ impl FormatReader for DcaReader {
+             },
+         };
+ 
+-        let mut codec_params = CodecParameters::new();
++        let mut codec_params = AudioCodecParameters::new();
+ 
+         codec_params
+-            .for_codec(CODEC_TYPE_OPUS)
++            .for_codec(CODEC_ID_OPUS)
+             .with_max_frames_per_packet(1)
+             .with_sample_rate(SAMPLE_RATE_RAW as u32)
+-            .with_time_base(TimeBase::new(1, SAMPLE_RATE_RAW as u32))
+             .with_sample_format(SampleFormat::F32);
+ 
+-        let mut metas = MetadataLog::default();
++        let seek_options = options.clone();
++        let mut metas = options.external_data.metadata.unwrap_or_default();
+ 
+         if read_meta {
+             let size = source.read_u32()?;
+@@ -114,43 +157,23 @@ impl FormatReader for DcaReader {
+             let metadata: DcaMetadata = serde_json::from_slice::<DcaMetadata>(&raw_json)
+                 .map_err(|_| SymphError::DecodeError("malformed DCA1 metadata block"))?;
+ 
+-            let mut revision = MetadataBuilder::new();
++            let mut revision = MetadataBuilder::new(DCA_METADATA_INFO);
+ 
+             if let Some(info) = metadata.info {
+                 if let Some(t) = info.title {
+-                    revision.add_tag(Tag::new(
+-                        Some(StandardTagKey::TrackTitle),
+-                        "title",
+-                        Value::String(t),
+-                    ));
++                    revision.add_tag(tag("title", t, StandardTag::TrackTitle));
+                 }
+                 if let Some(t) = info.album {
+-                    revision.add_tag(Tag::new(
+-                        Some(StandardTagKey::Album),
+-                        "album",
+-                        Value::String(t),
+-                    ));
++                    revision.add_tag(tag("album", t, StandardTag::Album));
+                 }
+                 if let Some(t) = info.artist {
+-                    revision.add_tag(Tag::new(
+-                        Some(StandardTagKey::Artist),
+-                        "artist",
+-                        Value::String(t),
+-                    ));
++                    revision.add_tag(tag("artist", t, StandardTag::Artist));
+                 }
+                 if let Some(t) = info.genre {
+-                    revision.add_tag(Tag::new(
+-                        Some(StandardTagKey::Genre),
+-                        "genre",
+-                        Value::String(t),
+-                    ));
++                    revision.add_tag(tag("genre", t, StandardTag::Genre));
+                 }
+                 if let Some(t) = info.comments {
+-                    revision.add_tag(Tag::new(
+-                        Some(StandardTagKey::Comment),
+-                        "comments",
+-                        Value::String(t),
+-                    ));
++                    revision.add_tag(tag("comments", t, StandardTag::Comment));
+                 }
+                 if let Some(_t) = info.cover {
+                     // TODO: Add visual, figure out MIME types.
+@@ -159,33 +182,45 @@ impl FormatReader for DcaReader {
+ 
+             if let Some(origin) = metadata.origin {
+                 if let Some(t) = origin.url {
+-                    revision.add_tag(Tag::new(Some(StandardTagKey::Url), "url", Value::String(t)));
++                    revision.add_tag(tag("url", t, StandardTag::Url));
+                 }
+             }
+ 
+-            metas.push(revision.metadata());
++            metas.push(revision.build());
+         }
+ 
+         let bytes_read = source.pos();
+ 
++        let mut track = Track::new(0);
++        track
++            .with_time_base(TIME_BASE)
++            .with_codec_params(CodecParameters::Audio(codec_params));
++
+         Ok(Self {
+             source,
+-            track: Some(Track {
+-                id: 0,
+-                language: None,
+-                codec_params,
+-            }),
++            media_info: MediaInfo::from_track(&track),
++            track,
+             metas,
+-            seek_accel: SeekAccel::new(*options, bytes_read),
+-            curr_ts: 0,
++            seek_accel: SeekAccel::new(&seek_options, bytes_read),
++            curr_ts: Timestamp::new(0),
+             max_ts: None,
+             held_packet: None,
+         })
+     }
++}
++
++fn tag(key: &str, value: String, standard: fn(Arc<String>) -> StandardTag) -> Tag {
++    let value = Arc::new(value);
++    Tag::new_from_parts(key, value.clone(), Some(standard(value)))
++}
++
++impl FormatReader for DcaReader<'_> {
++    fn format_info(&self) -> &FormatInfo {
++        &DCA_FORMAT_INFO
++    }
+ 
+-    fn cues(&self) -> &[Cue] {
+-        // No cues in DCA...
+-        &[]
++    fn media_info(&self) -> &MediaInfo {
++        &self.media_info
+     }
+ 
+     fn metadata(&mut self) -> SymphMetadata<'_> {
+@@ -195,19 +230,12 @@ impl FormatReader for DcaReader {
+     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> SymphResult<SeekedTo> {
+         let can_backseek = self.source.is_seekable();
+ 
+-        let Some(track) = &self.track else {
+-            return symph_err::seek_error(SeekErrorKind::Unseekable);
+-        };
+-
+-        let rate = track.codec_params.sample_rate;
+         let ts = match to {
+-            SeekTo::Time { time, .. } =>
+-                if let Some(rate) = rate {
+-                    TimeBase::new(1, rate).calc_timestamp(time)
+-                } else {
+-                    return symph_err::seek_error(SeekErrorKind::Unseekable);
+-                },
+-            SeekTo::TimeStamp { ts, .. } => ts,
++            SeekTo::Time { time, .. } => TIME_BASE.calc_timestamp(time),
++            SeekTo::Timestamp { ts, .. } => Some(ts),
++        };
++        let Some(ts) = ts.filter(|ts| !ts.is_negative()) else {
++            return symph_err::seek_error(SeekErrorKind::OutOfRange);
+         };
+ 
+         if let Some(max_ts) = self.max_ts {
+@@ -229,12 +257,11 @@ impl FormatReader for DcaReader {
+             self.curr_ts = accel_seek_ts;
+         }
+ 
+-        while let Ok(pkt) = self.next_packet() {
+-            let pts = pkt.ts;
+-            let dur = pkt.dur;
+-            let track_id = pkt.track_id();
++        while let Ok(Some(pkt)) = self.next_packet() {
++            let pts = pkt.pts;
++            let track_id = pkt.track_id;
+ 
+-            if (pts..pts + dur).contains(&ts) {
++            if (pts..pts.saturating_add(pkt.dur)).contains(&ts) {
+                 self.held_packet = Some(pkt);
+                 return Ok(SeekedTo {
+                     track_id,
+@@ -248,29 +275,24 @@ impl FormatReader for DcaReader {
+     }
+ 
+     fn tracks(&self) -> &[Track] {
+-        // DCA tracks can hold only one track by design.
+-        // Of course, a zero-length file is technically allowed,
+-        // in which case no track.
+-        self.track.as_slice()
+-    }
+-
+-    fn default_track(&self) -> Option<&Track> {
+-        self.track.as_ref()
++        // DCA files can hold only one track by design.
++        std::slice::from_ref(&self.track)
+     }
+ 
+-    fn next_packet(&mut self) -> SymphResult<Packet> {
++    fn next_packet(&mut self) -> SymphResult<Option<Packet>> {
+         if let Some(pkt) = self.held_packet.take() {
+-            return Ok(pkt);
++            return Ok(Some(pkt));
+         }
+ 
+         let frame_pos = self.source.pos();
+ 
+         let p_len = match self.source.read_u16() {
+             Ok(len) => len as i16,
+-            Err(eof) => {
++            Err(eof) if eof.kind() == IoErrorKind::UnexpectedEof => {
+                 self.max_ts = Some(self.curr_ts);
+-                return Err(eof.into());
++                return Ok(None);
+             },
++            Err(e) => return Err(e.into()),
+         };
+ 
+         if p_len < 0 {
+@@ -289,18 +311,22 @@ impl FormatReader for DcaReader {
+             symph_err::decode_error(
+                 "Packet was not a valid Opus packet: couldn't read sample count.",
+             )
+-        })? as u64;
++        })?;
+ 
+-        let out = Packet::new_from_boxed_slice(0, self.curr_ts, sample_ct, buf);
++        let dur = Duration::new(sample_ct as u64);
++        let out = Packet::new(self.track.id, self.curr_ts, dur, buf);
+ 
+         self.seek_accel.update(self.curr_ts, frame_pos);
+ 
+-        self.curr_ts += sample_ct;
++        self.curr_ts = self.curr_ts.saturating_add(dur);
+ 
+-        Ok(out)
++        Ok(Some(out))
+     }
+ 
+-    fn into_inner(self: Box<Self>) -> MediaSourceStream {
++    fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
++    where
++        Self: 's,
++    {
+         self.source
+     }
+ }
+diff --git a/src/input/codecs/mod.rs b/src/input/codecs/mod.rs
+index 1801fbd..61c627c 100644
+--- a/src/input/codecs/mod.rs
++++ b/src/input/codecs/mod.rs
+@@ -8,7 +8,7 @@ use std::sync::OnceLock;
+ 
+ pub use self::{dca::DcaReader, opus::OpusDecoder, raw::*};
+ use symphonia::{
+-    core::{codecs::CodecRegistry, probe::Probe},
++    core::{codecs::registry::CodecRegistry, formats::probe::Probe},
+     default::*,
+ };
+ 
+@@ -18,7 +18,7 @@ pub fn get_codec_registry() -> &'static CodecRegistry {
+     CODEC_REGISTRY.get_or_init(|| {
+         let mut registry = CodecRegistry::new();
+         register_enabled_codecs(&mut registry);
+-        registry.register_all::<OpusDecoder>();
++        registry.register_audio_decoder::<OpusDecoder>();
+         registry
+     })
+ }
+@@ -28,8 +28,8 @@ pub fn get_probe() -> &'static Probe {
+     static PROBE: OnceLock<Probe> = OnceLock::new();
+     PROBE.get_or_init(|| {
+         let mut probe = Probe::default();
+-        probe.register_all::<DcaReader>();
+-        probe.register_all::<RawReader>();
++        probe.register_format::<DcaReader<'_>>();
++        probe.register_format::<RawReader<'_>>();
+         register_enabled_formats(&mut probe);
+         probe
+     })
 diff --git a/src/input/codecs/opus.rs b/src/input/codecs/opus.rs
-index cf2c11b..7ac6a31 100644
+index cf2c11b..54d67c7 100644
 --- a/src/input/codecs/opus.rs
 +++ b/src/input/codecs/opus.rs
-@@ -15,8 +15,11 @@ use symphonia_core::{
+@@ -1,23 +1,36 @@
+ use crate::constants::*;
+ use opus2::{Channels, Decoder as Opus2Decoder, ErrorCode};
+ use symphonia_core::{
+-    audio::{AsAudioBufferRef, AudioBuffer, AudioBufferRef, Layout, Signal, SignalSpec},
++    audio::{
++        layouts::CHANNEL_LAYOUT_STEREO,
++        AsGenericAudioBufferRef,
++        AudioBuffer,
++        AudioMut,
++        AudioSpec,
++        GenericAudioBufferRef,
++    },
+     codecs::{
+-        CodecDescriptor,
+-        CodecParameters,
+-        Decoder,
+-        DecoderOptions,
+-        FinalizeResult,
+-        CODEC_TYPE_OPUS,
++        audio::{
++            well_known::CODEC_ID_OPUS,
++            AudioCodecParameters,
++            AudioDecoder,
++            AudioDecoderOptions,
++            FinalizeResult,
++        },
++        registry::{RegisterableAudioDecoder, SupportedAudioCodec},
++        CodecInfo,
+     },
+     errors::{decode_error, Result as SymphResult},
+-    formats::Packet,
++    packet::PacketRef,
  };
  
  /// Opus decoder for symphonia, based on libopus v1.5 (via [`opus2`]).
@@ -3883,14 +5302,30 @@ index cf2c11b..7ac6a31 100644
 +/// that only passes through never does.
  pub struct OpusDecoder {
 -    inner: Opus2Decoder,
+-    params: CodecParameters,
 +    inner: Option<Opus2Decoder>,
-     params: CodecParameters,
++    params: AudioCodecParameters,
      buf: AudioBuffer<f32>,
      rawbuf: Vec<f32>,
-@@ -33,15 +36,30 @@ unsafe impl Sync for OpusDecoder {}
+ }
+@@ -32,16 +45,40 @@ pub struct OpusDecoder {
+ unsafe impl Sync for OpusDecoder {}
  
  impl OpusDecoder {
-     fn decode_inner(&mut self, packet: &Packet) -> SymphResult<()> {
+-    fn decode_inner(&mut self, packet: &Packet) -> SymphResult<()> {
++    fn new(params: &AudioCodecParameters) -> Self {
++        let mut params = params.clone();
++        params.with_sample_rate(SAMPLE_RATE_RAW as u32);
++
++        Self {
++            inner: None,
++            params,
++            buf: AudioBuffer::default(),
++            rawbuf: Vec::new(),
++        }
++    }
++
++    fn decode_inner(&mut self, packet: &PacketRef<'_>) -> SymphResult<()> {
 +        let inner = if let Some(inner) = &mut self.inner {
 +            inner
 +        } else {
@@ -3902,15 +5337,13 @@ index cf2c11b..7ac6a31 100644
 +                },
 +            };
 +            self.rawbuf = vec![0.0f32; STEREO_FRAME_SIZE];
-+            self.buf = AudioBuffer::new(
-+                MONO_FRAME_SIZE as u64,
-+                SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo),
-+            );
++            self.buf = AudioBuffer::new(stereo(), MONO_FRAME_SIZE);
 +            self.inner.insert(decoder)
 +        };
 +
          let s_ct = loop {
-             if packet.buf().len() > i32::MAX as usize {
+-            if packet.buf().len() > i32::MAX as usize {
++            if packet.data.len() > i32::MAX as usize {
                  return decode_error("Opus packet was too large (greater than i32::MAX bytes).");
              }
  
@@ -3918,34 +5351,100 @@ index cf2c11b..7ac6a31 100644
 -                .inner
 -                .decode_float(packet.buf(), &mut self.rawbuf, false)
 -            {
-+            match inner.decode_float(packet.buf(), &mut self.rawbuf, false) {
++            match inner.decode_float(packet.data, &mut self.rawbuf, false) {
                  Ok(v) => break v,
                  Err(e) if e.code() == ErrorCode::BufferTooSmall => {
                      // double the buffer size
-@@ -81,19 +99,14 @@ impl OpusDecoder {
+@@ -52,10 +89,7 @@ impl OpusDecoder {
+                     }
  
- impl Decoder for OpusDecoder {
-     fn try_new(params: &CodecParameters, _options: &DecoderOptions) -> SymphResult<Self> {
+                     self.rawbuf.resize(new_size, 0.0);
+-                    self.buf = AudioBuffer::new(
+-                        self.rawbuf.len() as u64 / 2,
+-                        SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo),
+-                    );
++                    self.buf = AudioBuffer::new(stereo(), self.rawbuf.len() / 2);
+                 },
+                 Err(e) => {
+                     tracing::error!("Opus decode error: {:?}", e);
+@@ -65,12 +99,12 @@ impl OpusDecoder {
+         };
+ 
+         self.buf.clear();
+-        self.buf.render_reserved(Some(s_ct));
++        self.buf.render_uninit(Some(s_ct));
+ 
+         // Forcibly assuming stereo, for now.
+-        for ch in 0..2 {
++        for (ch, plane) in self.buf.iter_planes_mut().enumerate() {
+             let iter = self.rawbuf.chunks_exact(2).map(|chunk| chunk[ch]);
+-            for (tgt, src) in self.buf.chan_mut(ch).iter_mut().zip(iter) {
++            for (tgt, src) in plane.iter_mut().zip(iter) {
+                 *tgt = src;
+             }
+         }
+@@ -79,65 +113,83 @@ impl OpusDecoder {
+     }
+ }
+ 
+-impl Decoder for OpusDecoder {
+-    fn try_new(params: &CodecParameters, _options: &DecoderOptions) -> SymphResult<Self> {
 -        let inner = Opus2Decoder::new(SAMPLE_RATE, Channels::Stereo).unwrap();
 -
-         let mut params = params.clone();
-         params.with_sample_rate(SAMPLE_RATE_RAW as u32);
+-        let mut params = params.clone();
+-        params.with_sample_rate(SAMPLE_RATE_RAW as u32);
++fn stereo() -> AudioSpec {
++    AudioSpec::new(SAMPLE_RATE_RAW as u32, CHANNEL_LAYOUT_STEREO)
++}
  
-         Ok(Self {
+-        Ok(Self {
 -            inner,
-+            inner: None,
-             params,
+-            params,
 -            buf: AudioBuffer::new(
 -                MONO_FRAME_SIZE as u64,
 -                SignalSpec::new_with_layout(SAMPLE_RATE_RAW as u32, Layout::Stereo),
 -            ),
 -            rawbuf: vec![0.0f32; STEREO_FRAME_SIZE],
-+            buf: AudioBuffer::unused(),
-+            rawbuf: Vec::new(),
-         })
+-        })
++impl RegisterableAudioDecoder for OpusDecoder {
++    fn try_registry_new(
++        params: &AudioCodecParameters,
++        _options: &AudioDecoderOptions,
++    ) -> SymphResult<Box<dyn AudioDecoder>> {
++        Ok(Box::new(Self::new(params)))
      }
  
-@@ -119,7 +132,9 @@ impl Decoder for OpusDecoder {
+-    fn supported_codecs() -> &'static [CodecDescriptor] {
+-        &[symphonia_core::support_codec!(
+-            CODEC_TYPE_OPUS,
++    fn supported_codecs() -> &'static [SupportedAudioCodec] {
++        &[symphonia_core::support_audio_codec!(
++            CODEC_ID_OPUS,
+             "opus",
+             "libopus (1.5+, opus2)"
+         )]
+     }
++}
++
++impl AudioDecoder for OpusDecoder {
++    fn codec_info(&self) -> &CodecInfo {
++        &Self::supported_codecs()[0].info
++    }
+ 
+-    fn codec_params(&self) -> &CodecParameters {
++    fn codec_params(&self) -> &AudioCodecParameters {
+         &self.params
+     }
+ 
+-    fn decode(&mut self, packet: &Packet) -> SymphResult<AudioBufferRef<'_>> {
++    fn decode_ref(&mut self, packet: &PacketRef<'_>) -> SymphResult<GenericAudioBufferRef<'_>> {
+         if let Err(e) = self.decode_inner(packet) {
+             self.buf.clear();
+             Err(e)
+         } else {
+-            Ok(self.buf.as_audio_buffer_ref())
++            Ok(self.buf.as_generic_audio_buffer_ref())
+         }
      }
  
      fn reset(&mut self) {
@@ -3956,7 +5455,15 @@ index cf2c11b..7ac6a31 100644
      }
  
      fn finalize(&mut self) -> FinalizeResult {
-@@ -133,11 +148,27 @@ impl Decoder for OpusDecoder {
+         FinalizeResult::default()
+     }
+ 
+-    fn last_decoded(&self) -> AudioBufferRef<'_> {
+-        self.buf.as_audio_buffer_ref()
++    fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
++        self.buf.as_generic_audio_buffer_ref()
+     }
+ }
  
  #[cfg(test)]
  mod tests {
@@ -3968,22 +5475,301 @@ index cf2c11b..7ac6a31 100644
  
 +    #[test]
 +    fn memory_is_taken_for_the_first_packet() {
-+        let mut params = CodecParameters::new();
-+        params.for_codec(CODEC_TYPE_OPUS);
-+        let mut decoder = OpusDecoder::try_new(&params, &DecoderOptions::default()).unwrap();
++        let mut params = AudioCodecParameters::new();
++        params.for_codec(CODEC_ID_OPUS);
++        let mut decoder = OpusDecoder::new(&params);
 +        decoder.reset();
 +        assert!(decoder.inner.is_none() && decoder.rawbuf.is_empty());
 +        assert_eq!(decoder.last_decoded().frames(), 0);
 +
-+        let packet = Packet::new_from_slice(0, 0, 0, &SILENT_FRAME);
-+        let audio = decoder.decode(&packet).unwrap();
++        let packet = PacketRef::new(0, 0.into(), 0u32.into(), &SILENT_FRAME);
++        let audio = decoder.decode_ref(&packet).unwrap();
 +        assert_eq!(audio.frames(), MONO_FRAME_SIZE);
-+        assert_eq!(audio.spec().rate, SAMPLE_RATE_RAW as u32);
++        assert_eq!(audio.spec().rate(), SAMPLE_RATE_RAW as u32);
 +    }
 +
      // NOTE: this covers youtube audio in a non-copyright-violating way, since
      // those depend on an HttpRequest internally anyhow.
      #[tokio::test]
+diff --git a/src/input/codecs/raw.rs b/src/input/codecs/raw.rs
+index 987d096..71075bb 100644
+--- a/src/input/codecs/raw.rs
++++ b/src/input/codecs/raw.rs
+@@ -1,28 +1,51 @@
+ use std::io::{Seek, SeekFrom};
+ use symphonia::core::{
+-    audio::Channels,
+-    codecs::{CodecParameters, CODEC_TYPE_PCM_F32LE},
++    audio::{
++        layouts::{CHANNEL_LAYOUT_MONO, CHANNEL_LAYOUT_STEREO},
++        sample::SampleFormat,
++    },
++    codecs::{
++        audio::{well_known::CODEC_ID_PCM_F32LE, AudioCodecParameters},
++        CodecParameters,
++    },
++    common::FourCc,
+     errors::{self as symph_err, Result as SymphResult, SeekErrorKind},
+-    formats::prelude::*,
+-    io::{MediaSource, MediaSourceStream, ReadBytes, SeekBuffered},
++    formats::{
++        prelude::*,
++        probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable},
++    },
++    io::{MediaSource, MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered},
+     meta::{Metadata as SymphMetadata, MetadataLog},
+-    probe::{Descriptor, Instantiate, QueryDescriptor},
+ };
+ 
+-impl QueryDescriptor for RawReader {
+-    fn query() -> &'static [Descriptor] {
++const RAW_FORMAT_INFO: FormatInfo = FormatInfo {
++    format: FormatId::new(FourCc::new(*b"SbRw")),
++    short_name: "raw",
++    long_name: "Raw arbitrary-length f32 audio container.",
++};
++
++impl Scoreable for RawReader<'_> {
++    fn score(_src: ScopedStream<&mut MediaSourceStream<'_>>) -> SymphResult<Score> {
++        Ok(Score::Supported(255))
++    }
++}
++
++impl ProbeableFormat<'_> for RawReader<'_> {
++    fn try_probe_new(
++        source: MediaSourceStream<'_>,
++        options: FormatOptions,
++    ) -> SymphResult<Box<dyn FormatReader + '_>> {
++        Ok(Box::new(RawReader::try_new(source, options)?))
++    }
++
++    fn probe_data() -> &'static [ProbeFormatData] {
+         &[symphonia_core::support_format!(
+-            "raw",
+-            "Raw arbitrary-length f32 audio container.",
++            RAW_FORMAT_INFO,
+             &["rawf32"],
+             &[],
+             &[b"SbirdRaw"]
+         )]
+     }
+-
+-    fn score(_context: &[u8]) -> u8 {
+-        255
+-    }
+ }
+ 
+ /// Symphonia support for a simple container for raw f32-PCM data of unknown duration.
+@@ -33,16 +56,19 @@ impl QueryDescriptor for RawReader {
+ /// * the channel count, as a little-endian `u32`.
+ ///
+ /// The remainder of the file is interleaved little-endian `f32` samples.
+-pub struct RawReader {
+-    source: MediaSourceStream,
++pub struct RawReader<'s> {
++    source: MediaSourceStream<'s>,
++    media_info: MediaInfo,
+     track: Track,
++    sample_rate: u32,
++    chan_count: usize,
+     meta: MetadataLog,
+-    curr_ts: TimeStamp,
+-    max_ts: Option<TimeStamp>,
++    curr_ts: Timestamp,
+ }
+ 
+-impl FormatReader for RawReader {
+-    fn try_new(mut source: MediaSourceStream, _options: &FormatOptions) -> SymphResult<Self> {
++impl<'s> RawReader<'s> {
++    /// Reads the header of a raw file.
++    pub fn try_new(mut source: MediaSourceStream<'s>, options: FormatOptions) -> SymphResult<Self> {
+         let mut magic = [0u8; 8];
+         ReadBytes::read_buf_exact(&mut source, &mut magic[..])?;
+ 
+@@ -55,41 +81,53 @@ impl FormatReader for RawReader {
+         let n_chans = source.read_u32()?;
+ 
+         let chans = match n_chans {
+-            1 => Channels::FRONT_LEFT,
+-            2 => Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
++            1 => CHANNEL_LAYOUT_MONO,
++            2 => CHANNEL_LAYOUT_STEREO,
+             _ =>
+                 return symph_err::decode_error(
+                     "rawf32: channel layout is not stereo or mono for fmt_pcm",
+                 ),
+         };
+ 
+-        let mut codec_params = CodecParameters::new();
++        let Some(time_base) = TimeBase::try_from_recip(sample_rate) else {
++            return symph_err::decode_error("rawf32: the sample rate is zero");
++        };
++
++        let mut codec_params = AudioCodecParameters::new();
+ 
+         codec_params
+-            .for_codec(CODEC_TYPE_PCM_F32LE)
++            .for_codec(CODEC_ID_PCM_F32LE)
+             .with_bits_per_coded_sample((std::mem::size_of::<f32>() as u32) * 8)
+             .with_bits_per_sample((std::mem::size_of::<f32>() as u32) * 8)
+             .with_sample_rate(sample_rate)
+-            .with_time_base(TimeBase::new(1, sample_rate))
+-            .with_sample_format(symphonia_core::sample::SampleFormat::F32)
++            .with_sample_format(SampleFormat::F32)
+             .with_max_frames_per_packet(sample_rate as u64 / 50)
+             .with_channels(chans);
+ 
++        let mut track = Track::new(0);
++        track
++            .with_time_base(time_base)
++            .with_codec_params(CodecParameters::Audio(codec_params));
++
+         Ok(Self {
+             source,
+-            track: Track {
+-                id: 0,
+-                language: None,
+-                codec_params,
+-            },
+-            meta: MetadataLog::default(),
+-            curr_ts: 0,
+-            max_ts: None,
++            media_info: MediaInfo::from_track(&track),
++            track,
++            sample_rate,
++            chan_count: n_chans as usize,
++            meta: options.external_data.metadata.unwrap_or_default(),
++            curr_ts: Timestamp::new(0),
+         })
+     }
++}
+ 
+-    fn cues(&self) -> &[Cue] {
+-        &[]
++impl FormatReader for RawReader<'_> {
++    fn format_info(&self) -> &FormatInfo {
++        &RAW_FORMAT_INFO
++    }
++
++    fn media_info(&self) -> &MediaInfo {
++        &self.media_info
+     }
+ 
+     fn metadata(&mut self) -> SymphMetadata<'_> {
+@@ -99,23 +137,16 @@ impl FormatReader for RawReader {
+     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> SymphResult<SeekedTo> {
+         let can_backseek = self.source.is_seekable();
+ 
+-        let track = &self.track;
+-        let rate = track.codec_params.sample_rate;
+         let ts = match to {
+-            SeekTo::Time { time, .. } =>
+-                if let Some(rate) = rate {
+-                    TimeBase::new(1, rate).calc_timestamp(time)
+-                } else {
+-                    return symph_err::seek_error(SeekErrorKind::Unseekable);
+-                },
+-            SeekTo::TimeStamp { ts, .. } => ts,
++            SeekTo::Time { time, .. } => self
++                .track
++                .time_base
++                .and_then(|time_base| time_base.calc_timestamp(time)),
++            SeekTo::Timestamp { ts, .. } => Some(ts),
++        };
++        let Some((ts, frame)) = ts.and_then(|ts| Some((ts, u64::try_from(ts.get()).ok()?))) else {
++            return symph_err::seek_error(SeekErrorKind::OutOfRange);
+         };
+-
+-        if let Some(max_ts) = self.max_ts {
+-            if ts > max_ts {
+-                return symph_err::seek_error(SeekErrorKind::OutOfRange);
+-            }
+-        }
+ 
+         let backseek_needed = self.curr_ts > ts;
+ 
+@@ -123,19 +154,19 @@ impl FormatReader for RawReader {
+             return symph_err::seek_error(SeekErrorKind::ForwardOnly);
+         }
+ 
+-        let chan_count = track
+-            .codec_params
+-            .channels
+-            .expect("Channel count is built into format.")
+-            .count() as u64;
+-
+-        let seek_pos = 16 + (std::mem::size_of::<f32>() as u64) * (ts * chan_count);
++        let sample_unit = (std::mem::size_of::<f32>() * self.chan_count) as u64;
++        let seek_pos = frame
++            .checked_mul(sample_unit)
++            .and_then(|pos| pos.checked_add(16));
++        let Some(seek_pos) = seek_pos else {
++            return symph_err::seek_error(SeekErrorKind::OutOfRange);
++        };
+ 
+         self.source.seek(SeekFrom::Start(seek_pos))?;
+         self.curr_ts = ts;
+ 
+         Ok(SeekedTo {
+-            track_id: track.id,
++            track_id: self.track.id,
+             required_ts: ts,
+             actual_ts: ts,
+         })
+@@ -145,37 +176,29 @@ impl FormatReader for RawReader {
+         std::slice::from_ref(&self.track)
+     }
+ 
+-    fn default_track(&self) -> Option<&Track> {
+-        Some(&self.track)
+-    }
+-
+-    fn next_packet(&mut self) -> SymphResult<Packet> {
+-        let track = &self.track;
+-        let rate = track
+-            .codec_params
+-            .sample_rate
+-            .expect("Sample rate is built into format.") as usize;
+-
+-        let chan_count = track
+-            .codec_params
+-            .channels
+-            .expect("Channel count is built into format.")
+-            .count();
+-
+-        let sample_unit = std::mem::size_of::<f32>() * chan_count;
++    fn next_packet(&mut self) -> SymphResult<Option<Packet>> {
++        let sample_unit = std::mem::size_of::<f32>() * self.chan_count;
+ 
+         // Aim for 20ms (50Hz).
+-        let buf = self.source.read_boxed_slice((rate / 50) * sample_unit)?;
++        let buf = self
++            .source
++            .read_boxed_slice((self.sample_rate as usize / 50) * sample_unit)?;
++        if buf.is_empty() {
++            return Ok(None);
++        }
+ 
+-        let sample_ct = (buf.len() / sample_unit) as u64;
+-        let out = Packet::new_from_boxed_slice(0, self.curr_ts, sample_ct, buf);
++        let dur = Duration::new((buf.len() / sample_unit) as u64);
++        let out = Packet::new(self.track.id, self.curr_ts, dur, buf);
+ 
+-        self.curr_ts += sample_ct;
++        self.curr_ts = self.curr_ts.saturating_add(dur);
+ 
+-        Ok(out)
++        Ok(Some(out))
+     }
+ 
+-    fn into_inner(self: Box<Self>) -> MediaSourceStream {
++    fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
++    where
++        Self: 's,
++    {
+         self.source
+     }
+ }
 diff --git a/src/input/error.rs b/src/input/error.rs
 index 7c91e81..485d3a1 100644
 --- a/src/input/error.rs
@@ -4026,8 +5812,97 @@ index ea2a667..1c3699d 100644
 +        state.position.abs_diff(target_time) < Duration::from_millis(100)
      );
  }
+diff --git a/src/input/live_input.rs b/src/input/live_input.rs
+index e71c11d..ba1f71d 100644
+--- a/src/input/live_input.rs
++++ b/src/input/live_input.rs
+@@ -1,12 +1,16 @@
+ use super::{AudioStream, Metadata, MetadataError, Parsed};
+ 
+ use symphonia_core::{
+-    codecs::{CodecRegistry, DecoderOptions},
++    codecs::{audio::AudioDecoderOptions, registry::CodecRegistry},
+     errors::Error as SymphError,
+-    formats::FormatOptions,
++    formats::{
++        probe::{Hint, Probe},
++        FormatOptions,
++        Track,
++        TrackType,
++    },
+     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
+     meta::MetadataOptions,
+-    probe::{Hint, Probe},
+ };
+ 
+ /// An initialised audio source.
+@@ -19,7 +23,7 @@ pub enum LiveInput {
+     /// An unread, raw file stream.
+     Raw(AudioStream<Box<dyn MediaSource>>),
+     /// An unread file which has been wrapped with a large read-ahead buffer.
+-    Wrapped(AudioStream<MediaSourceStream>),
++    Wrapped(AudioStream<MediaSourceStream<'static>>),
+     /// An audio file which has had its headers parsed and decoder state built.
+     Parsed(Parsed),
+ }
+@@ -53,34 +57,27 @@ impl LiveInput {
+             let input = w.input;
+             let supports_backseek = input.is_seekable();
+ 
+-            let probe_data = probe.format(
++            let format = probe.probe(
+                 // Hint is ignored
+                 &Hint::new(),
+                 input,
+-                &FormatOptions::default(),
+-                &MetadataOptions::default(),
++                FormatOptions::default(),
++                MetadataOptions::default(),
+             )?;
+-            let format = probe_data.format;
+-            let meta = probe_data.metadata;
+ 
+             // if default track exists, try to make a decoder
+             // if that fails, linear scan and take first that succeeds
++            let decoder_of = |track: &Track| {
++                let params = track.codec_params.as_ref()?.audio()?;
++                codecs
++                    .make_audio_decoder(params, &AudioDecoderOptions::default())
++                    .ok()
++                    .map(|d| (d, track.id))
++            };
+             let decoder = format
+-                .default_track()
+-                .and_then(|track| {
+-                    codecs
+-                        .make(&track.codec_params, &DecoderOptions::default())
+-                        .ok()
+-                        .map(|d| (d, track.id))
+-                })
+-                .or_else(|| {
+-                    format.tracks().iter().find_map(|track| {
+-                        codecs
+-                            .make(&track.codec_params, &DecoderOptions::default())
+-                            .ok()
+-                            .map(|d| (d, track.id))
+-                    })
+-                });
++                .default_track(TrackType::Audio)
++                .and_then(decoder_of)
++                .or_else(|| format.tracks().iter().find_map(decoder_of));
+ 
+             // No tracks is a playout error, a bad default track is also possible.
+             // These are probably malformed? We could go best-effort, and fall back to tracks[0]
+@@ -92,7 +89,6 @@ impl LiveInput {
+                 format,
+                 decoder,
+                 track_id,
+-                meta,
+                 supports_backseek,
+             };
+ 
 diff --git a/src/input/metadata/mod.rs b/src/input/metadata/mod.rs
-index 6501980..36f218f 100644
+index 6501980..6362e17 100644
 --- a/src/input/metadata/mod.rs
 +++ b/src/input/metadata/mod.rs
 @@ -1,9 +1,11 @@
@@ -4036,7 +5911,8 @@ index 6501980..36f218f 100644
 +#[cfg(feature = "ffprobe")]
  use crate::error::JsonError;
  use std::time::Duration;
- use symphonia_core::{meta::Metadata as ContainerMetadata, probe::ProbedMetadata};
+-use symphonia_core::{meta::Metadata as ContainerMetadata, probe::ProbedMetadata};
++use symphonia_core::meta::Metadata as ContainerMetadata;
  
 +#[cfg(feature = "ffprobe")]
  pub(crate) mod ffprobe;
@@ -4050,6 +5926,27 @@ index 6501980..36f218f 100644
      pub fn from_ffprobe_json(value: &mut [u8]) -> Result<Self, JsonError> {
          let output: ffprobe::Output = serde_json::from_slice(value)?;
  
+@@ -95,18 +98,14 @@ impl AuxMetadata {
+ /// [`TrackHandle::action`]: crate::tracks::TrackHandle::action
+ /// [`View`]: crate::tracks::View
+ pub struct Metadata<'a> {
+-    /// Metadata found while probing for the format of an [`Input`] (e.g., ID3 tags).
+-    ///
+-    /// [`Input`]: crate::input::Input
+-    pub probe: &'a mut ProbedMetadata,
+-    /// Metadata found inside the format/container of an audio stream.
++    /// Metadata found inside the format/container of an audio stream, after what was found
++    /// while probing for the format (e.g., ID3 tags).
+     pub format: ContainerMetadata<'a>,
+ }
+ 
+ impl<'a> From<&'a mut Parsed> for Metadata<'a> {
+     fn from(val: &'a mut Parsed) -> Self {
+         Metadata {
+-            probe: &mut val.meta,
+             format: val.format.metadata(),
+         }
+     }
 diff --git a/src/input/metadata/ytdl.rs b/src/input/metadata/ytdl.rs
 index 3a43bde..08c8212 100644
 --- a/src/input/metadata/ytdl.rs
@@ -4064,7 +5961,7 @@ index 3a43bde..08c8212 100644
  pub struct Output {
      /// The main artist.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4f68264..ba390e9 100644
+index 4f68264..8d64cda 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -12,21 +12,23 @@
@@ -4107,6 +6004,15 @@ index 4f68264..ba390e9 100644
  //! [`OpusDecoder`]: codecs::OpusDecoder
  //! [`DcaReader`]: codecs::DcaReader
  //! [`RawReader`]: codecs::RawReader
+@@ -78,7 +78,7 @@ pub use self::{
+ pub use symphonia_core as core;
+ 
+ use std::{error::Error, io::Cursor};
+-use symphonia_core::{codecs::CodecRegistry, probe::Probe};
++use symphonia_core::{codecs::registry::CodecRegistry, formats::probe::Probe};
+ use tokio::runtime::Handle as TokioHandle;
+ 
+ /// An audio source, which can be live or lazily initialised.
 @@ -86,16 +86,21 @@ use tokio::runtime::Handle as TokioHandle;
  /// This can be created from a wide variety of sources:
  /// * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
@@ -4149,6 +6055,75 @@ index 4f68264..ba390e9 100644
  ///
  /// // Once we pass an `Input` to the `Driver`, we can only remotely control it via
  /// // a `TrackHandle`.
+@@ -151,18 +156,15 @@ use tokio::runtime::Handle as TokioHandle;
+ ///     .expect("WAV support is included, and this file is good!");
+ ///
+ /// // Symphonia's metadata can be difficult to use: prefer `AuxMetadata` when you can!
+-/// use symphonia_core::meta::{StandardTagKey, Value};
+-/// let mut metadata = in_memory_input.metadata();
+-/// let meta = metadata.as_mut().unwrap();
+-/// let mut probed = meta.probe.get().unwrap();
++/// use symphonia_core::meta::StandardTag;
++/// let mut metadata = in_memory_input.metadata().unwrap();
++/// let tags = &metadata.format.current().unwrap().media.tags;
+ ///
+-/// let track_name = probed
+-///     .current().unwrap()
+-///     .tags().iter().filter(|v| v.std_key == Some(StandardTagKey::TrackTitle))
+-///     .next().unwrap();
+-/// if let Value::String(s) = &track_name.value {
+-///     assert_eq!(s, "Ting!");
+-/// } else { panic!() };
++/// let title = tags.iter().find_map(|tag| match &tag.std {
++///     Some(StandardTag::TrackTitle(title)) => Some(title.as_str()),
++///     _ => None,
++/// });
++/// assert_eq!(title, Some("Ting!"));
+ ///
+ /// // ...and these are played like any other input.
+ /// let handle = driver.play_input(in_memory_input);
+diff --git a/src/input/parsed.rs b/src/input/parsed.rs
+index 6ae1627..b088e03 100644
+--- a/src/input/parsed.rs
++++ b/src/input/parsed.rs
+@@ -1,4 +1,4 @@
+-use symphonia_core::{codecs::Decoder, formats::FormatReader, probe::ProbedMetadata};
++use symphonia_core::{codecs::audio::AudioDecoder, formats::FormatReader, units::TimeBase};
+ 
+ /// An audio file which has had its headers parsed and decoder state built.
+ pub struct Parsed {
+@@ -10,22 +10,24 @@ pub struct Parsed {
+     pub format: Box<dyn FormatReader>,
+ 
+     /// Decoder state for the chosen track.
+-    pub decoder: Box<dyn Decoder>,
++    pub decoder: Box<dyn AudioDecoder>,
+ 
+     /// The chosen track's ID.
+     ///
+     /// This is required to identify the correct packet stream inside the container.
+     pub track_id: u32,
+ 
+-    /// Metadata extracted by symphonia while detecting a file's format.
+-    ///
+-    /// Typically, this detects metadata *outside* the file's core format (i.e.,
+-    /// ID3 tags in MP3 and WAV files).
+-    pub meta: ProbedMetadata,
+-
+     /// Whether the contained format supports arbitrary seeking.
+     ///
+     /// If set to false, Songbird will attempt to recreate the input if
+     /// it must seek backwards.
+     pub supports_backseek: bool,
+ }
++
++impl Parsed {
++    /// The unit of the chosen track's timestamps.
++    pub(crate) fn time_base(&self) -> Option<TimeBase> {
++        let mut tracks = self.format.tracks().iter();
++        tracks.find(|track| track.id == self.track_id)?.time_base
++    }
++}
 diff --git a/src/input/sources/mod.rs b/src/input/sources/mod.rs
 index 4f94c5b..929c078 100644
 --- a/src/input/sources/mod.rs
@@ -4200,6 +6175,16 @@ index 6984ef0..5a9be3e 100644
      #[ntest::timeout(20_000)]
      async fn ytdl_search_3() {
          let mut ytdl = YoutubeDl::new_search(Client::new(), "test");
+diff --git a/src/lib.rs b/src/lib.rs
+index d742e69..222a23b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,5 @@
++// Channels carry handles of other channels, which nests their types deeply.
++#![recursion_limit = "256"]
+ #![doc(
+     html_logo_url = "https://raw.githubusercontent.com/serenity-rs/songbird/current/songbird.png",
+     html_favicon_url = "https://raw.githubusercontent.com/serenity-rs/songbird/current/songbird-ico.png"
 diff --git a/src/manager.rs b/src/manager.rs
 index 9f37b7e..e489cbe 100644
 --- a/src/manager.rs

@@ -983,7 +983,7 @@ mod test {
     async fn a_command_is_heard_in_the_next_packet() {
         let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         listener
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(TIMESTEP_LENGTH))
             .unwrap();
         let (mut mixer, track) = Mixer::test_with_float_unending(Handle::current(), false);
         mixer.0.config = Arc::new(crate::Config::default());
@@ -992,7 +992,7 @@ mod test {
         conn.dave_protocol_version
             .store(0, std::sync::atomic::Ordering::Relaxed);
 
-        let MockScheduler { core, tx, .. } = MockScheduler::new(None);
+        let MockScheduler { core, tx, rx, .. } = MockScheduler::new(None);
         let worker = running(core);
         let parked = ParkedMixer {
             mixer: Box::new(mixer.0),
@@ -1008,8 +1008,22 @@ mod test {
         let mut buf = [0u8; VOICE_PACKET_MAX];
         // A frame of silence has three bytes, one of the tone many more.
         let mut silent = || {
-            let len = listener.recv(&mut buf).unwrap();
-            len < 60
+            let asked = Instant::now();
+            loop {
+                // The worker gives a call back when it is paused for long or
+                // the machine is too busy. Let it go on, as the scheduler would.
+                for message in rx.try_iter() {
+                    if let SchedulerMessage::Demote(id, parked)
+                    | SchedulerMessage::Overspill(_, id, parked) = message
+                    {
+                        assert!(tx.send((id, parked)).is_ok());
+                    }
+                }
+                if let Ok(len) = listener.recv(&mut buf) {
+                    return len < 60;
+                }
+                assert!(asked.elapsed() < Duration::from_secs(5), "no packet");
+            }
         };
         let mut still_heard = vec![];
         let next = |heard: &[usize]| heard.iter().filter(|n| **n == 0).count();

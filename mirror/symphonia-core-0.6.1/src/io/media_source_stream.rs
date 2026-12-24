@@ -527,6 +527,8 @@ impl SeekBuffered for MediaSourceStream<'_> {
             self.ring = new_ring;
             self.ring_mask = new_ring_len - 1;
             self.read_pos = 0;
+            // What was read before is not in the new ring.
+            self.rel_pos = self.write_pos as u64;
         }
     }
 
@@ -542,7 +544,8 @@ impl SeekBuffered for MediaSourceStream<'_> {
     fn read_buffer_len(&self) -> usize {
         let unread_len = self.unread_buffer_len();
 
-        cmp::min(self.ring.len(), self.rel_pos as usize) - unread_len
+        // One byte short of the ring: equal positions mean that it is empty.
+        cmp::min(self.ring.len() as u64 - 1, self.rel_pos) as usize - unread_len
     }
 
     fn seek_buffered(&mut self, pos: u64) -> u64 {
@@ -715,6 +718,31 @@ mod tests {
         let mut rest = Vec::new();
         mss.read_to_end(&mut rest).unwrap();
         assert_eq!(rest[..], data[(pos - 20 * 1024) as usize..]);
+    }
+
+    #[test]
+    fn verify_seekback_never_passes_what_the_ring_holds() {
+        let data = generate_random_bytes(256 * 1024);
+        let options = MediaSourceStreamOptions { buffer_len: 16 * 1024 };
+
+        // Stepping back over the whole ring must not land on its end.
+        let mut mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), options);
+        mss.ignore_bytes(80 * 1024).unwrap();
+        let end = mss.pos();
+        let back = mss.seek_buffered_rel(-64 * 1024);
+        assert!(back < end, "went from {end} to {back}");
+        assert_eq!(mss.read_byte().unwrap(), data[back as usize]);
+
+        // A larger ring starts with what was not read yet, so there is nothing to go back to.
+        let options = MediaSourceStreamOptions { buffer_len: 16 * 1024 };
+        let mut mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), options);
+        mss.ignore_bytes(1000).unwrap();
+        mss.ensure_seekback_buffer(64 * 1024);
+        let back = mss.seek_buffered_rel(-1000);
+        assert_eq!(mss.read_byte().unwrap(), data[back as usize]);
+        mss.ignore_bytes(100 * 1024).unwrap();
+        let back = mss.seek_buffered_rel(-64 * 1024);
+        assert_eq!(mss.read_byte().unwrap(), data[back as usize]);
     }
 
     #[test]

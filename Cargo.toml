@@ -6,10 +6,12 @@ members = [
     "crates/davey",
     "crates/serenity",
     "crates/songbird",
-    "crates/symphonia-codec-aac",
-    "crates/symphonia-core",
-    "crates/symphonia-format-isomp4",
+    "mirror/symphonia-bundle-flac-0.6.1",
+    "mirror/symphonia-core-0.6.1",
+    "mirror/symphonia-format-isomp4-0.6.1",
+    "mirror/symphonia-format-mkv-0.6.1",
 ]
+exclude = ["mirror"]
 
 [patch.crates-io]
 hax-lib-macros = { path = "crates/hax-lib-macros" }
@@ -18,7 +20,8 @@ davey = { path = "crates/davey" }
 serenity = { path = "crates/serenity" }
 songbird = { path = "crates/songbird" }
 reqwest = { path = "crates/reqwest" }
-symphonia-codec-aac = { path = "crates/symphonia-codec-aac" }
-symphonia-core = { path = "crates/symphonia-core" }
-symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }
-tungstenite = { path = "crates/tungstenite" }
+symphonia-bundle-flac = { path = "mirror/symphonia-bundle-flac-0.6.1" }
+symphonia-core = { path = "mirror/symphonia-core-0.6.1" }
+symphonia-format-isomp4 = { path = "mirror/symphonia-format-isomp4-0.6.1" }
+symphonia-format-mkv = { path = "mirror/symphonia-format-mkv-0.6.1" }
+tungstenite = { path = "mirror/tungstenite-0.30.0" }

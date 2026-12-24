@@ -14,6 +14,10 @@ patch in `patches/`, nothing else. `upstream.json` pins the package version and
 its SHA-256, and CI rebuilds every directory from those two and compares byte for
 byte. Every crate keeps its own license.
 
+`mirror/` is the rest of what Serenya builds from, as published, so that a
+build does not depend on what others host and any of them can be changed.
+See [below](#the-mirror).
+
 | Crate | Based on | License |
 |---|---|---|
 | hax-lib-macros 0.3.7+1 | hax-lib-macros 0.3.7 | Apache-2.0 |
@@ -22,10 +26,6 @@ byte. Every crate keeps its own license.
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
 | songbird 0.7.0 | songbird 0.6.1 | ISC |
 | reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
-| symphonia-codec-aac 0.5.5+1 | symphonia-codec-aac 0.5.5 | MPL-2.0 |
-| symphonia-core 0.5.5+1 | symphonia-core 0.5.5 | MPL-2.0 |
-| symphonia-format-isomp4 0.5.5+1 | symphonia-format-isomp4 0.5.5 | MPL-2.0 |
-| tungstenite 0.26.2+1 | tungstenite 0.26.2 | MIT OR Apache-2.0 |
 
 ## Using them
 
@@ -48,7 +48,7 @@ Omitted from every package: `Cargo.lock`, `Cargo.toml.orig` and
 | Job | What fails it |
 |---|---|
 | integrity | a file that is not the pinned package plus its patch; a yanked pin |
-| supply-chain | any advisory (including unmaintained, unsound, yanked), a banned crate (`openssl-sys`, `native-tls`), an unknown license or source. Nothing is ignored. |
+| supply-chain | for the crates and the mirror: any advisory (including unmaintained, unsound, yanked), a banned crate (`openssl-sys`, `native-tls`), an unknown license or source. Nothing is ignored. |
 | lint | any `rustc`, `clippy` or `rustdoc` warning |
 | test | a failing test on Linux, Windows or macOS |
 
@@ -117,7 +117,7 @@ ISC. [Upstream](https://github.com/serenity-rs/serenity). This is not upstream's
 
 Security:
 
-- `tokio-tungstenite` 0.21 to 0.26 with the gateway ported, which removes
+- `tokio-tungstenite` 0.21 to 0.30 with the gateway ported, which removes
   `rustls` 0.22 and `rustls-webpki` 0.102 (RUSTSEC-2026-0346, -0349, -0382).
 - `ed25519-dalek` 2 to 3 for `interactions_endpoint` (RUSTSEC-2026-0620), with a
   new RFC 8032 signature test.
@@ -156,6 +156,10 @@ Memory:
   to grow. Every interaction has a bucket of its own, so each command or button
   press used to add one for the life of the process.
 
+Dependencies: `dashmap` 5 to 6.2, so the references that the cache returns no
+longer name the hasher, `typemap_rev` 0.4 and `serenity-voice-model` 0.3.
+`typesize` measures the maps of `dashmap` 5 alone, so the cache measures its own.
+
 Also: unused imports, deprecated calls and clippy findings fixed. `examples/` is
 omitted.
 
@@ -165,7 +169,7 @@ ISC. [Upstream](https://github.com/serenity-rs/songbird).
 
 Security:
 
-- `ringbuf` 0.4 to 0.5.2 (RUSTSEC-2026-0293).
+- `ringbuf` 0.4 to 0.6 (RUSTSEC-2026-0293).
 - The unmaintained `derivative` (RUSTSEC-2024-0388) is replaced by written-out
   `Debug` implementations.
 - Unused `tracing-futures` removed.
@@ -239,6 +243,13 @@ gave way to maps and an array of the standard library, behind the locks of
 `parking_lot` where they are shared. Of `futures` only what is used is built, and
 `davey` comes without its fingerprints.
 
+**Breaking:** Symphonia 0.5 to 0.6, whose types are part of the interface of
+`input`. `Parsed::meta` and the `probe` field of `Metadata` are gone: what is
+found while a format is detected is in the metadata of its reader. Timestamps of
+Opus in Ogg and Matroska count from the first sample that is heard.
+Also `flume` 0.12, `tokio-websockets` 0.13, `twilight` 0.18, `rubato` 5,
+`stream_lib` 0.6 and `reqwest` 0.13, which `http-inputs` shares with it.
+
 The audio files the tests read are not in the published package.
 `scripts/fixtures.sh` fetches them from the commit it was built from. The
 `yt-dlp` tests read one of those files over HTTP instead of a Bandcamp page,
@@ -256,48 +267,71 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
   one platform verifier. It loads the system roots on its first handshake and
   keeps them, so every client used to hold its own copy.
 
-## symphonia-codec-aac 0.5.5+1
+## The mirror
+
+`mirror/<name>-<version>/` is a published crate with its license, without its
+tests, benchmarks, examples and documentation. `mirror/partial.json` lists what
+is left out of a few more: of the Windows bindings only the files a build reads
+are here. `mirror/upstream.lock` holds the SHA-256 of every package. CI compares
+all files with crates.io and looks each package up in the RustSec database, which
+Cargo's own tools do not do for a crate from Git.
+
+Cryptography is not here. It comes from crates.io, unchanged.
+
+```sh
+python3 scripts/mirror.py add <Cargo.lock> <name@version>...   # copy packages of a lock file
+python3 scripts/mirror.py verify
+python3 scripts/mirror.py releases            # newer versions
+python3 scripts/mirror.py diff <name-version> # record a change in mirror/patches
+python3 scripts/mirror.py patches <commit>    # the [patch.crates-io] table
+```
+
+These have a patch:
+
+### serde-saphyr 3.1.0
+
+MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).
+
+- Reading other encodings than UTF-8 is behind the `encodings` feature, which is
+  on by default. Without it, the tables of `encoding_rs` are not built.
+
+### symphonia-bundle-flac 0.6.1+1, symphonia-format-isomp4 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 
-- ADTS frames that name MPEG-2 (`ff f9`) are read like those that name MPEG-4
-  (`ff f1`); AAC-LC is the same in both. Many radio stations send them, and the
-  reader used to search such a stream for a frame until it ended.
-- One nested `if` is a match guard (clippy).
+- Pictures are stepped over. They were read whole before the first packet, which
+  over HTTP meant megabytes before the first sound.
+- isomp4: the `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most
+  4096 entries before reading and grow as entries are read. Their counts come
+  from the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
+- isomp4: `trun` no longer reads the flags of the first sample as flags of the
+  atom. Certain values made it look up a size or duration that was never read,
+  and panic.
+- isomp4: samples of tracks without a known codec, such as the picture of a
+  video, are not read. They alternate with the sound, so over HTTP every chunk
+  of sound cost a seek backwards and a request of its own.
 
-## symphonia-core 0.5.5+1
+### symphonia-core 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 
-- `ReadBytes::read_boxed_slice` and `read_boxed_slice_exact` allocate at most
-  64 KiB up front and grow the buffer as bytes arrive. Formats pass lengths
-  read from the file, so a few bytes claiming a huge element made the process
-  abort on the allocation instead of failing at the end of the stream.
 - `MediaSourceStream` accepts rings from 2 KiB, not only above 32 KiB: each
   read from the source is at most half the ring, up to the usual 32 KiB, so a
   ring of 64 KiB or more behaves as upstream. A reader of a format that never
   reads back, such as Matroska, can keep 16 KiB per stream instead of 64 KiB.
-- `ProbedMetadata` implements `Default`, so that an input already parsed by
-  its producer, such as Opus packets handed to songbird, can be built without
-  probing a byte stream.
-- Test code drops the legacy `std::i16`-style imports and two expressions
-  current clippy rejects. Library behavior is unchanged.
+  The probe does not grow such a ring either; it looks less far instead.
+- Test code drops the legacy `std::i16`-style imports.
 
-## symphonia-format-isomp4 0.5.5+1
+### symphonia-format-mkv 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 
-- The `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most 4096
-  entries before reading and grow as entries are read. Their counts come from
-  the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
-- `trun` no longer reads the flags of the first sample as flags of the atom.
-  Certain values made it look up a size or duration that was never read, and
-  panic.
-- Samples of tracks without a known codec, such as the picture of a video, are
-  not read. They alternate with the sound, so over HTTP every chunk of sound
-  cost a seek backwards and a request of its own.
+- `CueTime` is read in Segment Ticks (RFC 9559, section 5.1.5.1.1) instead of
+  nanoseconds. A seek in a file whose cues point at blocks, as those of FFmpeg
+  do, took the start of the cluster for zero and went on to the next one, up to
+  five seconds too far.
 
-## tungstenite 0.26.2+1
+### tungstenite 0.30.0+1
 
 MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
 
@@ -306,8 +340,7 @@ MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
   read buffer for the life of the connection, and every later read zeroed all
   of it: one Discord `GUILD_CREATE` of a large server kept about 1 MiB per
   gateway connection.
-- `usize::max_value()` is `usize::MAX`, for a clean `clippy`.
+- `usize::max_value()` is `usize::MAX`, for a clean build.
 - Like reqwest, it is patched in rather than a workspace member, so its
   optional `native-tls` feature stays out of the checked graph. The workspace
-  therefore does not run its tests: they passed (37 unit, 4 doc) with the crate
-  made a member, which brings the banned `native-tls` into the graph.
+  therefore does not run its tests.

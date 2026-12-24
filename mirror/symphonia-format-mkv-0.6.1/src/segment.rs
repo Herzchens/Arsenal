@@ -1051,7 +1051,9 @@ impl EbmlElement<MkvSchema> for CuesElement {
 pub(crate) struct CuePointElement {
     /// Time in segment ticks.
     pub(crate) time: SegmentTicks,
-    pub(crate) positions: CueTrackPositionsElement,
+    pub(crate) cluster_pos: u64,
+    /// `None` is the start of the cluster, which is also what zero means.
+    pub(crate) cluster_rel_pos: Option<NonZeroU64>,
 }
 
 impl EbmlElement<MkvSchema> for CuePointElement {
@@ -1059,7 +1061,7 @@ impl EbmlElement<MkvSchema> for CuePointElement {
 
     fn read<R: ReadEbml>(it: &mut MkvEbmlIterator<R>, hdr: &MkvEbmlElementHeader) -> Result<Self> {
         let mut time = None;
-        let mut positions = None;
+        let mut positions: Option<CueTrackPositionsElement> = None;
 
         while let Some(child) = it.next_header()? {
             match child.element_type() {
@@ -1078,9 +1080,14 @@ impl EbmlElement<MkvSchema> for CuePointElement {
             }
         }
 
+        let time = time.ok_or(EbmlError::ElementError("mkv: missing time in cue"))?;
+        let positions =
+            positions.ok_or(EbmlError::ElementError("mkv: missing positions in cue"))?;
+
         Ok(Self {
-            time: time.ok_or(EbmlError::ElementError("mkv: missing time in cue"))?,
-            positions: positions.ok_or(EbmlError::ElementError("mkv: missing positions in cue"))?,
+            time,
+            cluster_pos: positions.cluster_pos,
+            cluster_rel_pos: positions.cluster_rel_pos.and_then(NonZeroU64::new),
         })
     }
 }

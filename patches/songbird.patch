@@ -4559,6 +4559,88 @@ index 957a437..717e24e 100644
  impl From<TrackEvent> for UntimedEvent {
      fn from(evt: TrackEvent) -> Self {
          UntimedEvent::Track(evt)
+diff --git a/src/handler.rs b/src/handler.rs
+index 550add5..ad935cc 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -42,6 +42,10 @@ pub struct Call {
+ 
+     connection: Option<(ConnectionProgress, Return)>,
+ 
++    /// The connection that a move leaves, until Discord has answered.
++    #[cfg(feature = "driver")]
++    leaving: Option<(ConnectionProgress, Return)>,
++
+     #[cfg(feature = "driver")]
+     /// The internal controller of the voice connection monitor thread.
+     driver: Driver,
+@@ -122,6 +126,8 @@ impl Call {
+             config,
+             connection: None,
+             #[cfg(feature = "driver")]
++            leaving: None,
++            #[cfg(feature = "driver")]
+             driver: Driver::new(config),
+             guild_id,
+             self_deaf: false,
+@@ -232,7 +238,7 @@ impl Call {
+             .await?;
+ 
+         if do_conn {
+-            self.connection = Some((
++            self.leaving = self.connection.replace((
+                 ConnectionProgress::new(self.guild_id, self.user_id, channel_id),
+                 Return::Conn(gw_tx, tx),
+             ));
+@@ -259,6 +265,19 @@ impl Call {
+         }
+     }
+ 
++    /// Takes back a move to `channel_id` that Discord has not answered, as it
++    /// does when there is no such channel, or no way in. The driver is still
++    /// connected to the channel before.
++    #[cfg(feature = "driver")]
++    pub(crate) fn stay(&mut self, channel_id: ChannelId) {
++        let unanswered = |(progress, _): &(ConnectionProgress, Return)| {
++            progress.in_progress() && progress.channel_id() == channel_id
++        };
++        if self.connection.as_ref().is_some_and(unanswered) && self.leaving.is_some() {
++            self.connection = self.leaving.take();
++        }
++    }
++
+     /// Join the selected voice channel, *without* running/starting an RTP
+     /// session or running the driver.
+     ///
+@@ -354,6 +373,11 @@ impl Call {
+     fn leave_local(&mut self) {
+         self.connection = None;
+ 
++        #[cfg(feature = "driver")]
++        {
++            self.leaving = None;
++        }
++
+         #[cfg(feature = "driver")]
+         self.driver.leave();
+     }
+@@ -419,6 +443,16 @@ impl Call {
+ 
+     fn update_state_inner(&mut self, session_id: String, channel_id: Option<ChannelId>) {
+         if let Some(channel_id) = channel_id {
++            #[cfg(feature = "driver")]
++            if let Some((mut before, answer)) = self.leaving.take() {
++                if before.channel_id() == channel_id {
++                    // Not the answer to the move, only news of where we are.
++                    before.apply_state_update(session_id, channel_id);
++                    self.leaving = Some((before, answer));
++                    return;
++                }
++            }
++
+             let try_conn = if let Some((ref mut progress, _)) = self.connection.as_mut() {
+                 progress.apply_state_update(session_id, channel_id)
+             } else {
 diff --git a/src/info.rs b/src/info.rs
 index 809fb3a..2a90ee1 100644
 --- a/src/info.rs
@@ -6506,7 +6588,7 @@ index d742e69..222a23b 100644
      html_logo_url = "https://raw.githubusercontent.com/serenity-rs/songbird/current/songbird.png",
      html_favicon_url = "https://raw.githubusercontent.com/serenity-rs/songbird/current/songbird-ico.png"
 diff --git a/src/manager.rs b/src/manager.rs
-index 9f37b7e..e489cbe 100644
+index 9f37b7e..ac3a6e7 100644
 --- a/src/manager.rs
 +++ b/src/manager.rs
 @@ -10,7 +10,6 @@ use crate::{
@@ -6591,7 +6673,24 @@ index 9f37b7e..e489cbe 100644
          }
      }
  
-@@ -345,15 +348,15 @@ impl Songbird {
+@@ -250,7 +253,15 @@ impl Songbird {
+         };
+ 
+         match stage_1 {
+-            Ok(chan) => chan.await.map(|()| call),
++            Ok(chan) => match chan.await {
++                Ok(()) => Ok(call),
++                Err(e) => {
++                    if matches!(e, JoinError::TimedOut) {
++                        call.lock().await.stay(channel_id);
++                    }
++                    Err(e)
++                },
++            },
+             Err(e) => Err(e),
+         }
+     }
+@@ -345,15 +356,15 @@ impl Songbird {
  
      async fn remove_inner(&self, guild_id: GuildId) -> JoinResult<()> {
          self.leave(guild_id).await?;
@@ -6611,7 +6710,7 @@ index 9f37b7e..e489cbe 100644
  
      fn into_iter(self) -> Self::IntoIter {
          self.iter()
-@@ -394,7 +397,7 @@ impl Songbird {
+@@ -394,7 +405,7 @@ impl Songbird {
                  if self
                      .client_data
                      .get()
@@ -6620,7 +6719,7 @@ index 9f37b7e..e489cbe 100644
                  {
                      return;
                  }
-@@ -464,18 +467,12 @@ impl VoiceGatewayManager for Songbird {
+@@ -464,18 +475,12 @@ impl VoiceGatewayManager for Songbird {
      }
  }
  
@@ -6642,6 +6741,114 @@ index 9f37b7e..e489cbe 100644
      type Item = (GuildId, Arc<Mutex<Call>>);
  
      fn next(&mut self) -> Option<Self::Item> {
+@@ -503,3 +508,107 @@ impl Iterator for Iter<'_> {
+ fn shard_id(guild_id: u64, shard_count: u64) -> u64 {
+     (guild_id >> 22) % shard_count
+ }
++
++#[cfg(all(test, feature = "driver", feature = "serenity"))]
++mod tests {
++    use super::*;
++    use crate::driver::Scheduler;
++    use crate::shards::{Shard, VoiceUpdate};
++    use std::time::Duration;
++
++    const GUILD: GuildId = GuildId(std::num::NonZeroU64::MIN);
++
++    /// A gateway that takes every request and answers none.
++    struct Silent;
++
++    #[async_trait]
++    impl VoiceUpdate for Silent {
++        async fn update_voice_state(
++            &self,
++            _: GuildId,
++            _: Option<ChannelId>,
++            _: bool,
++            _: bool,
++        ) -> JoinResult<()> {
++            Ok(())
++        }
++    }
++
++    fn channel(id: u64) -> ChannelId {
++        ChannelId(id.try_into().unwrap())
++    }
++
++    /// In channel 1 as far as Discord is concerned.
++    async fn connected() -> Arc<Songbird> {
++        // The scheduler all tests share ends with the first test that used it.
++        let config = Config::default()
++            .scheduler(Scheduler::default())
++            .driver_timeout(Some(Duration::from_millis(50)))
++            .gateway_timeout(Some(Duration::from_millis(50)));
++        let songbird = Songbird::serenity_from_config(config.clone());
++        let user = UserId(std::num::NonZeroU64::MIN);
++        let mut call = Call::from_config(GUILD, Shard::Generic(Arc::new(Silent)), user, config);
++        drop(call.join(channel(1)).await.unwrap());
++        call.update_state("session".into(), Some(channel(1)));
++        call.update_server("127.0.0.1:1".into(), "token".into());
++        songbird
++            .calls
++            .write()
++            .insert(GUILD, Arc::new(Mutex::new(call)));
++        songbird
++    }
++
++    #[tokio::test]
++    async fn a_move_that_discord_ignores_keeps_the_call() {
++        let songbird = connected().await;
++        let moved = songbird.join(GUILD, channel(2)).await;
++        assert!(matches!(moved, Err(JoinError::TimedOut)), "{moved:?}");
++
++        let call = songbird.get(GUILD).unwrap();
++        let mut call = call.lock().await;
++        assert_eq!(call.current_channel(), Some(channel(1)));
++        assert!(call.current_connection().is_some());
++
++        // An answer that comes late is still followed.
++        call.update_state("session".into(), Some(channel(2)));
++        call.update_server("127.0.0.1:2".into(), "token".into());
++        let now = call.current_connection().unwrap();
++        assert_eq!((now.channel_id, now.endpoint.as_str()), (channel(2), "127.0.0.1:2"));
++    }
++
++    #[tokio::test]
++    async fn a_move_that_discord_began_is_not_taken_back() {
++        let songbird = connected().await;
++        let moving = songbird.join(GUILD, channel(2));
++        let answer = async {
++            tokio::time::sleep(Duration::from_millis(10)).await;
++            let call = songbird.get(GUILD).unwrap();
++            // Being muted meanwhile is no answer.
++            call.lock().await.update_state("session".into(), Some(channel(1)));
++            call.lock().await.update_state("session".into(), Some(channel(2)));
++        };
++        let (moved, ()) = tokio::join!(moving, answer);
++        assert!(matches!(moved, Err(JoinError::TimedOut)), "{moved:?}");
++        let call = songbird.get(GUILD).unwrap();
++        let call = call.lock().await;
++        assert_eq!(call.current_channel(), Some(channel(2)));
++        assert!(call.current_connection().is_none());
++    }
++
++    #[tokio::test]
++    async fn news_of_the_old_channel_does_not_end_a_move() {
++        let songbird = connected().await;
++        let moving = songbird.join(GUILD, channel(2));
++        let answer = async {
++            tokio::time::sleep(Duration::from_millis(10)).await;
++            let call = songbird.get(GUILD).unwrap();
++            let mut call = call.lock().await;
++            call.update_state("session".into(), Some(channel(1)));
++            call.update_server("127.0.0.1:2".into(), "token".into());
++            call.update_state("session".into(), Some(channel(2)));
++            assert_eq!(call.current_channel(), Some(channel(2)));
++            assert!(call.current_connection().is_some());
++        };
++        let (_, ()) = tokio::join!(moving, answer);
++    }
++}
 diff --git a/src/shards.rs b/src/shards.rs
 index dce5ae2..50a36e4 100644
 --- a/src/shards.rs

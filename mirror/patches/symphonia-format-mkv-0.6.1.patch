@@ -20,7 +20,7 @@ index bebd288..0599653 100644
  keywords = [
      "media",
 diff --git a/src/demuxer.rs b/src/demuxer.rs
-index 14b7780..254dcc1 100644
+index 14b7780..9a65d54 100644
 --- a/src/demuxer.rs
 +++ b/src/demuxer.rs
 @@ -27,7 +27,7 @@ use crate::schema::{MkvElement, MkvSchema};
@@ -87,7 +87,28 @@ index 14b7780..254dcc1 100644
                      break;
                  }
                  target_cue_point = Some(cue_point);
-@@ -437,15 +434,9 @@ impl<'s> MkvReader<'s> {
+@@ -416,17 +413,16 @@ impl<'s> MkvReader<'s> {
+                 target_cue_point.ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
+ 
+             log::debug!(
+-                "found cue point: track_id={}, ts={}, seg_pos={}",
+-                target_cue_point.positions.track.get(),
++                "found cue point: ts={}, seg_pos={}",
+                 target_cue_point.time,
+-                target_cue_point.positions.cluster_pos
++                target_cue_point.cluster_pos
+             );
+ 
+             // Ascend back to the segment element.
+             self.iter.pop_elements_upto(MkvElement::Segment)?;
+ 
+             // Seek to the specific cluster element.
+-            self.iter.seek_to_child(target_cue_point.positions.cluster_pos)?;
++            self.iter.seek_to_child(target_cue_point.cluster_pos)?;
+ 
+             // Resume iteration.
+             let cluster = match self.iter.next_header()? {
+@@ -437,23 +433,17 @@ impl<'s> MkvReader<'s> {
                  _ => return seek_error(SeekErrorKind::Unseekable),
              };
  
@@ -104,7 +125,17 @@ index 14b7780..254dcc1 100644
  
              // Descend into the cluster element.
              self.iter.push_element()?;
-@@ -613,14 +604,11 @@ impl FormatReader for MkvReader<'_> {
+ 
+             // If a cluster relative position is available, seek to the exact simple block or
+             // block group element.
+-            if let Some(cluster_rel_pos) = target_cue_point.positions.cluster_rel_pos {
+-                self.iter.seek_to_child(cluster_rel_pos)?;
++            if let Some(cluster_rel_pos) = target_cue_point.cluster_rel_pos {
++                self.iter.seek_to_child(cluster_rel_pos.get())?;
+             }
+         }
+ 
+@@ -613,14 +603,11 @@ impl FormatReader for MkvReader<'_> {
                      }
                  };
                  let track_id = track.id;
@@ -122,7 +153,7 @@ index 14b7780..254dcc1 100644
                  }
              }
 diff --git a/src/segment.rs b/src/segment.rs
-index 86aead1..658d762 100644
+index 86aead1..badd869 100644
 --- a/src/segment.rs
 +++ b/src/segment.rs
 @@ -114,18 +114,6 @@ impl MatroskaTicks {
@@ -160,16 +191,27 @@ index 86aead1..658d762 100644
  }
  
  impl From<i64> for SignedTrackTicks {
-@@ -1071,7 +1050,7 @@ impl EbmlElement<MkvSchema> for CuesElement {
+@@ -1071,8 +1050,10 @@ impl EbmlElement<MkvSchema> for CuesElement {
  #[derive(Debug)]
  pub(crate) struct CuePointElement {
      /// Time in segment ticks.
 -    pub(crate) time: MatroskaTicks,
+-    pub(crate) positions: CueTrackPositionsElement,
 +    pub(crate) time: SegmentTicks,
-     pub(crate) positions: CueTrackPositionsElement,
++    pub(crate) cluster_pos: u64,
++    /// `None` is the start of the cluster, which is also what zero means.
++    pub(crate) cluster_rel_pos: Option<NonZeroU64>,
  }
  
-@@ -1086,7 +1065,7 @@ impl EbmlElement<MkvSchema> for CuePointElement {
+ impl EbmlElement<MkvSchema> for CuePointElement {
+@@ -1080,13 +1061,13 @@ impl EbmlElement<MkvSchema> for CuePointElement {
+ 
+     fn read<R: ReadEbml>(it: &mut MkvEbmlIterator<R>, hdr: &MkvEbmlElementHeader) -> Result<Self> {
+         let mut time = None;
+-        let mut positions = None;
++        let mut positions: Option<CueTrackPositionsElement> = None;
+ 
+         while let Some(child) = it.next_header()? {
              match child.element_type() {
                  MkvElement::CueTime => {
                      // Mandatory element. No schema-defined default.
@@ -178,3 +220,20 @@ index 86aead1..658d762 100644
                  }
                  MkvElement::CueTrackPositions => {
                      // Mandatory element.
+@@ -1099,9 +1080,14 @@ impl EbmlElement<MkvSchema> for CuePointElement {
+             }
+         }
+ 
++        let time = time.ok_or(EbmlError::ElementError("mkv: missing time in cue"))?;
++        let positions =
++            positions.ok_or(EbmlError::ElementError("mkv: missing positions in cue"))?;
++
+         Ok(Self {
+-            time: time.ok_or(EbmlError::ElementError("mkv: missing time in cue"))?,
+-            positions: positions.ok_or(EbmlError::ElementError("mkv: missing positions in cue"))?,
++            time,
++            cluster_pos: positions.cluster_pos,
++            cluster_rel_pos: positions.cluster_rel_pos.and_then(NonZeroU64::new),
+         })
+     }
+ }

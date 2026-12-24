@@ -413,17 +413,16 @@ impl<'s> MkvReader<'s> {
                 target_cue_point.ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
 
             log::debug!(
-                "found cue point: track_id={}, ts={}, seg_pos={}",
-                target_cue_point.positions.track.get(),
+                "found cue point: ts={}, seg_pos={}",
                 target_cue_point.time,
-                target_cue_point.positions.cluster_pos
+                target_cue_point.cluster_pos
             );
 
             // Ascend back to the segment element.
             self.iter.pop_elements_upto(MkvElement::Segment)?;
 
             // Seek to the specific cluster element.
-            self.iter.seek_to_child(target_cue_point.positions.cluster_pos)?;
+            self.iter.seek_to_child(target_cue_point.cluster_pos)?;
 
             // Resume iteration.
             let cluster = match self.iter.next_header()? {
@@ -443,8 +442,8 @@ impl<'s> MkvReader<'s> {
 
             // If a cluster relative position is available, seek to the exact simple block or
             // block group element.
-            if let Some(cluster_rel_pos) = target_cue_point.positions.cluster_rel_pos {
-                self.iter.seek_to_child(cluster_rel_pos)?;
+            if let Some(cluster_rel_pos) = target_cue_point.cluster_rel_pos {
+                self.iter.seek_to_child(cluster_rel_pos.get())?;
             }
         }
 

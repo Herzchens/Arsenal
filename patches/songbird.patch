@@ -633,7 +633,7 @@ index d4197d2..c1b7a70 100644
      /// Path to a DCA source.
      ///
 diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
-index bc06c07..b2851fe 100644
+index bc06c07..44da65a 100644
 --- a/src/driver/connection/mod.rs
 +++ b/src/driver/connection/mod.rs
 @@ -6,7 +6,7 @@ use super::{
@@ -691,7 +691,23 @@ index bc06c07..b2851fe 100644
          let (ws_msg_tx, ws_msg_rx) = flume::unbounded();
  
          let mut hello = None;
-@@ -240,53 +240,57 @@ impl Connection {
+@@ -188,6 +188,7 @@ impl Connection {
+ 
+         let (cipher, dave_session, dave_protocol_version) =
+             init_cipher(&mut client, &info, chosen_crypto, &ws_msg_tx).await?;
++        let dave_sender = dave_session.as_ref().map(davey::DaveSession::sender).unwrap_or_default();
+         let dave_session = Arc::new(RwLock::new(dave_session));
+         let dave_protocol_version = Arc::new(dave_protocol_version);
+ 
+@@ -222,6 +223,7 @@ impl Connection {
+             #[cfg(not(feature = "receive"))]
+             cipher,
+             dave_session: dave_session.clone(),
++            dave_sender: dave_sender.clone(),
+             dave_protocol_version: dave_protocol_version.clone(),
+             crypto_state: chosen_crypto.into(),
+             #[cfg(feature = "receive")]
+@@ -240,53 +242,58 @@ impl Connection {
          #[cfg(feature = "receive")]
          let ssrc_tracker = Arc::new(SsrcTracker::default());
  
@@ -708,6 +724,7 @@ index bc06c07..b2851fe 100644
 +            heartbeat_interval: hello.heartbeat_interval,
 +            attempt_idx: idx,
 +            info: info.clone(),
++            dave_sender,
              #[cfg(not(feature = "receive"))]
              dave_session,
              #[cfg(not(feature = "receive"))]
@@ -769,7 +786,7 @@ index bc06c07..b2851fe 100644
          }
      }
  
-@@ -296,13 +300,14 @@ impl Connection {
+@@ -296,13 +303,14 @@ impl Connection {
  
          // Thread may have died, we want to send to prompt a clean exit
          // (if at all possible) and then proceed as normal.
@@ -785,6 +802,14 @@ index bc06c07..b2851fe 100644
              }))
              .await?;
  
+@@ -382,6 +390,7 @@ async fn init_cipher(
+                             None,
+                         )
+                         .map_err(Error::DaveInitializationError)?;
++                        session.set_receiving(cfg!(feature = "receive"));
+ 
+                         client
+                             .send_binary(&GatewayEvent::DaveMlsKeyPackage(DaveMlsKeyPackage {
 diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
 index 78df425..f0a0442 100644
 --- a/src/driver/crypto.rs
@@ -2516,10 +2541,19 @@ index 9e464da..8dafbbc 100644
  pub enum TrackStateChange {
      Mode(PlayMode),
 diff --git a/src/driver/tasks/message/mixer.rs b/src/driver/tasks/message/mixer.rs
-index a94e20a..f61cc05 100644
+index a94e20a..9d22ce8 100644
 --- a/src/driver/tasks/message/mixer.rs
 +++ b/src/driver/tasks/message/mixer.rs
-@@ -40,6 +40,11 @@ pub enum MixerMessage {
+@@ -19,6 +19,8 @@ pub struct MixerConnection {
+     pub cipher: Cipher,
+     pub crypto_state: CryptoState,
+     pub dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
++    /// Encrypts for the session, whichever it is at the time.
++    pub dave_sender: davey::FrameSender,
+     pub dave_protocol_version: Arc<AtomicU16>,
+     #[cfg(feature = "receive")]
+     pub udp_rx: Sender<UdpRxMessage>,
+@@ -40,6 +42,11 @@ pub enum MixerMessage {
      ReplaceInterconnect(Interconnect),
      RebuildEncoder,
  
@@ -2531,7 +2565,7 @@ index a94e20a..f61cc05 100644
      Poison,
  }
  
-@@ -48,7 +53,7 @@ impl MixerMessage {
+@@ -48,7 +55,7 @@ impl MixerMessage {
      pub fn is_mixer_maybe_live(&self) -> bool {
          matches!(
              self,
@@ -3124,7 +3158,7 @@ index 17e5369..b112c65 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..7d76ed7 100644
+index 25f2599..390a06e 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
 @@ -31,7 +31,14 @@ use discortp::{
@@ -3548,8 +3582,9 @@ index 25f2599..7d76ed7 100644
          };
  
 +        // Once a call has negotiated DAVE, a frame leaves end-to-end encrypted or
-+        // not at all: without a ready session, or with a lock poisoned by a panic
-+        // elsewhere, the frame is dropped, as libdave's encryptor does.
++        // not at all: without a key, or with a lock poisoned by a panic
++        // elsewhere, the frame is dropped, as libdave's encryptor does. The
++        // session itself may be busy with the keys of the next group for long.
          if conn.dave_protocol_version.load(Ordering::Relaxed) != 0 {
 -            if let Some(ref mut dave_session) = *conn.dave_session.write().unwrap() {
 -                if dave_session.is_ready() {
@@ -3563,16 +3598,14 @@ index 25f2599..7d76ed7 100644
 -                    payload[first_payload_byte..first_payload_byte + payload_len]
 -                        .copy_from_slice(&encrypted);
 -                }
--            }
-+            let Ok(mut session) = conn.dave_session.write() else {
++            if conn.dave_session.is_poisoned() {
 +                return Ok(0);
+             }
++            let frame = &payload[first_payload_byte..first_payload_byte + payload_len];
++            let encrypted = match conn.dave_sender.encrypt_opus(frame) {
++                Err(davey::errors::EncryptError::NotReady) => return Ok(0),
++                encrypted => encrypted?.into_owned(),
 +            };
-+            let Some(dave_session) = session.as_mut().filter(|s| s.is_ready()) else {
-+                return Ok(0);
-+            };
-+            let encrypted = dave_session
-+                .encrypt_opus(&payload[first_payload_byte..first_payload_byte + payload_len])?
-+                .into_owned();
 +            payload_len = encrypted.len();
 +
 +            payload[first_payload_byte..first_payload_byte + payload_len]
@@ -3602,7 +3635,7 @@ index 25f2599..7d76ed7 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +941,82 @@ impl Mixer {
+@@ -882,3 +941,102 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -3646,6 +3679,26 @@ index 25f2599..7d76ed7 100644
 +        let (mut mixer, _listeners) = Mixer::mock(Handle::current(), false);
 +        set_dave(&mut mixer, 1, None);
 +        assert_eq!(prepared_len(&mut mixer), 0, "frame left without E2EE");
++    }
++
++    /// Whoever came or went, the call stood still for as long as it took to work
++    /// out the keys of the new group, and the other calls of its thread with it.
++    #[tokio::test(flavor = "multi_thread")]
++    async fn a_packet_does_not_wait_for_a_key_change() {
++        let (mut mixer, _listeners) = Mixer::mock(Handle::current(), false);
++        set_dave(&mut mixer, 1, Some(pending_session()));
++        let lock = Arc::clone(&mixer.conn_active.as_ref().unwrap().dave_session);
++        let (held, holds) = std::sync::mpsc::channel();
++        let change = std::thread::spawn(move || {
++            let _guard = lock.write().unwrap();
++            held.send(()).unwrap();
++            std::thread::sleep(Duration::from_secs(2));
++        });
++        holds.recv().unwrap();
++        let began = Instant::now();
++        prepared_len(&mut mixer);
++        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
++        change.join().unwrap();
 +    }
 +
 +    #[tokio::test(flavor = "multi_thread")]
@@ -4101,7 +4154,7 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..86cb16a 100644
+index c62b871..bd97e64 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
 @@ -1,7 +1,7 @@
@@ -4205,7 +4258,7 @@ index c62b871..86cb16a 100644
  
  pub(crate) struct AuxNetwork {
      rx: Receiver<WsMessage>,
-@@ -50,8 +117,8 @@ pub(crate) struct AuxNetwork {
+@@ -50,33 +117,57 @@ pub(crate) struct AuxNetwork {
      ssrc: u32,
      heartbeat_interval: Duration,
  
@@ -4216,7 +4269,20 @@ index c62b871..86cb16a 100644
  
      attempt_idx: usize,
      info: ConnectionInfo,
-@@ -65,18 +132,34 @@ pub(crate) struct AuxNetwork {
+ 
+     dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
++    /// What the mixer sends through, in whichever session.
++    dave_sender: davey::FrameSender,
+     dave_protocol_version: Arc<AtomicU16>,
+-    dave_pending_transitions: HashMap<u16, u16>,
++    /// The protocol version of each transition, and the epoch that begins with it.
++    dave_pending_transitions: HashMap<u16, (u16, Option<u64>)>,
++    /// The version the group is being set up for. What is sent goes on in the old
++    /// one until the transition is executed.
++    dave_next_version: u16,
+     recognized_user_ids: HashSet<UserId>,
+ 
+     #[cfg(feature = "receive")]
      ssrc_signalling: Arc<SsrcTracker>,
  }
  
@@ -4229,6 +4295,7 @@ index c62b871..86cb16a 100644
 +    pub(crate) attempt_idx: usize,
 +    pub(crate) info: ConnectionInfo,
 +    pub(crate) dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
++    pub(crate) dave_sender: davey::FrameSender,
 +    pub(crate) dave_protocol_version: Arc<AtomicU16>,
 +    #[cfg(feature = "receive")]
 +    pub(crate) ssrc_signalling: Arc<SsrcTracker>,
@@ -4255,6 +4322,7 @@ index c62b871..86cb16a 100644
 +            attempt_idx,
 +            info,
 +            dave_session,
++            dave_sender,
 +            dave_protocol_version,
 +            #[cfg(feature = "receive")]
 +            ssrc_signalling,
@@ -4262,7 +4330,7 @@ index c62b871..86cb16a 100644
          let mut recognized_user_ids = HashSet::new();
  
          recognized_user_ids.insert(info.user_id.into());
-@@ -89,8 +172,8 @@ impl AuxNetwork {
+@@ -89,13 +180,15 @@ impl AuxNetwork {
              ssrc,
              heartbeat_interval: Duration::from_secs_f64(heartbeat_interval / 1000.0),
  
@@ -4273,7 +4341,14 @@ index c62b871..86cb16a 100644
  
              attempt_idx,
              info,
-@@ -124,7 +207,7 @@ impl AuxNetwork {
+ 
+             dave_session,
++            dave_sender,
++            dave_next_version: dave_protocol_version.load(Ordering::Relaxed),
+             dave_protocol_version,
+             dave_pending_transitions: HashMap::new(),
+             recognized_user_ids,
+@@ -124,7 +217,7 @@ impl AuxNetwork {
                  biased;
  
                  () = hb => {
@@ -4282,7 +4357,7 @@ index c62b871..86cb16a 100644
                          Err(e) => {
                              should_reconnect = ws_error_is_not_final(&e);
                              ws_reason = Some((&e).into());
-@@ -138,6 +221,7 @@ impl AuxNetwork {
+@@ -138,6 +231,7 @@ impl AuxNetwork {
                      match inner_msg {
                          Ok(WsMessage::Ws(data)) => {
                              self.ws_client = *data;
@@ -4290,7 +4365,7 @@ index c62b871..86cb16a 100644
                              next_heartbeat = self.next_heartbeat();
                              self.dont_send = false;
                          },
-@@ -149,14 +233,14 @@ impl AuxNetwork {
+@@ -149,14 +243,14 @@ impl AuxNetwork {
                              next_heartbeat = self.next_heartbeat();
                          },
                          Ok(WsMessage::Speaking(is_speaking)) => {
@@ -4309,7 +4384,7 @@ index c62b871..86cb16a 100644
                                          ssrc: self.ssrc,
                                          user_id: None,
                                      }))
-@@ -173,7 +257,7 @@ impl AuxNetwork {
+@@ -173,7 +267,7 @@ impl AuxNetwork {
                              }
                          },
                          Ok(WsMessage::Deliver(msg)) => {
@@ -4318,7 +4393,7 @@ index c62b871..86cb16a 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
-@@ -195,7 +279,7 @@ impl AuxNetwork {
+@@ -195,7 +289,7 @@ impl AuxNetwork {
                              true
                          },
                          Ok(Some(msg)) => {
@@ -4327,7 +4402,7 @@ index c62b871..86cb16a 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
-@@ -230,21 +314,27 @@ impl AuxNetwork {
+@@ -230,21 +324,27 @@ impl AuxNetwork {
          Instant::now() + self.heartbeat_interval
      }
  
@@ -4359,7 +4434,7 @@ index c62b871..86cb16a 100644
          }
  
          Ok(())
-@@ -259,8 +349,8 @@ impl AuxNetwork {
+@@ -259,8 +359,8 @@ impl AuxNetwork {
              GatewayEvent::Speaking(ev) => {
                  #[cfg(feature = "receive")]
                  if let Some(user_id) = &ev.user_id {
@@ -4370,7 +4445,7 @@ index c62b871..86cb16a 100644
                  }
  
                  drop(interconnect.events.send(EventMessage::FireCoreEvent(
-@@ -273,7 +363,7 @@ impl AuxNetwork {
+@@ -273,7 +373,7 @@ impl AuxNetwork {
              GatewayEvent::ClientDisconnect(ev) => {
                  #[cfg(feature = "receive")]
                  {
@@ -4379,7 +4454,7 @@ index c62b871..86cb16a 100644
                  }
  
                  self.recognized_user_ids.remove(&ev.user_id);
-@@ -286,16 +376,11 @@ impl AuxNetwork {
+@@ -286,25 +386,20 @@ impl AuxNetwork {
                  self.recognized_user_ids.extend(&ev.user_ids);
              },
              GatewayEvent::HeartbeatAck(ev) => {
@@ -4400,7 +4475,9 @@ index c62b871..86cb16a 100644
              },
              GatewayEvent::DavePrepareTransition(ev) => {
                  self.dave_pending_transitions
-@@ -304,7 +389,7 @@ impl AuxNetwork {
+-                    .insert(ev.transition_id, ev.protocol_version);
++                    .insert(ev.transition_id, (ev.protocol_version, None));
+ 
                  if ev.transition_id == 0 {
                      self.execute_dave_transition(ev.transition_id);
                  } else if ev.protocol_version == 0 {
@@ -4409,7 +4486,24 @@ index c62b871..86cb16a 100644
                          dave_session.set_passthrough_mode(true, Some(120));
                      }
  
-@@ -331,7 +416,7 @@ impl AuxNetwork {
+@@ -320,8 +415,14 @@ impl AuxNetwork {
+                 self.execute_dave_transition(ev.transition_id);
+             },
+             GatewayEvent::DavePrepareEpoch(ev) if ev.epoch == 1 => {
+-                self.dave_protocol_version
+-                    .store(ev.protocol_version, Ordering::Relaxed);
++                self.dave_next_version = ev.protocol_version;
++                if ev.protocol_version == 0 {
++                    self.dave_protocol_version.store(0, Ordering::Relaxed);
++                }
++                // Those keys are gone.
++                for (_, epoch) in self.dave_pending_transitions.values_mut() {
++                    *epoch = None;
++                }
+                 match self.reinit_dave_session().await {
+                     Err(DaveReinitError::Ws(e)) => return Err(e),
+                     Err(e) => {
+@@ -331,7 +432,7 @@ impl AuxNetwork {
                  }
              },
              GatewayEvent::DaveMlsExternalSender(ev) => {
@@ -4418,7 +4512,7 @@ index c62b871..86cb16a 100644
                      if let Err(e) = dave_session.set_external_sender(&ev.external_sender) {
                          warn!(error = ?e, "error setting MLS external sender");
                      }
-@@ -342,7 +427,7 @@ impl AuxNetwork {
+@@ -342,7 +443,7 @@ impl AuxNetwork {
                      DaveMlsProposalsOperationType::Append => davey::ProposalsOperationType::APPEND,
                      DaveMlsProposalsOperationType::Revoke => davey::ProposalsOperationType::REVOKE,
                  };
@@ -4427,7 +4521,51 @@ index c62b871..86cb16a 100644
                  {
                      match dave_session.process_proposals(
                          operation_type,
-@@ -449,7 +534,7 @@ impl AuxNetwork {
+@@ -377,10 +478,10 @@ impl AuxNetwork {
+             GatewayEvent::DaveMlsAnnounceCommitTransition(ev) => {
+                 match self.dave_process_commit(&ev.commit_message) {
+                     Some(Ok(())) if ev.transition_id != 0 => {
+-                        let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
++                        let protocol_version = self.dave_next_version;
+ 
+                         self.dave_pending_transitions
+-                            .insert(ev.transition_id, protocol_version);
++                            .insert(ev.transition_id, (protocol_version, self.dave_epoch()));
+                         self.ws_client
+                             .send_json(&GatewayEvent::from(DaveTransitionReady {
+                                 transition_id: ev.transition_id,
+@@ -403,15 +504,17 @@ impl AuxNetwork {
+                             _ => {},
+                         }
+                     },
+-                    Some(Ok(())) | None => {},
++                    // There is nothing to wait for.
++                    Some(Ok(())) => self.dave_begin(),
++                    None => {},
+                 }
+             },
+             GatewayEvent::DaveMlsWelcome(ev) => match self.dave_process_welcome(&ev.welcome) {
+                 Some(Ok(())) if ev.transition_id != 0 => {
+-                    let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
++                    let protocol_version = self.dave_next_version;
+ 
+                     self.dave_pending_transitions
+-                        .insert(ev.transition_id, protocol_version);
++                        .insert(ev.transition_id, (protocol_version, self.dave_epoch()));
+                     self.ws_client
+                         .send_json(&GatewayEvent::from(DaveTransitionReady {
+                             transition_id: ev.transition_id,
+@@ -435,7 +538,8 @@ impl AuxNetwork {
+                         _ => {},
+                     }
+                 },
+-                Some(Ok(())) | None => {},
++                Some(Ok(())) => self.dave_begin(),
++                None => {},
+             },
+             other => {
+                 trace!("Received other websocket data: {:?}", other);
+@@ -449,7 +553,7 @@ impl AuxNetwork {
          &mut self,
          commit_message: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessCommitError>> {
@@ -4436,7 +4574,7 @@ index c62b871..86cb16a 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_commit(commit_message))
-@@ -459,7 +544,7 @@ impl AuxNetwork {
+@@ -459,29 +563,31 @@ impl AuxNetwork {
          &mut self,
          welcome: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessWelcomeError>> {
@@ -4445,7 +4583,14 @@ index c62b871..86cb16a 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_welcome(welcome))
-@@ -473,7 +558,7 @@ impl AuxNetwork {
+     }
+ 
+     async fn reinit_dave_session(&mut self) -> Result<(), DaveReinitError> {
+-        let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
++        let protocol_version = self.dave_next_version;
+ 
+         if let Some(dave_protocol_version) = NonZeroU16::new(protocol_version) {
+             let user_id = self.info.user_id.0.into();
              let channel_id = self.info.channel_id.0.into();
  
              let key_package =
@@ -4454,8 +4599,10 @@ index c62b871..86cb16a 100644
                      dave_session.reinit(dave_protocol_version, user_id, channel_id, None)?;
                      dave_session.create_key_package()?
                  } else {
-@@ -481,7 +566,7 @@ impl AuxNetwork {
+                     let mut dave_session =
                          davey::DaveSession::new(dave_protocol_version, user_id, channel_id, None)?;
++                    dave_session.set_receiving(cfg!(feature = "receive"));
++                    dave_session.set_sender(self.dave_sender.clone());
                      let key_package = dave_session.create_key_package()?;
  
 -                    *self.dave_session.write().unwrap() = Some(dave_session);
@@ -4463,7 +4610,7 @@ index c62b871..86cb16a 100644
  
                      key_package
                  };
-@@ -491,7 +576,7 @@ impl AuxNetwork {
+@@ -491,7 +597,7 @@ impl AuxNetwork {
                      key_package,
                  }))
                  .await?;
@@ -4472,7 +4619,21 @@ index c62b871..86cb16a 100644
              dave_session.reset()?;
              dave_session.set_passthrough_mode(true, Some(10));
          }
-@@ -511,7 +596,7 @@ impl AuxNetwork {
+@@ -500,10 +606,12 @@ impl AuxNetwork {
+     }
+ 
+     fn execute_dave_transition(&mut self, transition_id: u16) {
+-        let Some(new_version) = self.dave_pending_transitions.get(&transition_id).copied() else {
++        let Some((new_version, epoch)) = self.dave_pending_transitions.remove(&transition_id)
++        else {
+             warn!("Received DaveExecuteTransition for unknown transition ID {transition_id}");
+             return;
+         };
++        self.send_in(epoch);
+         let old_version = self.dave_protocol_version.load(Ordering::Relaxed);
+ 
+         self.dave_protocol_version
+@@ -511,15 +619,49 @@ impl AuxNetwork {
  
          // Upgraded from transport-only encryption
          if transition_id > 0 && old_version == 0 && new_version != 0 {
@@ -4481,7 +4642,26 @@ index c62b871..86cb16a 100644
                  dave_session.set_passthrough_mode(true, Some(10));
              }
          }
-@@ -520,6 +605,21 @@ impl AuxNetwork {
++    }
++
++    /// What was set up is used from now on.
++    fn dave_begin(&self) {
++        self.send_in(self.dave_epoch());
++        self.dave_protocol_version
++            .store(self.dave_next_version, Ordering::Relaxed);
++    }
+ 
+-        self.dave_pending_transitions.remove(&transition_id);
++    /// Every listener has the keys of `epoch` by now.
++    fn send_in(&self, epoch: Option<u64>) {
++        if let (Some(epoch), Some(session)) = (epoch, &mut *dave_lock(&self.dave_session)) {
++            session.send_in_epoch(epoch);
++        }
++    }
++
++    fn dave_epoch(&self) -> Option<u64> {
++        let session = dave_lock(&self.dave_session);
++        session.as_ref()?.epoch().map(|epoch| epoch.as_u64())
      }
  }
  
@@ -4495,7 +4675,9 @@ index c62b871..86cb16a 100644
 +        error!("DAVE session lock was poisoned; discarding the session");
 +        session.clear_poison();
 +        let mut guard = poisoned.into_inner();
-+        *guard = None;
++        if let Some(broken) = guard.take() {
++            broken.sender().forget();
++        }
 +        guard
 +    })
 +}
@@ -4503,7 +4685,7 @@ index c62b871..86cb16a 100644
  #[instrument(skip(interconnect, aux))]
  pub(crate) async fn runner(mut interconnect: Interconnect, mut aux: AuxNetwork) {
      trace!("WS thread started.");
-@@ -555,3 +655,69 @@ fn ws_error_is_not_final(err: &WsError) -> bool {
+@@ -555,3 +697,69 @@ fn ws_error_is_not_final(err: &WsError) -> bool {
          },
      }
  }
@@ -4574,7 +4756,7 @@ index c62b871..86cb16a 100644
 +    }
 +}
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
-index 7c36f80..2eead09 100644
+index 7c36f80..3d8a59e 100644
 --- a/src/driver/test_impls.rs
 +++ b/src/driver/test_impls.rs
 @@ -8,13 +8,14 @@ use super::{
@@ -4602,7 +4784,31 @@ index 7c36f80..2eead09 100644
  
          #[cfg(feature = "receive")]
          let (udp_receiver_tx, udp_receiver_rx) = flume::unbounded();
-@@ -166,6 +167,7 @@ impl Mixer {
+@@ -71,6 +72,7 @@ impl Mixer {
+         let cipher = mode.cipher_from_key(&[0u8; 32]).unwrap();
+         let crypto_state = mode.into();
+         let dave_protocol_version = Arc::new(AtomicU16::new(davey::DAVE_PROTOCOL_VERSION));
++        let dave_sender = davey::FrameSender::default();
+         let dave_session = Arc::new(RwLock::new(Some(
+             davey::DaveSession::new(
+                 NonZeroU16::new(1).expect("failed to initialize NonZeroU16 from static value"),
+@@ -86,6 +88,7 @@ impl Mixer {
+             cipher,
+             crypto_state,
+             dave_session,
++            dave_sender,
+             dave_protocol_version,
+             udp_rx: udp_receiver_tx,
+             udp_tx,
+@@ -96,6 +99,7 @@ impl Mixer {
+             cipher,
+             crypto_state,
+             dave_session,
++            dave_sender,
+             dave_protocol_version,
+             udp_tx,
+         };
+@@ -166,6 +170,7 @@ impl Mixer {
          out
      }
  

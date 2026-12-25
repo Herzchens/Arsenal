@@ -99,7 +99,7 @@ const MKV_METADATA_INFO: MetadataInfo = MetadataInfo {
 //     are wrapped in options.
 
 type MkvEbmlIterator<R> = EbmlIterator<R, MkvSchema>;
-type MkvEbmlElementHeader = EbmlElementHeader<MkvSchema>;
+pub(crate) type MkvEbmlElementHeader = EbmlElementHeader<MkvSchema>;
 
 /// Matroska ticks.
 ///

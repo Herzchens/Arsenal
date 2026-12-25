@@ -147,6 +147,9 @@ pub struct IsoMp4Reader<'s> {
     moov: Arc<MoovAtom>,
 }
 
+/// The most tracks that may have a segment index.
+const MAX_INDEXED_TRACKS: usize = 1024;
+
 impl<'s> IsoMp4Reader<'s> {
     pub fn try_new(mut mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
         // To get to beginning of the atom.
@@ -170,6 +173,7 @@ impl<'s> IsoMp4Reader<'s> {
         };
 
         let mut metadata = opts.external_data.metadata.unwrap_or_default();
+        let mut has_meta = false;
 
         // Parse all atoms if the stream is seekable, otherwise parse all atoms up-to the mdat atom.
         let mut it = AtomIterator::new(mss, total_len);
@@ -188,6 +192,10 @@ impl<'s> IsoMp4Reader<'s> {
                 }
                 AtomType::SegmentIndex => {
                     let sidx = it.read_atom::<SidxAtom>()?;
+
+                    if sidx_timespans.len() >= MAX_INDEXED_TRACKS {
+                        return decode_error("isomp4: too many segment indexes");
+                    }
 
                     // Calculate the total duration, per track, from the segment index atoms.
                     let sidx_timespan = sidx_timespans
@@ -224,8 +232,10 @@ impl<'s> IsoMp4Reader<'s> {
                         break;
                     }
                 }
-                AtomType::Meta => {
-                    // Read the metadata atom and append it to the log.
+                AtomType::Meta if !has_meta => {
+                    has_meta = true;
+
+                    // Read the metadata atom and append it to the log. There is one at most.
                     let mut meta = it.read_atom::<MetaAtom>()?;
 
                     if let Some(rev) = meta.take_metadata() {

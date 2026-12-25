@@ -20,19 +20,58 @@ index bebd288..0599653 100644
  keywords = [
      "media",
 diff --git a/src/demuxer.rs b/src/demuxer.rs
-index 14b7780..9a65d54 100644
+index 14b7780..a3a5521 100644
 --- a/src/demuxer.rs
 +++ b/src/demuxer.rs
-@@ -27,7 +27,7 @@ use crate::schema::{MkvElement, MkvSchema};
+@@ -26,8 +26,8 @@ use crate::lacing::{Frame, extract_frames};
+ use crate::schema::{MkvElement, MkvSchema};
  use crate::segment::{
      AttachmentsElement, BlockGroupElement, ChaptersElement, CuesElement, EbmlHeaderElement,
-     InfoElement, MatroskaTicks, NonZeroMatroskaTicks, SeekHeadElement, SegmentTicks,
+-    InfoElement, MatroskaTicks, NonZeroMatroskaTicks, SeekHeadElement, SegmentTicks,
 -    SignedTrackTicks, TagsElement, TargetTagsMap, TracksElement,
-+    TagsElement, TargetTagsMap, TracksElement,
++    InfoElement, MatroskaTicks, MkvEbmlElementHeader, NonZeroMatroskaTicks, SeekHeadElement,
++    SegmentTicks, TagsElement, TargetTagsMap, TracksElement,
  };
  
  const MKV_FORMAT_INFO: FormatInfo =
-@@ -369,17 +369,12 @@ impl<'s> MkvReader<'s> {
+@@ -71,6 +71,14 @@ struct ClusterState {
+     start: u64,
+ }
+ 
++/// Whether an attachments element is small enough to be read. A cover is; the fonts of a video are
++/// many megabytes that no sound is made of.
++fn is_worth_reading(header: &MkvEbmlElementHeader) -> bool {
++    const MAX_ATTACHMENTS_LEN: u64 = 8 * 1024 * 1024;
++
++    header.data_size().is_some_and(|len| len <= MAX_ATTACHMENTS_LEN)
++}
++
+ impl<'s> MkvReader<'s> {
+     pub fn try_new(mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
+         // Get the total length of the stream, if possible.
+@@ -142,7 +150,7 @@ impl<'s> MkvReader<'s> {
+                     // find anything useful.
+                     break;
+                 }
+-                MkvElement::Attachments => {
++                MkvElement::Attachments if is_worth_reading(header) => {
+                     // Only one attachments element per segment is expected.
+                     if attachments.is_some() {
+                         log::warn!("unexpected attachments element");
+@@ -178,6 +186,12 @@ impl<'s> MkvReader<'s> {
+ 
+                 // Resume iteration.
+                 let element_type = match it.next_header()? {
++                    Some(header)
++                        if header.element_type() == MkvElement::Attachments
++                            && !is_worth_reading(header) =>
++                    {
++                        continue;
++                    }
+                     Some(header) => header.element_type(),
+                     _ => continue,
+                 };
+@@ -369,17 +383,12 @@ impl<'s> MkvReader<'s> {
          Ok(SeekedTo { track_id, required_ts: ts, actual_ts })
      }
  
@@ -52,7 +91,7 @@ index 14b7780..9a65d54 100644
              Err(err) => {
                  // Restore saved iterator and cluster states.
                  self.iter.restore_state(iter_state)?;
-@@ -390,23 +385,25 @@ impl<'s> MkvReader<'s> {
+@@ -390,23 +399,25 @@ impl<'s> MkvReader<'s> {
          }
      }
  
@@ -87,7 +126,7 @@ index 14b7780..9a65d54 100644
                      break;
                  }
                  target_cue_point = Some(cue_point);
-@@ -416,17 +413,16 @@ impl<'s> MkvReader<'s> {
+@@ -416,17 +427,16 @@ impl<'s> MkvReader<'s> {
                  target_cue_point.ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
  
              log::debug!(
@@ -108,7 +147,7 @@ index 14b7780..9a65d54 100644
  
              // Resume iteration.
              let cluster = match self.iter.next_header()? {
-@@ -437,23 +433,17 @@ impl<'s> MkvReader<'s> {
+@@ -437,23 +447,17 @@ impl<'s> MkvReader<'s> {
                  _ => return seek_error(SeekErrorKind::Unseekable),
              };
  
@@ -135,7 +174,7 @@ index 14b7780..9a65d54 100644
              }
          }
  
-@@ -613,14 +603,11 @@ impl FormatReader for MkvReader<'_> {
+@@ -613,14 +617,11 @@ impl FormatReader for MkvReader<'_> {
                      }
                  };
                  let track_id = track.id;
@@ -152,10 +191,103 @@ index 14b7780..9a65d54 100644
                      None => seek_error(SeekErrorKind::InvalidTrack),
                  }
              }
+@@ -671,6 +672,7 @@ impl From<EbmlError> for Error {
+         let msg = match value {
+             EbmlError::IoError(err) => return Error::IoError(err),
+             EbmlError::InvalidEbmlElementIdLength => "mkv (ebml): invalid ebml element id length",
++            EbmlError::TooMuchToKeep => "mkv: impossibly long element",
+             EbmlError::InvalidEbmlDataLength => "mkv (ebml): invalid ebml vint length",
+             EbmlError::UnknownElement => "mkv (ebml): the element is unknown",
+             EbmlError::UnknownElementDataSize => "mkv (ebml): the element data size is unknown",
+diff --git a/src/ebml.rs b/src/ebml.rs
+index 135cfe7..f329b4c 100644
+--- a/src/ebml.rs
++++ b/src/ebml.rs
+@@ -20,6 +20,8 @@ pub enum EbmlError {
+     InvalidEbmlElementIdLength,
+     /// The encoding of an EBML element data size was invalid.
+     InvalidEbmlDataLength,
++    /// The elements that have to be kept in memory are impossibly long.
++    TooMuchToKeep,
+     /// The operation could not be completed because the element type is unknown.
+     UnknownElement,
+     /// The operation could not be completed because the element's data size is not known.
+@@ -286,13 +288,25 @@ pub(crate) struct EbmlIterator<R: ReadEbml, S: EbmlSchema> {
+     current: Option<EbmlElementHeader<S>>,
+     /// The length of the container, if known.
+     len: Option<u64>,
++    /// How much may still be read of the elements that are kept.
++    kept_left: u64,
++    /// Whether the element being read is, or is part of, one that is kept.
++    keeping: bool,
+ }
+ 
++/// What is read of the elements at the root and right below it, most of all the cues and tags, is
++/// kept for as long as the reader lives. Two days of audio take a fraction of this, but a stream
++/// may claim more, and go on.
++const MAX_KEPT_LEN: u64 = 32 * 1024 * 1024;
++
++/// What a master element takes in memory at least, however few bytes the stream spends on it.
++const KEPT_ELEMENT_LEN: u64 = 128;
++
+ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
+     pub(crate) fn new(reader: R, schema: S, len: Option<u64>) -> Self {
+         // Pre-allocate the iteration stack.
+         let stack = Vec::with_capacity(S::MAX_DEPTH);
+-        Self { reader, schema, stack, current: None, len }
++        Self { reader, schema, stack, current: None, len, kept_left: MAX_KEPT_LEN, keeping: false }
+     }
+ 
+     /// Get a reference to the schema being used by the EBML reader.
+@@ -592,9 +606,21 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
+             if info.data_type() == EbmlDataType::Master && info.element_type() == E::TYPE {
+                 // The current element is a master element with the same type of the element being
+                 // read.
++                if self.stack.len() <= 1 {
++                    let size = header.data_size.ok_or(EbmlError::UnknownElementDataSize)?;
++                    self.keep(size)?;
++                    self.keeping = true;
++                }
++                else if self.keeping {
++                    self.keep(0)?;
++                }
++                let outermost = self.stack.len() <= 1;
+                 self.push_element()?;
+                 let element = E::read(self, &header)?;
+                 self.pop_element()?;
++                if outermost {
++                    self.keeping = false;
++                }
+                 Ok(element)
+             }
+             else {
+@@ -608,6 +634,13 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
+         }
+     }
+ 
++    /// Counts an element of `size` bytes that is kept in memory.
++    fn keep(&mut self, size: u64) -> Result<()> {
++        let len = size.saturating_add(KEPT_ELEMENT_LEN);
++        self.kept_left = self.kept_left.checked_sub(len).ok_or(EbmlError::TooMuchToKeep)?;
++        Ok(())
++    }
++
+     /// Skip element data instead of reading it.
+     pub(crate) fn skip_data(&mut self) -> Result<()> {
+         let header = self.current_or_err()?;
 diff --git a/src/segment.rs b/src/segment.rs
-index 86aead1..badd869 100644
+index 86aead1..619e9cc 100644
 --- a/src/segment.rs
 +++ b/src/segment.rs
+@@ -99,7 +99,7 @@ const MKV_METADATA_INFO: MetadataInfo = MetadataInfo {
+ //     are wrapped in options.
+ 
+ type MkvEbmlIterator<R> = EbmlIterator<R, MkvSchema>;
+-type MkvEbmlElementHeader = EbmlElementHeader<MkvSchema>;
++pub(crate) type MkvEbmlElementHeader = EbmlElementHeader<MkvSchema>;
+ 
+ /// Matroska ticks.
+ ///
 @@ -114,18 +114,6 @@ impl MatroskaTicks {
          self.0
      }

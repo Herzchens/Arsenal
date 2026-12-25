@@ -6,6 +6,7 @@ use super::{
     crypto::Cipher,
     tasks::{
         message::*,
+        mixer::delivery::Delivery,
         ws::{self as ws_task, AuxNetwork, AuxNetworkSetup},
     },
     Config,
@@ -25,6 +26,9 @@ use discortp::discord::{IpDiscoveryPacket, IpDiscoveryType, MutableIpDiscoveryPa
 use error::{Error, Result};
 use flume::Sender;
 use serenity_voice_model::payload::DaveMlsKeyPackage;
+#[cfg(not(feature = "receive"))]
+use crate::driver::tasks::mixer::delivery::take_only_reports;
+#[cfg(not(feature = "receive"))]
 use socket2::Socket;
 use std::sync::{atomic::AtomicU16, Arc, RwLock};
 use std::{net::IpAddr, num::NonZeroU16, str::FromStr};
@@ -122,19 +126,6 @@ impl Connection {
 
         let udp = UdpSocket::bind("0.0.0.0:0").await?;
 
-        // Optimisation for non-receive case: set rx buffer size to zero.
-        let udp = if cfg!(feature = "receive") {
-            udp
-        } else {
-            let socket = Socket::from(udp.into_std()?);
-
-            // Some operating systems do not allow setting the recv buffer to 0.
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            socket.set_recv_buffer_size(0)?;
-
-            UdpSocket::from_std(socket.into())?
-        };
-
         udp.connect((ready.ip, ready.port)).await?;
 
         // Follow Discord's IP Discovery procedures, in case NAT tunnelling is needed.
@@ -213,7 +204,11 @@ impl Connection {
             (udp_rx, udp_tx)
         };
         #[cfg(not(feature = "receive"))]
-        let udp_tx = udp.into_std()?;
+        let udp_tx = {
+            let socket = Socket::from(udp.into_std()?);
+            take_only_reports(&socket)?;
+            socket.into()
+        };
 
         let ssrc = ready.ssrc;
 
@@ -229,6 +224,7 @@ impl Connection {
             #[cfg(feature = "receive")]
             udp_rx: udp_receiver_msg_tx,
             udp_tx,
+            delivery: Delivery::new(ready.ssrc),
         };
 
         interconnect

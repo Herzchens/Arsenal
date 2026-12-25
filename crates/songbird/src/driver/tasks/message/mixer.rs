@@ -5,7 +5,7 @@ use super::UdpRxMessage;
 use super::{Interconnect, TrackContext, WsMessage};
 
 use crate::{
-    driver::{crypto::Cipher, Bitrate, Config, CryptoState},
+    driver::{crypto::Cipher, tasks::mixer::delivery::Delivery, Bitrate, Config, CryptoState},
     input::{AudioStreamError, Compose, Parsed},
 };
 use flume::Sender;
@@ -25,6 +25,7 @@ pub struct MixerConnection {
     #[cfg(feature = "receive")]
     pub udp_rx: Sender<UdpRxMessage>,
     pub udp_tx: UdpSocket,
+    pub delivery: Delivery,
 }
 
 pub enum MixerMessage {

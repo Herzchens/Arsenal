@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..7bde236 100644
+index e3bf0c2..b57ef01 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -81,7 +81,7 @@ index e3bf0c2..7bde236 100644
  full-doc = [
      "default",
      "tungstenite",
-@@ -104,55 +105,58 @@ full-doc = [
+@@ -104,55 +105,57 @@ full-doc = [
  ]
  gateway = [
      "dep:async-trait",
@@ -114,12 +114,12 @@ index e3bf0c2..7bde236 100644
  receive = [
      "dep:bytes",
      "discortp?/demux",
-     "discortp?/rtcp",
- ]
+-    "discortp?/rtcp",
++]
 +resample = [
 +    "driver",
 +    "dep:rubato",
-+]
+ ]
  rustls = [
 -    "reqwest?/rustls-tls",
      "serenity?/rustls_backend",
@@ -160,7 +160,7 @@ index e3bf0c2..7bde236 100644
  
  [dependencies.async-trait]
  version = "0.1"
-@@ -167,24 +171,14 @@ version = "1"
+@@ -167,51 +170,39 @@ version = "1"
  optional = true
  
  [dependencies.chacha20poly1305]
@@ -189,7 +189,12 @@ index e3bf0c2..7bde236 100644
  
  [dependencies.discortp]
  version = "0.6"
-@@ -196,22 +190,19 @@ features = [
+ features = [
+     "discord",
+     "pnet",
++    "rtcp",
+     "rtp",
+ ]
  optional = true
  default-features = false
  
@@ -267,12 +272,13 @@ index e3bf0c2..7bde236 100644
  features = [
      "voice",
      "gateway",
-@@ -274,11 +261,11 @@ version = "0.3"
+@@ -274,11 +261,12 @@ version = "0.3"
  optional = true
  
  [dependencies.socket2]
 -version = "0.5"
 +version = "0.6"
++features = ["all"]
  optional = true
  
  [dependencies.stream_lib]
@@ -281,7 +287,7 @@ index e3bf0c2..7bde236 100644
  optional = true
  default-features = false
  
-@@ -287,12 +274,12 @@ version = "1"
+@@ -287,12 +275,12 @@ version = "1"
  optional = true
  
  [dependencies.symphonia]
@@ -296,7 +302,7 @@ index e3bf0c2..7bde236 100644
  optional = true
  
  [dependencies.tokio]
-@@ -301,7 +288,7 @@ optional = true
+@@ -301,7 +289,7 @@ optional = true
  default-features = false
  
  [dependencies.tokio-tungstenite]
@@ -305,7 +311,7 @@ index e3bf0c2..7bde236 100644
  features = ["url"]
  optional = true
  
-@@ -311,12 +298,9 @@ features = ["io"]
+@@ -311,12 +299,9 @@ features = ["io"]
  optional = true
  
  [dependencies.tokio-websockets]
@@ -319,7 +325,7 @@ index e3bf0c2..7bde236 100644
  ]
  optional = true
  
-@@ -324,23 +308,16 @@ optional = true
+@@ -324,23 +309,16 @@ optional = true
  version = "0.1"
  features = ["log"]
  
@@ -345,7 +351,7 @@ index e3bf0c2..7bde236 100644
  [dependencies.url]
  version = "2"
  optional = true
-@@ -353,14 +330,11 @@ optional = true
+@@ -353,14 +331,11 @@ optional = true
  [dev-dependencies.byteorder]
  version = "1"
  
@@ -633,19 +639,20 @@ index d4197d2..c1b7a70 100644
      /// Path to a DCA source.
      ///
 diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
-index bc06c07..44da65a 100644
+index bc06c07..011460c 100644
 --- a/src/driver/connection/mod.rs
 +++ b/src/driver/connection/mod.rs
-@@ -6,7 +6,7 @@ use super::{
+@@ -6,7 +6,8 @@ use super::{
      crypto::Cipher,
      tasks::{
          message::*,
 -        ws::{self as ws_task, AuxNetwork},
++        mixer::delivery::Delivery,
 +        ws::{self as ws_task, AuxNetwork, AuxNetworkSetup},
      },
      Config,
      CryptoMode,
-@@ -18,7 +18,7 @@ use crate::{
+@@ -18,13 +19,16 @@ use crate::{
          Event as GatewayEvent,
          ProtocolData,
      },
@@ -654,7 +661,16 @@ index bc06c07..44da65a 100644
      ConnectionInfo,
  };
  use discortp::discord::{IpDiscoveryPacket, IpDiscoveryType, MutableIpDiscoveryPacket};
-@@ -36,6 +36,7 @@ pub(crate) struct Connection {
+ use error::{Error, Result};
+ use flume::Sender;
+ use serenity_voice_model::payload::DaveMlsKeyPackage;
++#[cfg(not(feature = "receive"))]
++use crate::driver::tasks::mixer::delivery::take_only_reports;
++#[cfg(not(feature = "receive"))]
+ use socket2::Socket;
+ use std::sync::{atomic::AtomicU16, Arc, RwLock};
+ use std::{net::IpAddr, num::NonZeroU16, str::FromStr};
+@@ -36,6 +40,7 @@ pub(crate) struct Connection {
      pub(crate) info: ConnectionInfo,
      pub(crate) ssrc: u32,
      pub(crate) ws: Sender<WsMessage>,
@@ -662,7 +678,7 @@ index bc06c07..44da65a 100644
  }
  
  impl Connection {
-@@ -45,14 +46,12 @@ impl Connection {
+@@ -45,14 +50,12 @@ impl Connection {
          config: &Config,
          idx: usize,
      ) -> Result<Connection> {
@@ -681,7 +697,7 @@ index bc06c07..44da65a 100644
          }
      }
  
-@@ -64,7 +63,8 @@ impl Connection {
+@@ -64,7 +67,8 @@ impl Connection {
      ) -> Result<Connection> {
          let url = generate_url(&info.endpoint)?;
  
@@ -691,7 +707,27 @@ index bc06c07..44da65a 100644
          let (ws_msg_tx, ws_msg_rx) = flume::unbounded();
  
          let mut hello = None;
-@@ -188,6 +188,7 @@ impl Connection {
+@@ -122,19 +126,6 @@ impl Connection {
+ 
+         let udp = UdpSocket::bind("0.0.0.0:0").await?;
+ 
+-        // Optimisation for non-receive case: set rx buffer size to zero.
+-        let udp = if cfg!(feature = "receive") {
+-            udp
+-        } else {
+-            let socket = Socket::from(udp.into_std()?);
+-
+-            // Some operating systems do not allow setting the recv buffer to 0.
+-            #[cfg(any(target_os = "linux", target_os = "windows"))]
+-            socket.set_recv_buffer_size(0)?;
+-
+-            UdpSocket::from_std(socket.into())?
+-        };
+-
+         udp.connect((ready.ip, ready.port)).await?;
+ 
+         // Follow Discord's IP Discovery procedures, in case NAT tunnelling is needed.
+@@ -188,6 +179,7 @@ impl Connection {
  
          let (cipher, dave_session, dave_protocol_version) =
              init_cipher(&mut client, &info, chosen_crypto, &ws_msg_tx).await?;
@@ -699,7 +735,20 @@ index bc06c07..44da65a 100644
          let dave_session = Arc::new(RwLock::new(dave_session));
          let dave_protocol_version = Arc::new(dave_protocol_version);
  
-@@ -222,6 +223,7 @@ impl Connection {
+@@ -212,7 +204,11 @@ impl Connection {
+             (udp_rx, udp_tx)
+         };
+         #[cfg(not(feature = "receive"))]
+-        let udp_tx = udp.into_std()?;
++        let udp_tx = {
++            let socket = Socket::from(udp.into_std()?);
++            take_only_reports(&socket)?;
++            socket.into()
++        };
+ 
+         let ssrc = ready.ssrc;
+ 
+@@ -222,11 +218,13 @@ impl Connection {
              #[cfg(not(feature = "receive"))]
              cipher,
              dave_session: dave_session.clone(),
@@ -707,7 +756,13 @@ index bc06c07..44da65a 100644
              dave_protocol_version: dave_protocol_version.clone(),
              crypto_state: chosen_crypto.into(),
              #[cfg(feature = "receive")]
-@@ -240,53 +242,58 @@ impl Connection {
+             udp_rx: udp_receiver_msg_tx,
+             udp_tx,
++            delivery: Delivery::new(ready.ssrc),
+         };
+ 
+         interconnect
+@@ -240,53 +238,58 @@ impl Connection {
          #[cfg(feature = "receive")]
          let ssrc_tracker = Arc::new(SsrcTracker::default());
  
@@ -786,7 +841,7 @@ index bc06c07..44da65a 100644
          }
      }
  
-@@ -296,13 +303,14 @@ impl Connection {
+@@ -296,13 +299,14 @@ impl Connection {
  
          // Thread may have died, we want to send to prompt a clean exit
          // (if at all possible) and then proceed as normal.
@@ -802,7 +857,7 @@ index bc06c07..44da65a 100644
              }))
              .await?;
  
-@@ -382,6 +390,7 @@ async fn init_cipher(
+@@ -382,6 +386,7 @@ async fn init_cipher(
                              None,
                          )
                          .map_err(Error::DaveInitializationError)?;
@@ -811,12 +866,12 @@ index bc06c07..44da65a 100644
                          client
                              .send_binary(&GatewayEvent::DaveMlsKeyPackage(DaveMlsKeyPackage {
 diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
-index 78df425..f0a0442 100644
+index 78df425..e0ee725 100644
 --- a/src/driver/crypto.rs
 +++ b/src/driver/crypto.rs
-@@ -1,11 +1,17 @@
+@@ -1,11 +1,16 @@
  //! Encryption schemes supported by Discord's secure RTP negotiation.
- #[cfg(any(feature = "receive", test))]
+-#[cfg(any(feature = "receive", test))]
  use super::tasks::error::Error as InternalError;
 -use aead::AeadCore;
 -use aes_gcm::{AeadInPlace, Aes256Gcm, Error as CryptoError};
@@ -835,7 +890,7 @@ index 78df425..f0a0442 100644
  #[cfg(feature = "receive")]
  use discortp::rtcp::MutableRtcpPacket;
  use discortp::MutablePacket;
-@@ -15,7 +21,6 @@ use discortp::{
+@@ -15,7 +20,6 @@ use discortp::{
      Packet,
  };
  use std::{num::Wrapping, str::FromStr};
@@ -843,7 +898,7 @@ index 78df425..f0a0442 100644
  
  use crate::error::ConnectionError;
  
-@@ -160,7 +165,6 @@ impl CryptoMode {
+@@ -160,7 +164,6 @@ impl CryptoMode {
      /// Returns the nonce length in bytes required by algorithm.
      #[must_use]
      pub const fn algorithm_nonce_size(self) -> usize {
@@ -851,7 +906,7 @@ index 78df425..f0a0442 100644
          match self {
              Self::XChaCha20Poly1305 => <XChaCha20Poly1305 as AeadCore>::NonceSize::USIZE, // => 24
              Self::Aes256Gcm => <Aes256Gcm as AeadCore>::NonceSize::USIZE,                 // => 12
-@@ -318,9 +322,12 @@ impl From<&Cipher> for EncryptionAlgorithm {
+@@ -318,9 +321,12 @@ impl From<&Cipher> for EncryptionAlgorithm {
      }
  }
  
@@ -864,7 +919,7 @@ index 78df425..f0a0442 100644
      Aes256Gcm(Box<Aes256Gcm>),
  }
  
-@@ -372,14 +379,14 @@ impl Cipher {
+@@ -372,14 +378,14 @@ impl Cipher {
                  let mut nonce = aes_gcm::Nonce::default();
                  nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
  
@@ -881,7 +936,15 @@ index 78df425..f0a0442 100644
                  post_payload[..tag_size].copy_from_slice(&tag[..]);
              },
          }
-@@ -476,15 +483,19 @@ impl Cipher {
+@@ -437,7 +443,6 @@ impl Cipher {
+     /// If successful, this returns the number of bytes to be ignored from the
+     /// start and end of the packet payload.
+     #[inline]
+-    #[cfg(any(feature = "receive", test))]
+     pub(crate) fn decrypt_pkt_in_place(
+         &self,
+         packet: &mut impl MutablePacket,
+@@ -476,15 +481,19 @@ impl Cipher {
                  let mut nonce = aes_gcm::Nonce::default();
                  nonce[..mode.nonce_size()].copy_from_slice(slice_to_use);
  
@@ -905,7 +968,7 @@ index 78df425..f0a0442 100644
              },
          }
  
-@@ -547,6 +558,47 @@ mod test {
+@@ -547,6 +556,47 @@ mod test {
          }
      }
  
@@ -2541,10 +2604,19 @@ index 9e464da..8dafbbc 100644
  pub enum TrackStateChange {
      Mode(PlayMode),
 diff --git a/src/driver/tasks/message/mixer.rs b/src/driver/tasks/message/mixer.rs
-index a94e20a..9d22ce8 100644
+index a94e20a..8df7547 100644
 --- a/src/driver/tasks/message/mixer.rs
 +++ b/src/driver/tasks/message/mixer.rs
-@@ -19,6 +19,8 @@ pub struct MixerConnection {
+@@ -5,7 +5,7 @@ use super::UdpRxMessage;
+ use super::{Interconnect, TrackContext, WsMessage};
+ 
+ use crate::{
+-    driver::{crypto::Cipher, Bitrate, Config, CryptoState},
++    driver::{crypto::Cipher, tasks::mixer::delivery::Delivery, Bitrate, Config, CryptoState},
+     input::{AudioStreamError, Compose, Parsed},
+ };
+ use flume::Sender;
+@@ -19,10 +19,13 @@ pub struct MixerConnection {
      pub cipher: Cipher,
      pub crypto_state: CryptoState,
      pub dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
@@ -2553,7 +2625,12 @@ index a94e20a..9d22ce8 100644
      pub dave_protocol_version: Arc<AtomicU16>,
      #[cfg(feature = "receive")]
      pub udp_rx: Sender<UdpRxMessage>,
-@@ -40,6 +42,11 @@ pub enum MixerMessage {
+     pub udp_tx: UdpSocket,
++    pub delivery: Delivery,
+ }
+ 
+ pub enum MixerMessage {
+@@ -40,6 +43,11 @@ pub enum MixerMessage {
      ReplaceInterconnect(Interconnect),
      RebuildEncoder,
  
@@ -2565,7 +2642,7 @@ index a94e20a..9d22ce8 100644
      Poison,
  }
  
-@@ -48,7 +55,7 @@ impl MixerMessage {
+@@ -48,7 +56,7 @@ impl MixerMessage {
      pub fn is_mixer_maybe_live(&self) -> bool {
          matches!(
              self,
@@ -2629,6 +2706,458 @@ index 3866453..5b361ea 100644
 +    pub user_ssrc_map: Mutex<HashMap<UserId, u32>>,
 +    pub ssrc_user_map: Mutex<HashMap<u32, UserId>>,
  }
+diff --git b/src/driver/tasks/mixer/delivery.rs b/src/driver/tasks/mixer/delivery.rs
+new file mode 100644
+index 0000000..c5f4d93
+--- /dev/null
++++ b/src/driver/tasks/mixer/delivery.rs
+@@ -0,0 +1,446 @@
++//! How much of what is sent gets to the voice server, and what is done about it.
++//!
++//! The voice server reports about once a second how many of the last packets it
++//! did not get. For as long as some are lost, each packet is sent again with the
++//! ones after it. Packets that are lost one by one are then made up for before
++//! their turn to be played, at the price of the bandwidth.
++
++use crate::{
++    driver::{
++        crypto::Cipher,
++        tasks::error::{Error, Result},
++    },
++    events::context_data::DeliveryData,
++};
++use discortp::{rtcp::MutableRtcpPacket, Packet};
++use std::{
++    collections::VecDeque,
++    net::UdpSocket,
++    time::{Duration, Instant},
++};
++use tracing::info;
++
++/// Between two looks at the socket. It has room for few packets, so this is less
++/// than the time between two reports.
++const LOOK: Duration = Duration::from_millis(500);
++/// What losses are added up over before anyone is told.
++const WINDOW: Duration = Duration::from_secs(10);
++/// Of 256 packets, how many have to be lost for packets to be repeated: one of the
++/// fifty in a report.
++const LOSSY: u8 = 5;
++/// From here on, each packet is repeated twice.
++const VERY_LOSSY: u8 = 26;
++/// How long packets are repeated after the last loss. Losses are not seen while
++/// they are made up for, so each time they are back this doubles.
++const HOLD: Duration = Duration::from_secs(30);
++const LONGEST_HOLD: Duration = Duration::from_secs(240);
++
++/// More than a datagram carries on the way here. Windows takes one that does not
++/// fit for a failure of the socket.
++const DATAGRAM_MAX: usize = 2048;
++const BLOCK_LEN: usize = 24;
++
++/// Leaves only reports in the queue of a socket whose voices nobody reads. Discord
++/// sends what the others in the channel say even to a deafened bot, hundreds of
++/// packets between two looks, and a report that finds the queue full is lost.
++#[cfg(not(feature = "receive"))]
++pub fn take_only_reports(socket: &socket2::Socket) -> std::io::Result<()> {
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    {
++        use socket2::SockFilter;
++        // The second byte after the UDP header is the type: take the datagram
++        // whole if it is that of a report, and nothing of it otherwise.
++        const TYPE_AT: u32 = 8 + 1;
++        const RECEIVER_REPORT: u32 = 201;
++        const LOAD_BYTE_AT: u16 = 0x30;
++        const SKIP_UNLESS_EQUAL: u16 = 0x15;
++        const TAKE: u16 = 0x06;
++        let filter = socket.attach_filter(&[
++            SockFilter::new(LOAD_BYTE_AT, 0, 0, TYPE_AT),
++            SockFilter::new(SKIP_UNLESS_EQUAL, 0, 1, RECEIVER_REPORT),
++            SockFilter::new(TAKE, 0, 0, u32::MAX),
++            SockFilter::new(TAKE, 0, 0, 0),
++        ]);
++        match filter {
++            // Reports are read so often that few of them have to fit.
++            Ok(()) => return socket.set_recv_buffer_size(2048),
++            Err(e) => tracing::warn!("The system takes no socket filter, so more is queued: {e}"),
++        }
++    }
++    socket.set_recv_buffer_size(1 << 18)
++}
++
++/// The delivery of the packets of one connection.
++pub struct Delivery {
++    ssrc: u32,
++    next_look: Instant,
++    /// A report was understood on this connection.
++    heard: bool,
++    /// The end of the time that `lost` is added up over, and the reports in it.
++    window: Option<Instant>,
++    lost: u32,
++    reports: u32,
++    repeat: Option<Box<Repeat>>,
++    hold: Duration,
++    /// When packets were last repeated.
++    repeated: Option<Instant>,
++}
++
++/// What is needed only while packets are repeated.
++struct Repeat {
++    /// The last packets, the oldest first.
++    sent: VecDeque<Vec<u8>>,
++    copies: usize,
++    until: Instant,
++}
++
++impl Delivery {
++    #[must_use]
++    pub fn new(ssrc: u32) -> Self {
++        Self {
++            ssrc,
++            next_look: Instant::now(),
++            heard: false,
++            window: None,
++            lost: 0,
++            reports: 0,
++            repeat: None,
++            hold: HOLD,
++            repeated: None,
++        }
++    }
++
++    /// Takes the reports that have arrived. Returns what was lost at the end of a
++    /// time in which something was.
++    pub fn look(
++        &mut self,
++        now: Instant,
++        socket: &UdpSocket,
++        cipher: &Cipher,
++    ) -> Result<Option<DeliveryData>> {
++        if now < self.next_look {
++            return Ok(None);
++        }
++        self.next_look = now + LOOK;
++
++        let mut buffer = [0; DATAGRAM_MAX];
++        loop {
++            match socket.recv(&mut buffer) {
++                Ok(len) =>
++                    if let Some(lost) = share_lost(&mut buffer[..len], self.ssrc, cipher) {
++                        self.reported(now, lost);
++                    },
++                Err(e) => match Error::from(e).disarm_would_block() {
++                    Ok(()) => break,
++                    Err(e) => return Err(e),
++                },
++            }
++        }
++
++        if self.repeat.as_ref().is_some_and(|r| now >= r.until) {
++            self.repeat = None;
++            self.repeated = Some(now);
++        }
++
++        if self.window.is_none_or(|end| now < end) {
++            return Ok(None);
++        }
++        let data = DeliveryData {
++            lost: self.lost as f32 / (256 * self.reports.max(1)) as f32,
++            repeating: self.repeat.is_some(),
++        };
++        self.window = None;
++        Ok(Some(data))
++    }
++
++    fn reported(&mut self, now: Instant, lost: u8) {
++        if !std::mem::replace(&mut self.heard, true) {
++            info!("The voice server reports how many packets it gets.");
++        }
++        if lost > 0 && self.window.is_none() {
++            self.window = Some(now + WINDOW);
++            (self.lost, self.reports) = (0, 0);
++        }
++        self.lost += u32::from(lost);
++        self.reports += 1;
++
++        if lost < LOSSY {
++            return;
++        }
++        let copies = if lost < VERY_LOSSY { 1 } else { 2 };
++        if let Some(repeat) = &mut self.repeat {
++            repeat.copies = repeat.copies.max(copies);
++            repeat.until = now + self.hold;
++            return;
++        }
++        let back = self
++            .repeated
++            .is_some_and(|end| now.saturating_duration_since(end) < self.hold);
++        self.hold = if back {
++            (self.hold * 2).min(LONGEST_HOLD)
++        } else {
++            HOLD
++        };
++        self.repeat = Some(Box::new(Repeat {
++            sent: VecDeque::with_capacity(2),
++            copies,
++            until: now + self.hold,
++        }));
++    }
++
++    /// Sends the packets before `packet` again if some are being lost. To be
++    /// called right after `packet` was sent.
++    #[inline]
++    pub fn repeat(&mut self, socket: &UdpSocket, packet: &[u8]) -> std::io::Result<()> {
++        match &mut self.repeat {
++            Some(repeat) => repeat.after(socket, packet),
++            None => Ok(()),
++        }
++    }
++}
++
++impl Repeat {
++    fn after(&mut self, socket: &UdpSocket, packet: &[u8]) -> std::io::Result<()> {
++        let mut result = Ok(());
++        for old in &self.sent {
++            result = result.and(socket.send(old).map(drop));
++        }
++        let mut room = if self.sent.len() < self.copies {
++            None
++        } else {
++            self.sent.pop_front()
++        }
++        .unwrap_or_default();
++        room.clear();
++        room.extend_from_slice(packet);
++        self.sent.push_back(room);
++        result
++    }
++}
++
++/// Of 256 packets of `ssrc`, how many did not arrive, if `packet` is a receiver
++/// report that says so. Anything else that arrives here is of no use.
++fn share_lost(packet: &mut [u8], ssrc: u32, cipher: &Cipher) -> Option<u8> {
++    let blocks = usize::from(*packet.first()? & 0x1f);
++    let mut report = MutableRtcpPacket::new(packet)?;
++    if !matches!(report, MutableRtcpPacket::ReceiverReport(_)) {
++        return None;
++    }
++    let header = report.packet().len() - report.payload().len();
++    let (start, end) = cipher.decrypt_pkt_in_place(&mut report, 0).ok()?;
++    let plain = report.payload();
++    let plain = plain.get(start - header..plain.len().checked_sub(end)?)?;
++    plain
++        .chunks_exact(BLOCK_LEN)
++        .take(blocks)
++        .find(|block| block[..4] == ssrc.to_be_bytes())
++        .map(|block| block[4])
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::driver::CryptoMode;
++
++    const SSRC: u32 = 0x0102_0304;
++
++    struct Rig {
++        cipher: Cipher,
++        bot: UdpSocket,
++        server: UdpSocket,
++        delivery: Delivery,
++        start: Instant,
++        nonce: u32,
++    }
++
++    impl Rig {
++        fn new() -> Self {
++            let bot = UdpSocket::bind("127.0.0.1:0").unwrap();
++            #[cfg(not(feature = "receive"))]
++            let bot = {
++                let socket = socket2::Socket::from(bot);
++                take_only_reports(&socket).unwrap();
++                UdpSocket::from(socket)
++            };
++            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
++            bot.connect(server.local_addr().unwrap()).unwrap();
++            server.connect(bot.local_addr().unwrap()).unwrap();
++            bot.set_nonblocking(true).unwrap();
++            server
++                .set_read_timeout(Some(Duration::from_millis(200)))
++                .unwrap();
++            let delivery = Delivery::new(SSRC);
++            Self {
++                cipher: CryptoMode::Aes256Gcm.cipher_from_key(&[7; 32]).unwrap(),
++                bot,
++                server,
++                start: delivery.next_look,
++                delivery,
++                nonce: 0,
++            }
++        }
++
++        fn report(&mut self, ssrc: u32, lost: u8) {
++            const TAG: usize = 16;
++            const NONCE: usize = 4;
++            let mut packet = vec![0; 8 + BLOCK_LEN + TAG + NONCE];
++            packet[..8].copy_from_slice(&[0x81, 201, 0, 7, 0, 0, 0, 9]);
++            packet[8..12].copy_from_slice(&ssrc.to_be_bytes());
++            packet[12] = lost;
++            self.nonce += 1;
++            let nonce = packet.len() - NONCE;
++            packet[nonce..].copy_from_slice(&self.nonce.to_be_bytes());
++            let len = packet.len() - 8;
++            let mut view = MutableRtcpPacket::new(&mut packet).unwrap();
++            self.cipher.encrypt_pkt_in_place(&mut view, len).unwrap();
++            self.server.send(&packet).unwrap();
++        }
++
++        /// Looks at `at` seconds from the start, once what was sent is there.
++        fn look(&mut self, at: u64) -> Option<DeliveryData> {
++            std::thread::sleep(Duration::from_millis(20));
++            let now = self.start + Duration::from_secs(at);
++            self.delivery.look(now, &self.bot, &self.cipher).unwrap()
++        }
++
++        /// What arrives when `packets` are sent.
++        fn arrive(&mut self, packets: &[&[u8]]) -> Vec<Vec<u8>> {
++            for packet in packets {
++                self.bot.send(packet).unwrap();
++                self.delivery.repeat(&self.bot, packet).unwrap();
++            }
++            let mut buffer = [0; 64];
++            std::iter::from_fn(|| {
++                let len = self.server.recv(&mut buffer).ok()?;
++                Some(buffer[..len].to_vec())
++            })
++            .collect()
++        }
++    }
++
++    #[test]
++    fn packets_are_repeated_only_while_some_are_lost() {
++        let mut rig = Rig::new();
++        rig.report(SSRC, 0);
++        assert_eq!(rig.look(0), None);
++        assert_eq!(rig.arrive(&[b"a", b"b"]), [b"a", b"b"]);
++
++        rig.report(SSRC, 70);
++        assert_eq!(rig.look(1), None);
++        let arrived = rig.arrive(&[b"c", b"d", b"e", b"f"]);
++        assert_eq!(arrived, [b"c", b"d", b"c", b"e", b"c", b"d", b"f", b"d", b"e"]);
++
++        // Over 30 s after the last loss.
++        rig.look(32);
++        assert_eq!(rig.arrive(&[b"g", b"h"]), [b"g", b"h"]);
++    }
++
++    /// Whoever reaches the socket may send anything, and so may the server.
++    #[test]
++    fn a_strange_report_is_no_report() {
++        let cipher = CryptoMode::Aes256Gcm.cipher_from_key(&[7; 32]).unwrap();
++        let mut state = 1_u64;
++        let mut below = |sides: usize| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state >> 11) as usize % sides
++        };
++        for _ in 0..200_000 {
++            let length = below(90);
++            let mut packet: Vec<u8> = (0..length).map(|_| below(256) as u8).collect();
++            if length > 1 && below(4) > 0 {
++                packet[0] = 0x80 | below(32) as u8;
++                packet[1] = 200 + below(3) as u8;
++            }
++            // Half of them are sealed properly around nonsense.
++            if length >= 8 + 16 + 4 && packet[1] == 201 && below(2) == 0 {
++                let mut view = MutableRtcpPacket::new(&mut packet).unwrap();
++                let _ = cipher.encrypt_pkt_in_place(&mut view, length - 8);
++            }
++            let _ = share_lost(&mut packet, SSRC, &cipher);
++        }
++    }
++
++    /// In a channel where others spoke, hardly any report was read.
++    #[test]
++    #[cfg(not(feature = "receive"))]
++    fn a_report_is_read_while_others_speak() {
++        let mut rig = Rig::new();
++        let mut voice = [0x55; 300];
++        (voice[0], voice[1]) = (0x90, 0x78);
++        for _ in 0..200 {
++            rig.server.send(&voice).unwrap();
++        }
++        rig.report(SSRC, 70);
++        assert_eq!(rig.look(0), None);
++        assert!(rig.delivery.repeat.is_some());
++    }
++
++    #[test]
++    fn a_little_loss_is_made_up_for_with_one_copy() {
++        let mut rig = Rig::new();
++        rig.report(SSRC, 4);
++        rig.look(0);
++        assert_eq!(rig.arrive(&[b"a", b"b"]), [b"a", b"b"]);
++        rig.report(SSRC, 10);
++        rig.look(1);
++        let arrived = rig.arrive(&[b"c", b"d", b"e"]);
++        assert_eq!(arrived, [b"c", b"d", b"c", b"e", b"d"]);
++    }
++
++    #[test]
++    fn losses_that_return_are_made_up_for_longer() {
++        let mut rig = Rig::new();
++        for (at, hold) in [(0, 30), (31, 60), (92, 120), (213, 240), (454, 240)] {
++            rig.report(SSRC, 70);
++            rig.look(at);
++            assert_eq!(rig.delivery.hold.as_secs(), hold);
++            rig.look(at + hold - 1);
++            assert!(rig.delivery.repeat.is_some());
++            rig.look(at + hold);
++            assert!(rig.delivery.repeat.is_none());
++        }
++        rig.report(SSRC, 70);
++        rig.look(5_000);
++        assert_eq!(rig.delivery.hold, HOLD);
++    }
++
++    #[test]
++    fn what_was_lost_is_told_once_for_ten_seconds() {
++        let mut rig = Rig::new();
++        for (at, lost) in [(1, 64), (6, 64), (10, 0), (11, 0)] {
++            assert_eq!(rig.look(at - 1), None);
++            rig.report(SSRC, lost);
++            let told = rig.look(at);
++            let expected = DeliveryData {
++                lost: 0.125,
++                repeating: true,
++            };
++            assert_eq!(told, (at == 11).then_some(expected));
++        }
++        rig.report(SSRC, 0);
++        assert_eq!(rig.look(40), None, "nothing was lost");
++    }
++
++    #[test]
++    fn what_is_not_a_report_on_this_stream_is_ignored() {
++        let mut rig = Rig::new();
++        rig.report(SSRC + 1, 255);
++        rig.look(0);
++        let packets: [&[u8]; 4] = [b"", b"\x81", &[0x81, 201, 0, 7, 0, 0, 0, 9], &[0xff; 1400]];
++        for (at, packet) in (1..).zip(packets) {
++            rig.server.send(packet).unwrap();
++            assert_eq!(rig.look(at), None);
++        }
++        // Not from the voice server: the key is another.
++        let key = std::mem::replace(
++            &mut rig.cipher,
++            CryptoMode::Aes256Gcm.cipher_from_key(&[8; 32]).unwrap(),
++        );
++        rig.report(SSRC, 255);
++        rig.cipher = key;
++        rig.look(9);
++        assert!(rig.delivery.repeat.is_none() && rig.delivery.window.is_none());
++    }
++}
 diff --git a/src/driver/tasks/mixer/mix_logic.rs b/src/driver/tasks/mixer/mix_logic.rs
 index 17e5369..b112c65 100644
 --- a/src/driver/tasks/mixer/mix_logic.rs
@@ -3158,10 +3687,15 @@ index 17e5369..b112c65 100644
 +    }
 +}
 diff --git a/src/driver/tasks/mixer/mod.rs b/src/driver/tasks/mixer/mod.rs
-index 25f2599..390a06e 100644
+index 25f2599..9449d12 100644
 --- a/src/driver/tasks/mixer/mod.rs
 +++ b/src/driver/tasks/mixer/mod.rs
-@@ -31,7 +31,14 @@ use discortp::{
+@@ -1,3 +1,4 @@
++pub mod delivery;
+ pub mod mix_logic;
+ mod pool;
+ mod result;
+@@ -31,7 +32,14 @@ use discortp::{
  use flume::{Receiver, SendError, Sender, TryRecvError};
  use opus2::{Application as CodingMode, Bitrate, Encoder as OpusEncoder, SoftClip};
  use rand::random;
@@ -3177,7 +3711,7 @@ index 25f2599..390a06e 100644
  use std::{
      io::Write,
      result::Result as StdResult,
-@@ -39,11 +46,18 @@ use std::{
+@@ -39,11 +47,18 @@ use std::{
      time::{Duration, Instant},
  };
  use symphonia_core::{
@@ -3200,7 +3734,7 @@ index 25f2599..390a06e 100644
      units::Time,
  };
  use tokio::runtime::Handle;
-@@ -60,7 +74,8 @@ pub struct Mixer {
+@@ -60,7 +75,8 @@ pub struct Mixer {
      pub conn_active: Option<MixerConnection>,
      pub deadline: Instant,
      pub disposer: DisposalThread,
@@ -3210,7 +3744,7 @@ index 25f2599..390a06e 100644
      pub interconnect: Interconnect,
      pub mix_rx: Receiver<MixerMessage>,
      pub muted: bool,
-@@ -76,10 +91,11 @@ pub struct Mixer {
+@@ -76,10 +92,11 @@ pub struct Mixer {
  
      pub tracks: Vec<InternalTrack>,
      track_handles: Vec<TrackHandle>,
@@ -3225,7 +3759,7 @@ index 25f2599..390a06e 100644
  
      #[cfg(test)]
      pub remaining_loops: Option<u64>,
-@@ -88,6 +104,29 @@ pub struct Mixer {
+@@ -88,6 +105,29 @@ pub struct Mixer {
      raw_msg: Option<OutputMessage>,
  }
  
@@ -3255,7 +3789,7 @@ index 25f2599..390a06e 100644
  fn new_encoder(bitrate: Bitrate, mix_mode: MixMode) -> Result<OpusEncoder> {
      let mut encoder = OpusEncoder::new(SAMPLE_RATE, mix_mode.to_opus(), CodingMode::Audio)?;
      encoder.set_bitrate(bitrate)?;
-@@ -104,8 +143,6 @@ impl Mixer {
+@@ -104,8 +144,6 @@ impl Mixer {
          config: Config,
      ) -> Self {
          let bitrate = DEFAULT_BITRATE;
@@ -3264,7 +3798,7 @@ index 25f2599..390a06e 100644
          let soft_clip = SoftClip::new(config.mix_mode.to_opus());
  
          let keepalive_packet = [0u8; MutableKeepalivePacket::minimum_packet_size()];
-@@ -115,30 +152,9 @@ impl Mixer {
+@@ -115,30 +153,9 @@ impl Mixer {
  
          let thread_pool = BlockyTaskPool::new(async_handle);
  
@@ -3295,7 +3829,7 @@ index 25f2599..390a06e 100644
          let deadline = Instant::now();
  
          Self {
-@@ -147,7 +163,7 @@ impl Mixer {
+@@ -147,7 +164,7 @@ impl Mixer {
              conn_active: None,
              deadline,
              disposer,
@@ -3304,7 +3838,7 @@ index 25f2599..390a06e 100644
              interconnect,
              mix_rx,
              muted: false,
-@@ -162,10 +178,9 @@ impl Mixer {
+@@ -162,10 +179,9 @@ impl Mixer {
  
              tracks,
              track_handles,
@@ -3317,7 +3851,7 @@ index 25f2599..390a06e 100644
  
              #[cfg(test)]
              remaining_loops: None,
-@@ -175,7 +190,23 @@ impl Mixer {
+@@ -175,7 +191,23 @@ impl Mixer {
      }
  
      fn set_bitrate(&mut self, bitrate: Bitrate) -> Result<()> {
@@ -3342,7 +3876,7 @@ index 25f2599..390a06e 100644
      }
  
      pub(crate) fn do_rebuilds(
-@@ -266,6 +297,8 @@ impl Mixer {
+@@ -266,6 +298,8 @@ impl Mixer {
                  Ok(())
              },
              MixerMessage::DropConn => {
@@ -3351,7 +3885,7 @@ index 25f2599..390a06e 100644
                  self.conn_active = None;
                  Ok(())
              },
-@@ -291,23 +324,8 @@ impl Mixer {
+@@ -291,23 +325,8 @@ impl Mixer {
              MixerMessage::SetConfig(new_config) => {
                  if new_config.mix_mode != self.config.mix_mode {
                      self.soft_clip = SoftClip::new(new_config.mix_mode.to_opus());
@@ -3377,7 +3911,7 @@ index 25f2599..390a06e 100644
                  }
  
                  self.config = Arc::new(
-@@ -333,18 +351,13 @@ impl Mixer {
+@@ -333,18 +352,13 @@ impl Mixer {
  
                  Ok(())
              },
@@ -3403,7 +3937,7 @@ index 25f2599..390a06e 100644
              },
              MixerMessage::Ws(new_ws_handle) => {
                  self.ws = new_ws_handle;
-@@ -385,10 +398,33 @@ impl Mixer {
+@@ -385,10 +399,33 @@ impl Mixer {
          Ok(())
      }
  
@@ -3437,7 +3971,7 @@ index 25f2599..390a06e 100644
          self.track_handles.push(handle.clone());
          self.interconnect
              .events
-@@ -415,6 +451,27 @@ impl Mixer {
+@@ -415,6 +452,27 @@ impl Mixer {
  
      #[inline]
      pub(crate) fn audio_commands_events(&mut self) -> Result<()> {
@@ -3465,7 +3999,7 @@ index 25f2599..390a06e 100644
          // Apply user commands.
          for (i, track) in self.tracks.iter_mut().enumerate() {
              // This causes fallible event system changes,
-@@ -488,10 +545,6 @@ impl Mixer {
+@@ -488,10 +546,6 @@ impl Mixer {
              }
          }
  
@@ -3476,7 +4010,7 @@ index 25f2599..390a06e 100644
          Ok(())
      }
  
-@@ -507,6 +560,7 @@ impl Mixer {
+@@ -507,6 +561,7 @@ impl Mixer {
          }
      }
  
@@ -3484,7 +4018,7 @@ index 25f2599..390a06e 100644
      pub fn crypto_mode(&self) -> CryptoMode {
          let mode = self.conn_active.as_ref().map(|v| v.crypto_state.kind());
          if cfg!(not(test)) {
-@@ -518,21 +572,9 @@ impl Mixer {
+@@ -518,21 +573,9 @@ impl Mixer {
  
      #[inline]
      pub fn mix_and_build_packet(&mut self, packet: &mut [u8]) -> Result<usize> {
@@ -3507,7 +4041,7 @@ index 25f2599..390a06e 100644
  
          if self.muted {
              mix_len = MixType::MixedPcm(0);
-@@ -562,10 +604,14 @@ impl Mixer {
+@@ -562,10 +605,14 @@ impl Mixer {
          } else {
              self.silence_frames = 5;
  
@@ -3524,7 +4058,7 @@ index 25f2599..390a06e 100644
                              [..n * self.config.mix_mode.channels()],
                      );
                  }
-@@ -589,10 +635,11 @@ impl Mixer {
+@@ -589,10 +636,11 @@ impl Mixer {
  
                      OutputMessage::Passthrough(opus_frame)
                  },
@@ -3540,7 +4074,7 @@ index 25f2599..390a06e 100644
              };
  
              self.raw_msg = Some(msg);
-@@ -606,8 +653,8 @@ impl Mixer {
+@@ -606,8 +654,8 @@ impl Mixer {
          let out = self.prep_packet(mix_len, packet);
  
          // Zero out all planes of the mix buffer if any audio was written.
@@ -3551,7 +4085,7 @@ index 25f2599..390a06e 100644
                  plane.fill(0.0);
              }
          }
-@@ -617,7 +664,9 @@ impl Mixer {
+@@ -617,7 +665,9 @@ impl Mixer {
  
      #[inline]
      fn prep_packet(&mut self, mix_len: MixType, packet: &mut [u8]) -> Result<usize> {
@@ -3562,7 +4096,7 @@ index 25f2599..390a06e 100644
  
          let conn = self
              .conn_active
-@@ -638,26 +687,34 @@ impl Mixer {
+@@ -638,26 +688,34 @@ impl Mixer {
          // Else encode into buffer with space for AEAD encryption headers.
          let mut payload_len = match mix_len {
              MixType::Passthrough(opus_len) => opus_len,
@@ -3613,7 +4147,44 @@ index 25f2599..390a06e 100644
          }
  
          let final_payload_size = conn
-@@ -728,7 +785,9 @@ impl Mixer {
+@@ -679,7 +737,7 @@ impl Mixer {
+     }
+ 
+     #[inline]
+-    pub(crate) fn send_packet(&self, packet: &[u8]) -> Result<()> {
++    pub(crate) fn send_packet(&mut self, packet: &[u8]) -> Result<()> {
+         #[cfg(test)]
+         let send_status = if let Some(OutputMode::Raw(tx)) = &self.config.override_connection {
+             // This case has been handled before buffer clearing in `mix_and_build_packet`.
+@@ -699,10 +757,10 @@ impl Mixer {
+     }
+ 
+     #[inline]
+-    fn send_packet_(&self, packet: &[u8]) -> Result<()> {
++    fn send_packet_(&mut self, packet: &[u8]) -> Result<()> {
+         let conn = self
+             .conn_active
+-            .as_ref()
++            .as_mut()
+             .expect("Shouldn't be mixing packets without access to a cipher + UDP dest.");
+ 
+         #[cfg(test)]
+@@ -711,12 +769,14 @@ impl Mixer {
+             drop(tx.send(packet.to_vec().into()));
+         } else {
+             conn.udp_tx.send(packet)?;
++            conn.delivery.repeat(&conn.udp_tx, packet)?;
+         }
+ 
+         #[cfg(not(test))]
+         {
+             // Normal operation: send encrypted payload to UDP Tx task.
+             conn.udp_tx.send(packet)?;
++            conn.delivery.repeat(&conn.udp_tx, packet)?;
+         }
+ 
+         Ok(())
+@@ -728,7 +788,15 @@ impl Mixer {
              let now = now.unwrap_or_else(Instant::now);
              if now >= self.keepalive_deadline {
                  conn.udp_tx.send(&self.keepalive_packet)?;
@@ -3621,10 +4192,16 @@ index 25f2599..390a06e 100644
 +                // Not a step from the old deadline: a connection that was made long
 +                // after the mixer would owe every packet of the time before it.
 +                self.keepalive_deadline = now + UDP_KEEPALIVE_GAP;
++            }
++            // With "receive", the task that hears the others takes what arrives.
++            #[cfg(not(feature = "receive"))]
++            if let Some(data) = conn.delivery.look(now, &conn.udp_tx, &conn.cipher)? {
++                let context = crate::events::CoreContext::DriverDelivery(data);
++                self.fire_event(EventMessage::FireCoreEvent(context))?;
              }
          }
  
-@@ -832,8 +891,8 @@ impl Mixer {
+@@ -832,8 +900,8 @@ impl Mixer {
              }
  
              let (mix_type, status) = mix_logic::mix_symph_indiv(
@@ -3635,7 +4212,7 @@ index 25f2599..390a06e 100644
                  input,
                  mix_state,
                  vol,
-@@ -882,3 +941,102 @@ impl Mixer {
+@@ -882,3 +950,102 @@ impl Mixer {
          MixType::MixedPcm(len)
      }
  }
@@ -4756,10 +5333,20 @@ index c62b871..bd97e64 100644
 +    }
 +}
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
-index 7c36f80..3d8a59e 100644
+index 7c36f80..31a8c7d 100644
 --- a/src/driver/test_impls.rs
 +++ b/src/driver/test_impls.rs
-@@ -8,13 +8,14 @@ use super::{
+@@ -2,19 +2,23 @@
+ 
+ use super::{
+     scheduler::*,
+-    tasks::{message::*, mixer::Mixer},
++    tasks::{
++        message::*,
++        mixer::{delivery::Delivery, Mixer},
++    },
+     *,
+ };
  use crate::{
      constants::*,
      input::{
@@ -4775,7 +5362,7 @@ index 7c36f80..3d8a59e 100644
  use flume::Receiver;
  use std::{
      io::Cursor,
-@@ -44,7 +45,7 @@ impl Mixer {
+@@ -44,7 +48,7 @@ impl Mixer {
      pub fn mock(handle: Handle, softclip: bool) -> DummyMixer {
          let (mix_tx, mix_rx) = flume::unbounded();
          let (core_tx, core_rx) = flume::unbounded();
@@ -4784,7 +5371,17 @@ index 7c36f80..3d8a59e 100644
  
          #[cfg(feature = "receive")]
          let (udp_receiver_tx, udp_receiver_rx) = flume::unbounded();
-@@ -71,6 +72,7 @@ impl Mixer {
+@@ -63,6 +67,9 @@ impl Mixer {
+         let mut out = Mixer::new(mix_rx, handle, ic, config);
+ 
+         let udp_tx = UdpSocket::bind("0.0.0.0:0").expect("Failed to create send port.");
++        udp_tx
++            .set_nonblocking(true)
++            .expect("Failed to make the port like that of a connection.");
+         udp_tx
+             .connect("127.0.0.1:5316")
+             .expect("Failed to connect to local dest port.");
+@@ -71,6 +78,7 @@ impl Mixer {
          let cipher = mode.cipher_from_key(&[0u8; 32]).unwrap();
          let crypto_state = mode.into();
          let dave_protocol_version = Arc::new(AtomicU16::new(davey::DAVE_PROTOCOL_VERSION));
@@ -4792,7 +5389,7 @@ index 7c36f80..3d8a59e 100644
          let dave_session = Arc::new(RwLock::new(Some(
              davey::DaveSession::new(
                  NonZeroU16::new(1).expect("failed to initialize NonZeroU16 from static value"),
-@@ -86,6 +88,7 @@ impl Mixer {
+@@ -86,9 +94,11 @@ impl Mixer {
              cipher,
              crypto_state,
              dave_session,
@@ -4800,15 +5397,22 @@ index 7c36f80..3d8a59e 100644
              dave_protocol_version,
              udp_rx: udp_receiver_tx,
              udp_tx,
-@@ -96,6 +99,7 @@ impl Mixer {
++            delivery: Delivery::new(0),
+         };
+ 
+         #[cfg(not(feature = "receive"))]
+@@ -96,8 +106,10 @@ impl Mixer {
              cipher,
              crypto_state,
              dave_session,
 +            dave_sender,
              dave_protocol_version,
              udp_tx,
++            delivery: Delivery::new(0),
          };
-@@ -166,6 +170,7 @@ impl Mixer {
+ 
+         out.conn_active = Some(fake_conn);
+@@ -166,6 +178,7 @@ impl Mixer {
          out
      }
  
@@ -4816,6 +5420,23 @@ index 7c36f80..3d8a59e 100644
      #[must_use]
      pub fn test_with_opus(handle: &Handle) -> DummyMixer {
          // should add a single opus-based track.
+diff --git b/src/events/context/data/delivery.rs b/src/events/context/data/delivery.rs
+new file mode 100644
+index 0000000..b022058
+--- /dev/null
++++ b/src/events/context/data/delivery.rs
+@@ -0,0 +1,11 @@
++/// How many of the packets sent lately the voice server did not get, as it reports
++/// itself.
++#[derive(Clone, Copy, Debug, PartialEq)]
++#[non_exhaustive]
++pub struct DeliveryData {
++    /// The share of packets that were lost, from 0 to 1. Those that were made up for
++    /// by repeating them may not be in it.
++    pub lost: f32,
++    /// Packets are being sent more than once to make up for the losses.
++    pub repeating: bool,
++}
 diff --git b/src/events/context/data/heartbeat.rs b/src/events/context/data/heartbeat.rs
 new file mode 100644
 index 0000000..56300f2
@@ -4834,30 +5455,32 @@ index 0000000..56300f2
 +    pub round_trip: Option<Duration>,
 +}
 diff --git a/src/events/context/data/mod.rs b/src/events/context/data/mod.rs
-index 32d9db4..b47e084 100644
+index 32d9db4..88268c7 100644
 --- a/src/events/context/data/mod.rs
 +++ b/src/events/context/data/mod.rs
-@@ -3,6 +3,7 @@
+@@ -2,7 +2,9 @@
+ //!
  //! [`EventContext`]: super::EventContext
  mod connect;
++mod delivery;
  mod disconnect;
 +mod heartbeat;
  #[cfg(feature = "receive")]
  mod rtcp;
  #[cfg(feature = "receive")]
-@@ -13,6 +14,6 @@ mod voice;
+@@ -13,6 +15,6 @@ mod voice;
  #[cfg(feature = "receive")]
  use bytes::Bytes;
  
 -pub use self::{connect::*, disconnect::*};
-+pub use self::{connect::*, disconnect::*, heartbeat::*};
++pub use self::{connect::*, delivery::*, disconnect::*, heartbeat::*};
  #[cfg(feature = "receive")]
  pub use self::{rtcp::*, rtp::*, voice::*};
 diff --git a/src/events/context/mod.rs b/src/events/context/mod.rs
-index 4a0d9b8..42ba50a 100644
+index 4a0d9b8..00b73f3 100644
 --- a/src/events/context/mod.rs
 +++ b/src/events/context/mod.rs
-@@ -55,6 +55,10 @@ pub enum EventContext<'a> {
+@@ -55,6 +55,14 @@ pub enum EventContext<'a> {
  
      /// Fires when this driver fails to connect to, or drops from, a voice channel.
      DriverDisconnect(DisconnectData<'a>),
@@ -4865,35 +5488,42 @@ index 4a0d9b8..42ba50a 100644
 +    /// Fires when the voice gateway has answered a heartbeat, or has not by the time
 +    /// the next one is due.
 +    DriverHeartbeat(HeartbeatData),
++
++    /// Fires every ten seconds for as long as the voice server reports that packets of
++    /// this driver did not arrive.
++    DriverDelivery(DeliveryData),
  }
  
  #[derive(Debug)]
-@@ -70,6 +74,7 @@ pub enum CoreContext {
+@@ -70,6 +78,8 @@ pub enum CoreContext {
      DriverConnect(InternalConnect),
      DriverReconnect(InternalConnect),
      DriverDisconnect(InternalDisconnect),
 +    DriverHeartbeat(HeartbeatData),
++    DriverDelivery(DeliveryData),
  }
  
  impl<'a> CoreContext {
-@@ -87,6 +92,7 @@ impl<'a> CoreContext {
+@@ -87,6 +97,8 @@ impl<'a> CoreContext {
              Self::DriverReconnect(evt) => EventContext::DriverReconnect(ConnectData::from(evt)),
              Self::DriverDisconnect(evt) =>
                  EventContext::DriverDisconnect(DisconnectData::from(evt)),
 +            Self::DriverHeartbeat(evt) => EventContext::DriverHeartbeat(*evt),
++            Self::DriverDelivery(evt) => EventContext::DriverDelivery(*evt),
          }
      }
  }
-@@ -108,6 +114,7 @@ impl EventContext<'_> {
+@@ -108,6 +120,8 @@ impl EventContext<'_> {
              Self::DriverConnect(_) => Some(CoreEvent::DriverConnect),
              Self::DriverReconnect(_) => Some(CoreEvent::DriverReconnect),
              Self::DriverDisconnect(_) => Some(CoreEvent::DriverDisconnect),
 +            Self::DriverHeartbeat(_) => Some(CoreEvent::DriverHeartbeat),
++            Self::DriverDelivery(_) => Some(CoreEvent::DriverDelivery),
              _ => None,
          }
      }
 diff --git a/src/events/core.rs b/src/events/core.rs
-index 9f58b7e..537c662 100644
+index 9f58b7e..5719998 100644
 --- a/src/events/core.rs
 +++ b/src/events/core.rs
 @@ -32,7 +32,7 @@
@@ -4905,7 +5535,7 @@ index 9f58b7e..537c662 100644
  #[non_exhaustive]
  pub enum CoreEvent {
      /// Speaking state update from the WS gateway, typically describing how another voice
-@@ -74,4 +74,8 @@ pub enum CoreEvent {
+@@ -74,4 +74,12 @@ pub enum CoreEvent {
  
      /// Fires when this driver fails to connect to, or drops from, a voice channel.
      DriverDisconnect,
@@ -4913,6 +5543,10 @@ index 9f58b7e..537c662 100644
 +    /// Fires when the voice gateway has answered a heartbeat, or has not by the time
 +    /// the next one is due.
 +    DriverHeartbeat,
++
++    /// Fires every ten seconds for as long as the voice server reports that packets of
++    /// this driver did not arrive.
++    DriverDelivery,
  }
 diff --git a/src/events/store.rs b/src/events/store.rs
 index 9e5e943..90f5cda 100644
@@ -5035,7 +5669,7 @@ index da82f4f..8660a90 100644
  pub enum TrackEvent {
      /// The attached track has resumed playing.
 diff --git a/src/events/untimed.rs b/src/events/untimed.rs
-index 957a437..5ad6bb6 100644
+index 957a437..abe5872 100644
 --- a/src/events/untimed.rs
 +++ b/src/events/untimed.rs
 @@ -6,7 +6,7 @@ use super::*;
@@ -5056,7 +5690,7 @@ index 957a437..5ad6bb6 100644
 +
 +    /// How many untimed events there are. Counted by the last core event, which a
 +    /// test below keeps in step.
-+    pub(crate) const COUNT: usize = Self::TRACKS + CoreEvent::DriverHeartbeat as usize + 1;
++    pub(crate) const COUNT: usize = Self::TRACKS + CoreEvent::DriverDelivery as usize + 1;
 +
 +    /// A number below [`Self::COUNT`] for each event.
 +    pub(crate) const fn index(self) -> usize {
@@ -5070,7 +5704,7 @@ index 957a437..5ad6bb6 100644
  impl From<TrackEvent> for UntimedEvent {
      fn from(evt: TrackEvent) -> Self {
          UntimedEvent::Track(evt)
-@@ -27,3 +43,62 @@ impl From<CoreEvent> for UntimedEvent {
+@@ -27,3 +43,63 @@ impl From<CoreEvent> for UntimedEvent {
          UntimedEvent::Core(evt)
      }
  }
@@ -5101,7 +5735,8 @@ index 957a437..5ad6bb6 100644
 +            CoreEvent::DriverConnect => Some(CoreEvent::DriverReconnect),
 +            CoreEvent::DriverReconnect => Some(CoreEvent::DriverDisconnect),
 +            CoreEvent::DriverDisconnect => Some(CoreEvent::DriverHeartbeat),
-+            CoreEvent::DriverHeartbeat => None,
++            CoreEvent::DriverHeartbeat => Some(CoreEvent::DriverDelivery),
++            CoreEvent::DriverDelivery => None,
 +        }
 +    }
 +

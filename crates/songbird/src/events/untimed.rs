@@ -21,7 +21,7 @@ impl UntimedEvent {
 
     /// How many untimed events there are. Counted by the last core event, which a
     /// test below keeps in step.
-    pub(crate) const COUNT: usize = Self::TRACKS + CoreEvent::DriverHeartbeat as usize + 1;
+    pub(crate) const COUNT: usize = Self::TRACKS + CoreEvent::DriverDelivery as usize + 1;
 
     /// A number below [`Self::COUNT`] for each event.
     pub(crate) const fn index(self) -> usize {
@@ -70,7 +70,8 @@ mod tests {
             CoreEvent::DriverConnect => Some(CoreEvent::DriverReconnect),
             CoreEvent::DriverReconnect => Some(CoreEvent::DriverDisconnect),
             CoreEvent::DriverDisconnect => Some(CoreEvent::DriverHeartbeat),
-            CoreEvent::DriverHeartbeat => None,
+            CoreEvent::DriverHeartbeat => Some(CoreEvent::DriverDelivery),
+            CoreEvent::DriverDelivery => None,
         }
     }
 

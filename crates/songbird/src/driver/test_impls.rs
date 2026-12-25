@@ -2,7 +2,10 @@
 
 use super::{
     scheduler::*,
-    tasks::{message::*, mixer::Mixer},
+    tasks::{
+        message::*,
+        mixer::{delivery::Delivery, Mixer},
+    },
     *,
 };
 use crate::{
@@ -65,6 +68,9 @@ impl Mixer {
 
         let udp_tx = UdpSocket::bind("0.0.0.0:0").expect("Failed to create send port.");
         udp_tx
+            .set_nonblocking(true)
+            .expect("Failed to make the port like that of a connection.");
+        udp_tx
             .connect("127.0.0.1:5316")
             .expect("Failed to connect to local dest port.");
 
@@ -92,6 +98,7 @@ impl Mixer {
             dave_protocol_version,
             udp_rx: udp_receiver_tx,
             udp_tx,
+            delivery: Delivery::new(0),
         };
 
         #[cfg(not(feature = "receive"))]
@@ -102,6 +109,7 @@ impl Mixer {
             dave_sender,
             dave_protocol_version,
             udp_tx,
+            delivery: Delivery::new(0),
         };
 
         out.conn_active = Some(fake_conn);

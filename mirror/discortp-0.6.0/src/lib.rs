@@ -7,25 +7,22 @@
 //! Packet parsers are building blocks to be manually assembled, and validation mechanisms
 //! exist but are manual.
 //!
-//! `DiscoRTP` was originally developed for use in [Serenity], and is built using [pnet].
+//! `DiscoRTP` was originally developed for use in [Serenity].
 //!
 //! All crate features are optional:
-//! * `"rtp"` includes copy-free and owned views of RTP packets. *Default*.
-//! * `"rtcp"` includes copy-free and owned views of RTCP packets. *Default*.
-//! * `"pnet"` re-includes traits from [pnet] for packet view manipulation. *Default*.
+//! * `"rtp"` includes copy-free views of RTP packets. *Default*.
+//! * `"rtcp"` includes copy-free views of RTCP packets. *Default*.
+//! * `"pnet"` changes nothing: the traits of the views are always there.
 //! * `"demux"` includes utilities for separating multiplexed RTP/RTCP streams.
 //! * `"discord"` includes platform-specific packet formats for Discord.
 //!
 //! [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
 //! [Discord]: https://discord.gg
 //! [Serenity]: https://github.com/serenity-rs/serenity
-//! [pnet]: https://docs.rs/pnet
 
 #![no_std]
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
-
-extern crate alloc;
 
 #[cfg(feature = "demux")]
 pub mod demux;
@@ -42,8 +39,6 @@ pub mod rtp;
 #[cfg(feature = "rtp")]
 pub mod wrap;
 
-#[cfg(feature = "pnet")]
-pub use pnet_macros_support::{
-	self as pnet,
-	packet::{FromPacket, MutablePacket, Packet, PacketSize},
-};
+mod view;
+
+pub use view::{MutablePacket, Packet, PacketSize};

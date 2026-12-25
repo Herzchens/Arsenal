@@ -296,6 +296,18 @@ python3 scripts/mirror.py patches <commit>    # the [patch.crates-io] table
 
 These have a patch:
 
+### discortp 0.6.0
+
+ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
+
+- The views of packets are written with a small macro instead of `pnet`, which
+  brought four packages and `regex` into every build. The owned copies of
+  packets and the conversions to them are gone.
+- The payload of an RTP packet with contributing sources starts after all of
+  them. Each was counted as one byte instead of four.
+- A reply to IP discovery with a length that does not fit is read as empty.
+  It used to panic.
+
 ### serde-saphyr 3.1.0
 
 MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).

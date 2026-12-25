@@ -3,25 +3,13 @@
 //! *These are included when using the `"rtcp"` feature.*
 
 pub mod report;
-use crate::{FromPacket, MutablePacket, Packet, PacketSize};
-use pnet_macros_support::packet::PrimitiveValues;
+use crate::view::{MutablePacket, Packet, PacketSize};
 use report::{
 	MutableReceiverReportPacket,
 	MutableSenderReportPacket,
-	ReceiverReport,
 	ReceiverReportPacket,
-	SenderReport,
 	SenderReportPacket,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Rtcp {
-	SenderReport(SenderReport),
-	ReceiverReport(ReceiverReport),
-
-	KnownType(RtcpType),
-}
 
 /// RTCP packet variants separated from the same stream.
 #[derive(Debug, PartialEq)]
@@ -40,7 +28,7 @@ impl RtcpPacket<'_> {
 	}
 }
 
-impl<'a> Packet for RtcpPacket<'a> {
+impl Packet for RtcpPacket<'_> {
 	fn packet(&self) -> &[u8] {
 		match self {
 			Self::SenderReport(s) => s.packet(),
@@ -58,19 +46,7 @@ impl<'a> Packet for RtcpPacket<'a> {
 	}
 }
 
-impl<'a> FromPacket for RtcpPacket<'a> {
-	type T = Rtcp;
-
-	fn from_packet(&self) -> Self::T {
-		match self {
-			Self::SenderReport(s) => Rtcp::SenderReport(s.from_packet()),
-			Self::ReceiverReport(s) => Rtcp::ReceiverReport(s.from_packet()),
-			Self::KnownType(t) => Rtcp::KnownType(*t),
-		}
-	}
-}
-
-impl<'a> PacketSize for RtcpPacket<'a> {
+impl PacketSize for RtcpPacket<'_> {
 	fn packet_size(&self) -> usize {
 		match self {
 			Self::SenderReport(s) => s.packet_size(),
@@ -96,7 +72,7 @@ impl MutableRtcpPacket<'_> {
 	}
 }
 
-impl<'a> Packet for MutableRtcpPacket<'a> {
+impl Packet for MutableRtcpPacket<'_> {
 	fn packet(&self) -> &[u8] {
 		match self {
 			Self::SenderReport(s) => s.packet(),
@@ -114,7 +90,7 @@ impl<'a> Packet for MutableRtcpPacket<'a> {
 	}
 }
 
-impl<'a> MutablePacket for MutableRtcpPacket<'a> {
+impl MutablePacket for MutableRtcpPacket<'_> {
 	fn packet_mut(&mut self) -> &mut [u8] {
 		match self {
 			Self::SenderReport(s) => s.packet_mut(),
@@ -132,19 +108,7 @@ impl<'a> MutablePacket for MutableRtcpPacket<'a> {
 	}
 }
 
-impl<'a> FromPacket for MutableRtcpPacket<'a> {
-	type T = Rtcp;
-
-	fn from_packet(&self) -> Self::T {
-		match self {
-			Self::SenderReport(s) => Rtcp::SenderReport(s.from_packet()),
-			Self::ReceiverReport(s) => Rtcp::ReceiverReport(s.from_packet()),
-			Self::KnownType(t) => Rtcp::KnownType(*t),
-		}
-	}
-}
-
-impl<'a> PacketSize for MutableRtcpPacket<'a> {
+impl PacketSize for MutableRtcpPacket<'_> {
 	fn packet_size(&self) -> usize {
 		match self {
 			Self::SenderReport(s) => s.packet_size(),
@@ -329,31 +293,29 @@ impl<'a> RtcpType {
 	pub fn from_packet(pkt: &[u8]) -> Option<Self> {
 		pkt.get(1).copied().map(Self::new)
 	}
-}
 
-impl PrimitiveValues for RtcpType {
-	type T = (u8,);
-
-	fn to_primitive_values(&self) -> Self::T {
+	/// The number on the wire.
+	#[must_use]
+	pub fn code(&self) -> u8 {
 		match self {
-			Self::SmpteMap => (194,),
-			Self::JitterReport => (195,),
-			Self::SenderReport => (200,),
-			Self::ReceiverReport => (201,),
-			Self::SourceDescription => (202,),
-			Self::Goodbye => (203,),
-			Self::ApplicationDefined => (204,),
-			Self::TransportFeedback => (205,),
-			Self::PayloadFeedback => (206,),
-			Self::ExtendedReport => (207,),
-			Self::Avb => (208,),
-			Self::ReceiverSummary => (209,),
-			Self::PortMapping => (210,),
-			Self::Idms => (211,),
-			Self::ReportingGroupSources => (212,),
-			Self::SplicingNotification => (213,),
+			Self::SmpteMap => 194,
+			Self::JitterReport => 195,
+			Self::SenderReport => 200,
+			Self::ReceiverReport => 201,
+			Self::SourceDescription => 202,
+			Self::Goodbye => 203,
+			Self::ApplicationDefined => 204,
+			Self::TransportFeedback => 205,
+			Self::PayloadFeedback => 206,
+			Self::ExtendedReport => 207,
+			Self::Avb => 208,
+			Self::ReceiverSummary => 209,
+			Self::PortMapping => 210,
+			Self::Idms => 211,
+			Self::ReportingGroupSources => 212,
+			Self::SplicingNotification => 213,
 
-			Self::Reserved(val) | Self::Unassigned(val) => (*val,),
+			Self::Reserved(val) | Self::Unassigned(val) => *val,
 		}
 	}
 }

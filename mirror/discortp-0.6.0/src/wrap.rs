@@ -1,12 +1,8 @@
-//! Utility types for wrapping arithmetic, compatible with pnet.
+//! Utility types for wrapping arithmetic.
 
 use core::{
 	num::Wrapping,
 	ops::{Add, AddAssign, Sub, SubAssign},
-};
-use pnet_macros_support::{
-	packet::PrimitiveValues,
-	types::{u16be, u32be},
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -17,7 +13,7 @@ pub struct Wrap32(pub Wrapping<u32>);
 
 impl Wrap16 {
 	#[must_use]
-	pub fn new(v: u16be) -> Self {
+	pub fn new(v: u16) -> Self {
 		Self(Wrapping(v))
 	}
 }
@@ -31,14 +27,6 @@ impl From<Wrap16> for u16 {
 impl From<u16> for Wrap16 {
 	fn from(val: u16) -> Self {
 		Wrap16(Wrapping(val))
-	}
-}
-
-impl PrimitiveValues for Wrap16 {
-	type T = (u16be,);
-
-	fn to_primitive_values(&self) -> Self::T {
-		((*self).into(),)
 	}
 }
 
@@ -72,7 +60,7 @@ impl SubAssign<u16> for Wrap16 {
 
 impl Wrap32 {
 	#[must_use]
-	pub fn new(v: u32be) -> Self {
+	pub fn new(v: u32) -> Self {
 		Self(Wrapping(v))
 	}
 }
@@ -86,14 +74,6 @@ impl From<Wrap32> for u32 {
 impl From<u32> for Wrap32 {
 	fn from(val: u32) -> Self {
 		Wrap32(Wrapping(val))
-	}
-}
-
-impl PrimitiveValues for Wrap32 {
-	type T = (u32be,);
-
-	fn to_primitive_values(&self) -> Self::T {
-		((*self).into(),)
 	}
 }
 

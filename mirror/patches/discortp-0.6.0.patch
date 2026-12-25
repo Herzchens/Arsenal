@@ -1,0 +1,1538 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8820d9d..9f6badd 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -40,12 +40,6 @@ rustdoc-args = [
+     "docsrs",
+ ]
+ 
+-[dependencies.pnet_macros]
+-version = "0.34"
+-
+-[dependencies.pnet_macros_support]
+-version = "0.34"
+-
+ [features]
+ default = [
+     "pnet",
+diff --git a/src/demux.rs b/src/demux.rs
+index aede82a..4bac259 100644
+--- a/src/demux.rs
++++ b/src/demux.rs
+@@ -42,7 +42,7 @@ pub enum DemuxedMut<'a> {
+ /// [`RtcpPacket`]: ../rtcp/struct.RtcpPacket.html
+ /// [RTCP packet type]: ../rtcp/enum.RtcpType.html
+ #[must_use]
+-pub fn demux(pkt: &[u8]) -> Demuxed {
++pub fn demux(pkt: &[u8]) -> Demuxed<'_> {
+ 	if pkt.len() < 2 {
+ 		Demuxed::TooSmall
+ 	} else {
+@@ -60,7 +60,7 @@ pub fn demux(pkt: &[u8]) -> Demuxed {
+ /// See [`demux`] for more information.
+ ///
+ /// [`demux`]: fn.demux.html
+-pub fn demux_mut(pkt: &mut [u8]) -> DemuxedMut {
++pub fn demux_mut(pkt: &mut [u8]) -> DemuxedMut<'_> {
+ 	if pkt.len() < 2 {
+ 		DemuxedMut::TooSmall
+ 	} else {
+diff --git a/src/discord.rs b/src/discord.rs
+index 69769bf..ea8e178 100644
+--- a/src/discord.rs
++++ b/src/discord.rs
+@@ -2,90 +2,71 @@
+ //!
+ //! *These are included when using the `"discord"` feature.*
+ 
+-use alloc::vec::Vec;
+-use pnet_macros::packet;
+-use pnet_macros_support::{
+-	packet::PrimitiveValues,
+-	types::{u16be, u32be},
+-};
+-
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Packet format for Discord's [IP Discovery], used in NAT tunnelling.
+-///
+-/// A description of fields:
+-///
+-/// ## [`pkt_type`]
+-/// Denotes whether this packet is a request or response.
+-///
+-/// ## [`length`]
+-/// Length (in bytes) of all successive fields.
+-/// This controls the string length of [`address`].
+-///
+-/// In ordinary use, this should be set to 70.
+-///
+-/// ## [`ssrc`]
+-/// SSRC that the requesting client has been assigned to use over RTP.
+-///
+-/// ## [`address`]
+-/// Null-terminated C-string containing the address of the
+-/// requester as seen by the server.
+-///
+-/// Requests should leave this empty.
+-///
+-/// ## [`port`]
+-/// Client's source port, as seen by the server.
+-///
+-/// Requests may include their destination port.
+-///
+-/// ## [`payload`]
+-/// No payload exists for this packet type: 0-length.
+-///
+-/// [IP Discovery]: https://discordapp.com/developers/docs/topics/voice-connections#ip-discovery
+-/// [`pkt_type`]: #structfield.pkt_type
+-/// [`length`]: #structfield.length
+-/// [`ssrc`]: #structfield.ssrc
+-/// [`address`]: #structfield.address
+-/// [`port`]: #structfield.port
+-/// [`payload`]: #structfield.payload
+-pub struct IpDiscovery {
+-	#[construct_with(u16be)]
+-	pub pkt_type: IpDiscoveryType,
+-
+-	pub length: u16be,
+-
+-	pub ssrc: u32be,
+-
+-	#[length = "length - FIXED_SIZE_COMPONENT"]
+-	pub address: Vec<u8>,
+-
+-	pub port: u16be,
+-
+-	#[payload]
+-	#[length = "0"]
+-	pub payload: Vec<u8>,
++use crate::view::{length, packet};
++
++packet! {
++	/// Packet format for Discord's [IP Discovery], used in NAT tunnelling.
++	///
++	/// A description of fields:
++	///
++	/// ## [`pkt_type`]
++	/// Denotes whether this packet is a request or response.
++	///
++	/// ## [`length`]
++	/// Length (in bytes) of all successive fields.
++	/// This controls the string length of [`address`].
++	///
++	/// In ordinary use, this should be set to 70.
++	///
++	/// ## [`ssrc`]
++	/// SSRC that the requesting client has been assigned to use over RTP.
++	///
++	/// ## [`address`]
++	/// Null-terminated C-string containing the address of the
++	/// requester as seen by the server.
++	///
++	/// Requests should leave this empty.
++	///
++	/// ## [`port`]
++	/// Client's source port, as seen by the server.
++	///
++	/// Requests may include their destination port.
++	///
++	/// ## [`payload`]
++	/// No payload exists for this packet type: 0-length.
++	///
++	/// [IP Discovery]: https://discordapp.com/developers/docs/topics/voice-connections#ip-discovery
++	/// [`pkt_type`]: #method.get_pkt_type
++	/// [`length`]: #method.get_length
++	/// [`ssrc`]: #method.get_ssrc
++	/// [`address`]: #method.get_address_raw
++	/// [`port`]: #method.get_port
++	/// [`payload`]: #method.payload
++	IpDiscoveryPacket, MutableIpDiscoveryPacket, 10;
++	payload: |p: &[u8]| 10 + length(p, 2).saturating_sub(FIXED_SIZE_COMPONENT), 0;
++	be u16, get_pkt_type set_pkt_type: |_: &[u8]| 0, IpDiscoveryType, IpDiscoveryType::new, |t: IpDiscoveryType| t.code();
++	be u16, get_length set_length: |_: &[u8]| 2, u16, |n| n, |n| n;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 4, u32, |n| n, |n| n;
++	be u16, get_port set_port: |p: &[u8]| 8 + length(p, 2).saturating_sub(FIXED_SIZE_COMPONENT), u16, |n| n, |n| n;
++	bytes get_address_raw get_address_raw_mut: 8, |p: &[u8]| length(p, 2).saturating_sub(FIXED_SIZE_COMPONENT);
+ }
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Packet format for Discord's UDP Keepalives.
+-///
+-/// A description of fields:
+-///
+-/// ## [`ssrc`]
+-/// SSRC of the sending source.
+-///
+-/// ## [`payload`]
+-/// No payload exists for this packet type: 0-length.
+-///
+-/// [`ssrc`]: #structfield.ssrc
+-/// [`payload`]: #structfield.payload
+-pub struct Keepalive {
+-	pub ssrc: u32be,
+-
+-	#[payload]
+-	#[length = "0"]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Packet format for Discord's UDP Keepalives.
++	///
++	/// A description of fields:
++	///
++	/// ## [`ssrc`]
++	/// SSRC of the sending source.
++	///
++	/// ## [`payload`]
++	/// No payload exists for this packet type: 0-length.
++	///
++	/// [`ssrc`]: #method.get_ssrc
++	/// [`payload`]: #method.payload
++	KeepalivePacket, MutableKeepalivePacket, 4;
++	payload: |_: &[u8]| 4, 0;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 0, u32, |n| n, |n| n;
+ }
+ 
+ const FIXED_SIZE_COMPONENT: usize = core::mem::size_of::<u16>() + core::mem::size_of::<u32>();
+@@ -129,16 +110,14 @@ impl IpDiscoveryType {
+ 			_ => Self::Other(val),
+ 		}
+ 	}
+-}
+-
+-impl PrimitiveValues for IpDiscoveryType {
+-	type T = (u16,);
+ 
+-	fn to_primitive_values(&self) -> Self::T {
++	/// The number on the wire.
++	#[must_use]
++	pub fn code(&self) -> u16 {
+ 		match self {
+-			Self::Request => (1,),
+-			Self::Response => (2,),
+-			Self::Other(n) => (*n,),
++			Self::Request => 1,
++			Self::Response => 2,
++			Self::Other(n) => *n,
+ 		}
+ 	}
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 7defc8d..cc040aa 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,26 +7,23 @@
+ //! Packet parsers are building blocks to be manually assembled, and validation mechanisms
+ //! exist but are manual.
+ //!
+-//! `DiscoRTP` was originally developed for use in [Serenity], and is built using [pnet].
++//! `DiscoRTP` was originally developed for use in [Serenity].
+ //!
+ //! All crate features are optional:
+-//! * `"rtp"` includes copy-free and owned views of RTP packets. *Default*.
+-//! * `"rtcp"` includes copy-free and owned views of RTCP packets. *Default*.
+-//! * `"pnet"` re-includes traits from [pnet] for packet view manipulation. *Default*.
++//! * `"rtp"` includes copy-free views of RTP packets. *Default*.
++//! * `"rtcp"` includes copy-free views of RTCP packets. *Default*.
++//! * `"pnet"` changes nothing: the traits of the views are always there.
+ //! * `"demux"` includes utilities for separating multiplexed RTP/RTCP streams.
+ //! * `"discord"` includes platform-specific packet formats for Discord.
+ //!
+ //! [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
+ //! [Discord]: https://discord.gg
+ //! [Serenity]: https://github.com/serenity-rs/serenity
+-//! [pnet]: https://docs.rs/pnet
+ 
+ #![no_std]
+ #![warn(clippy::pedantic)]
+ #![allow(clippy::module_name_repetitions)]
+ 
+-extern crate alloc;
+-
+ #[cfg(feature = "demux")]
+ pub mod demux;
+ 
+@@ -42,8 +39,6 @@ pub mod rtp;
+ #[cfg(feature = "rtp")]
+ pub mod wrap;
+ 
+-#[cfg(feature = "pnet")]
+-pub use pnet_macros_support::{
+-	self as pnet,
+-	packet::{FromPacket, MutablePacket, Packet, PacketSize},
+-};
++mod view;
++
++pub use view::{MutablePacket, Packet, PacketSize};
+diff --git a/src/rtcp/mod.rs b/src/rtcp/mod.rs
+index e4ec454..8017c1b 100644
+--- a/src/rtcp/mod.rs
++++ b/src/rtcp/mod.rs
+@@ -3,26 +3,14 @@
+ //! *These are included when using the `"rtcp"` feature.*
+ 
+ pub mod report;
+-use crate::{FromPacket, MutablePacket, Packet, PacketSize};
+-use pnet_macros_support::packet::PrimitiveValues;
++use crate::view::{MutablePacket, Packet, PacketSize};
+ use report::{
+ 	MutableReceiverReportPacket,
+ 	MutableSenderReportPacket,
+-	ReceiverReport,
+ 	ReceiverReportPacket,
+-	SenderReport,
+ 	SenderReportPacket,
+ };
+ 
+-#[derive(Clone, Debug, Eq, PartialEq)]
+-#[non_exhaustive]
+-pub enum Rtcp {
+-	SenderReport(SenderReport),
+-	ReceiverReport(ReceiverReport),
+-
+-	KnownType(RtcpType),
+-}
+-
+ /// RTCP packet variants separated from the same stream.
+ #[derive(Debug, PartialEq)]
+ #[non_exhaustive]
+@@ -40,7 +28,7 @@ impl RtcpPacket<'_> {
+ 	}
+ }
+ 
+-impl<'a> Packet for RtcpPacket<'a> {
++impl Packet for RtcpPacket<'_> {
+ 	fn packet(&self) -> &[u8] {
+ 		match self {
+ 			Self::SenderReport(s) => s.packet(),
+@@ -58,19 +46,7 @@ impl<'a> Packet for RtcpPacket<'a> {
+ 	}
+ }
+ 
+-impl<'a> FromPacket for RtcpPacket<'a> {
+-	type T = Rtcp;
+-
+-	fn from_packet(&self) -> Self::T {
+-		match self {
+-			Self::SenderReport(s) => Rtcp::SenderReport(s.from_packet()),
+-			Self::ReceiverReport(s) => Rtcp::ReceiverReport(s.from_packet()),
+-			Self::KnownType(t) => Rtcp::KnownType(*t),
+-		}
+-	}
+-}
+-
+-impl<'a> PacketSize for RtcpPacket<'a> {
++impl PacketSize for RtcpPacket<'_> {
+ 	fn packet_size(&self) -> usize {
+ 		match self {
+ 			Self::SenderReport(s) => s.packet_size(),
+@@ -96,7 +72,7 @@ impl MutableRtcpPacket<'_> {
+ 	}
+ }
+ 
+-impl<'a> Packet for MutableRtcpPacket<'a> {
++impl Packet for MutableRtcpPacket<'_> {
+ 	fn packet(&self) -> &[u8] {
+ 		match self {
+ 			Self::SenderReport(s) => s.packet(),
+@@ -114,7 +90,7 @@ impl<'a> Packet for MutableRtcpPacket<'a> {
+ 	}
+ }
+ 
+-impl<'a> MutablePacket for MutableRtcpPacket<'a> {
++impl MutablePacket for MutableRtcpPacket<'_> {
+ 	fn packet_mut(&mut self) -> &mut [u8] {
+ 		match self {
+ 			Self::SenderReport(s) => s.packet_mut(),
+@@ -132,19 +108,7 @@ impl<'a> MutablePacket for MutableRtcpPacket<'a> {
+ 	}
+ }
+ 
+-impl<'a> FromPacket for MutableRtcpPacket<'a> {
+-	type T = Rtcp;
+-
+-	fn from_packet(&self) -> Self::T {
+-		match self {
+-			Self::SenderReport(s) => Rtcp::SenderReport(s.from_packet()),
+-			Self::ReceiverReport(s) => Rtcp::ReceiverReport(s.from_packet()),
+-			Self::KnownType(t) => Rtcp::KnownType(*t),
+-		}
+-	}
+-}
+-
+-impl<'a> PacketSize for MutableRtcpPacket<'a> {
++impl PacketSize for MutableRtcpPacket<'_> {
+ 	fn packet_size(&self) -> usize {
+ 		match self {
+ 			Self::SenderReport(s) => s.packet_size(),
+@@ -329,31 +293,29 @@ impl<'a> RtcpType {
+ 	pub fn from_packet(pkt: &[u8]) -> Option<Self> {
+ 		pkt.get(1).copied().map(Self::new)
+ 	}
+-}
+ 
+-impl PrimitiveValues for RtcpType {
+-	type T = (u8,);
+-
+-	fn to_primitive_values(&self) -> Self::T {
++	/// The number on the wire.
++	#[must_use]
++	pub fn code(&self) -> u8 {
+ 		match self {
+-			Self::SmpteMap => (194,),
+-			Self::JitterReport => (195,),
+-			Self::SenderReport => (200,),
+-			Self::ReceiverReport => (201,),
+-			Self::SourceDescription => (202,),
+-			Self::Goodbye => (203,),
+-			Self::ApplicationDefined => (204,),
+-			Self::TransportFeedback => (205,),
+-			Self::PayloadFeedback => (206,),
+-			Self::ExtendedReport => (207,),
+-			Self::Avb => (208,),
+-			Self::ReceiverSummary => (209,),
+-			Self::PortMapping => (210,),
+-			Self::Idms => (211,),
+-			Self::ReportingGroupSources => (212,),
+-			Self::SplicingNotification => (213,),
+-
+-			Self::Reserved(val) | Self::Unassigned(val) => (*val,),
++			Self::SmpteMap => 194,
++			Self::JitterReport => 195,
++			Self::SenderReport => 200,
++			Self::ReceiverReport => 201,
++			Self::SourceDescription => 202,
++			Self::Goodbye => 203,
++			Self::ApplicationDefined => 204,
++			Self::TransportFeedback => 205,
++			Self::PayloadFeedback => 206,
++			Self::ExtendedReport => 207,
++			Self::Avb => 208,
++			Self::ReceiverSummary => 209,
++			Self::PortMapping => 210,
++			Self::Idms => 211,
++			Self::ReportingGroupSources => 212,
++			Self::SplicingNotification => 213,
++
++			Self::Reserved(val) | Self::Unassigned(val) => *val,
+ 		}
+ 	}
+ }
+diff --git a/src/rtcp/report.rs b/src/rtcp/report.rs
+index 617fc88..730f54c 100644
+--- a/src/rtcp/report.rs
++++ b/src/rtcp/report.rs
+@@ -1,237 +1,204 @@
+-use crate::rtcp::RtcpType;
+-use alloc::vec::Vec;
+-use pnet_macros::packet;
+-use pnet_macros_support::types::{u1, u16be, u2, u24be, u32be, u5};
+-
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Sender report, containing jitter, reception, timing and volume information.
+-///
+-/// See the relevant [RTP RFC section](https://tools.ietf.org/html/rfc3550#section-6.4.1).
+-/// Main payload body is a [`SenderInfo`] block followed by [`rx_report_count`] x [`ReportBlock`].
+-///
+-/// A description of fields:
+-///
+-/// ## `version`
+-/// RTP version. Should be `2`.
+-///
+-/// ## `padding`
+-/// Packet contains padding octets which are not part of the payload, but
+-/// who are counted in [`length`]. The last byte of the payload contains the
+-/// count of bytes to be ignored from the end (including itself).
+-///
+-/// ## `rx_report_count`
+-/// Number of [`ReportBlock`]s contained. May be `0`.
+-///
+-/// ## `packet_type`
+-/// Must be [`RtcpType::SenderReport`].
+-///
+-/// ## `pkt_length`
+-/// Length of this RTCP packet in 32-bit words, minus one.
+-/// Includes header and padding. `0` is valid for compound RTCP packets.
+-///
+-/// ## `ssrc`
+-/// SSRC for the source of this packet.
+-///
+-/// ## `payload`
+-/// Bytes of the RTCP body.
+-///
+-/// [`SenderInfo`]: struct.SenderInfo.html
+-/// [`rx_report_count`]: #structfield.rx_report_count
+-/// [`ReportBlock`]: struct.ReportBlock.html
+-/// [`length`]: #structfield.length
+-/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
+-pub struct SenderReport {
+-	pub version: u2,
+-
+-	pub padding: u1,
+-
+-	pub rx_report_count: u5,
+-
+-	#[construct_with(u8)]
+-	pub packet_type: RtcpType,
+-
+-	pub pkt_length: u16be,
+-
+-	pub ssrc: u32be,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++//! The two reports, and the blocks they are made of.
++
++use crate::{
++	rtcp::RtcpType,
++	view::{packet, U24},
++};
++
++packet! {
++	/// Sender report, containing jitter, reception, timing and volume information.
++	///
++	/// See the relevant [RTP RFC section](https://tools.ietf.org/html/rfc3550#section-6.4.1).
++	/// Main payload body is a [`SenderInfoPacket`] block followed by [`rx_report_count`] x [`ReportBlockPacket`].
++	///
++	/// A description of fields:
++	///
++	/// ## `version`
++	/// RTP version. Should be `2`.
++	///
++	/// ## `padding`
++	/// Packet contains padding octets which are not part of the payload, but
++	/// who are counted in [`length`]. The last byte of the payload contains the
++	/// count of bytes to be ignored from the end (including itself).
++	///
++	/// ## `rx_report_count`
++	/// Number of [`ReportBlockPacket`]s contained. May be `0`.
++	///
++	/// ## `packet_type`
++	/// Must be [`RtcpType::SenderReport`].
++	///
++	/// ## `pkt_length`
++	/// Length of this RTCP packet in 32-bit words, minus one.
++	/// Includes header and padding. `0` is valid for compound RTCP packets.
++	///
++	/// ## `ssrc`
++	/// SSRC for the source of this packet.
++	///
++	/// ## `payload`
++	/// Bytes of the RTCP body.
++	///
++	/// [`SenderInfoPacket`]: struct.SenderInfoPacket.html
++	/// [`rx_report_count`]: #method.get_rx_report_count
++	/// [`ReportBlockPacket`]: struct.ReportBlockPacket.html
++	/// [`length`]: #method.get_pkt_length
++	/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
++	SenderReportPacket, MutableSenderReportPacket, 8;
++	payload: |_: &[u8]| 8, usize::MAX;
++	bits get_version set_version: 0 >> 6 & 0b11, u8, |n| n, |n| n;
++	bits get_padding set_padding: 0 >> 5 & 0b1, u8, |n| n, |n| n;
++	bits get_rx_report_count set_rx_report_count: 0 >> 0 & 0b1_1111, u8, |n| n, |n| n;
++	be u8, get_packet_type set_packet_type: |_: &[u8]| 1, RtcpType, RtcpType::new, |t: RtcpType| t.code();
++	be u16, get_pkt_length set_pkt_length: |_: &[u8]| 2, u16, |n| n, |n| n;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 4, u32, |n| n, |n| n;
+ }
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Receiver report, containing jitter and reception information.
+-///
+-/// See the relevant [RTP RFC section](https://tools.ietf.org/html/rfc3550#section-6.4.2).
+-/// Main payload body is [`rx_report_count`] x [`ReportBlock`].
+-///
+-/// A description of fields:
+-///
+-/// ## `version`
+-/// RTP version. Should be `2`.
+-///
+-/// ## `padding`
+-/// Packet contains padding octets which are not part of the payload, but
+-/// who are counted in [`length`]. The last byte of the payload contains the
+-/// count of bytes to be ignored from the end (including itself).
+-///
+-/// ## `rx_report_count`
+-/// Number of [`ReportBlock`]s contained. May be `0`.
+-///
+-/// ## `packet_type`
+-/// Must be [`RtcpType::SenderReport`].
+-///
+-/// ## `pkt_length`
+-/// Length of this RTCP packet in 32-bit words, minus one.
+-/// Includes header and padding. `0` is valid for compound RTCP packets.
+-///
+-/// ## `ssrc`
+-/// SSRC for the source of this packet.
+-///
+-/// ## `payload`
+-/// Bytes of the RTCP body.
+-///
+-/// [`SenderInfo`]: struct.SenderInfo.html
+-/// [`rx_report_count`]: #structfield.rx_report_count
+-/// [`ReportBlock`]: struct.ReportBlock.html
+-/// [`length`]: #structfield.length
+-/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
+-pub struct ReceiverReport {
+-	pub version: u2,
+-
+-	pub padding: u1,
+-
+-	pub rx_report_count: u5,
+-
+-	#[construct_with(u8)]
+-	pub packet_type: RtcpType,
+-
+-	pub pkt_length: u16be,
+-
+-	pub ssrc: u32be,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Receiver report, containing jitter and reception information.
++	///
++	/// See the relevant [RTP RFC section](https://tools.ietf.org/html/rfc3550#section-6.4.2).
++	/// Main payload body is [`rx_report_count`] x [`ReportBlockPacket`].
++	///
++	/// A description of fields:
++	///
++	/// ## `version`
++	/// RTP version. Should be `2`.
++	///
++	/// ## `padding`
++	/// Packet contains padding octets which are not part of the payload, but
++	/// who are counted in [`length`]. The last byte of the payload contains the
++	/// count of bytes to be ignored from the end (including itself).
++	///
++	/// ## `rx_report_count`
++	/// Number of [`ReportBlockPacket`]s contained. May be `0`.
++	///
++	/// ## `packet_type`
++	/// Must be [`RtcpType::SenderReport`].
++	///
++	/// ## `pkt_length`
++	/// Length of this RTCP packet in 32-bit words, minus one.
++	/// Includes header and padding. `0` is valid for compound RTCP packets.
++	///
++	/// ## `ssrc`
++	/// SSRC for the source of this packet.
++	///
++	/// ## `payload`
++	/// Bytes of the RTCP body.
++	///
++	/// [`SenderInfoPacket`]: struct.SenderInfoPacket.html
++	/// [`rx_report_count`]: #method.get_rx_report_count
++	/// [`ReportBlockPacket`]: struct.ReportBlockPacket.html
++	/// [`length`]: #method.get_pkt_length
++	/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
++	ReceiverReportPacket, MutableReceiverReportPacket, 8;
++	payload: |_: &[u8]| 8, usize::MAX;
++	bits get_version set_version: 0 >> 6 & 0b11, u8, |n| n, |n| n;
++	bits get_padding set_padding: 0 >> 5 & 0b1, u8, |n| n, |n| n;
++	bits get_rx_report_count set_rx_report_count: 0 >> 0 & 0b1_1111, u8, |n| n, |n| n;
++	be u8, get_packet_type set_packet_type: |_: &[u8]| 1, RtcpType, RtcpType::new, |t: RtcpType| t.code();
++	be u16, get_pkt_length set_pkt_length: |_: &[u8]| 2, u16, |n| n, |n| n;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 4, u32, |n| n, |n| n;
+ }
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Sender Info block in a [`SenderReport`].
+-///
+-/// A description of fields:
+-///
+-/// ## `ntp_timestamp_{second,fraction}`
+-/// Wallclock time when this report was sent.
+-///
+-/// ## `rtp_timestamp`
+-/// The above timestamp, converted to use the same units/offset
+-/// as the timestamps appearing in RTP packets.
+-///
+-/// ## `pkt_count`
+-/// Total number of packets sent by this sender since the start of the session.
+-///
+-/// Should be reset if SSRC changes.
+-///
+-/// ## `byte_count`
+-/// Total number of *payload* bytes/octets sent by this sender.
+-///
+-/// Should be reset if SSRC changes.
+-///
+-/// ## `payload`
+-/// Remainder of the packet.
+-///
+-/// [`SenderReport`]: struct.SenderReport.html
+-/// [`rx_report_count`]: #structfield.rx_report_count
+-/// [`ReportBlock`]: struct.ReportBlock.html
+-/// [`length`]: #structfield.length
+-/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
+-pub struct SenderInfo {
+-	pub ntp_timestamp_second: u32be,
+-
+-	pub ntp_timestamp_fraction: u32be,
+-
+-	pub rtp_timestamp: u32be,
+-
+-	pub pkt_count: u32be,
+-
+-	pub byte_count: u32be,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Sender Info block in a [`SenderReportPacket`].
++	///
++	/// A description of fields:
++	///
++	/// ## `ntp_timestamp_{second,fraction}`
++	/// Wallclock time when this report was sent.
++	///
++	/// ## `rtp_timestamp`
++	/// The above timestamp, converted to use the same units/offset
++	/// as the timestamps appearing in RTP packets.
++	///
++	/// ## `pkt_count`
++	/// Total number of packets sent by this sender since the start of the session.
++	///
++	/// Should be reset if SSRC changes.
++	///
++	/// ## `byte_count`
++	/// Total number of *payload* bytes/octets sent by this sender.
++	///
++	/// Should be reset if SSRC changes.
++	///
++	/// ## `payload`
++	/// Remainder of the packet.
++	///
++	/// [`SenderReportPacket`]: struct.SenderReportPacket.html
++	/// [`rx_report_count`]: #method.get_rx_report_count
++	/// [`ReportBlockPacket`]: struct.ReportBlockPacket.html
++	/// [`length`]: #method.get_pkt_length
++	/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
++	SenderInfoPacket, MutableSenderInfoPacket, 20;
++	payload: |_: &[u8]| 20, usize::MAX;
++	be u32, get_ntp_timestamp_second set_ntp_timestamp_second: |_: &[u8]| 0, u32, |n| n, |n| n;
++	be u32, get_ntp_timestamp_fraction set_ntp_timestamp_fraction: |_: &[u8]| 4, u32, |n| n, |n| n;
++	be u32, get_rtp_timestamp set_rtp_timestamp: |_: &[u8]| 8, u32, |n| n, |n| n;
++	be u32, get_pkt_count set_pkt_count: |_: &[u8]| 12, u32, |n| n, |n| n;
++	be u32, get_byte_count set_byte_count: |_: &[u8]| 16, u32, |n| n, |n| n;
+ }
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Report block in a [`SenderReport`] or [`ReceiverReport`].
+-///
+-/// A description of fields:
+-///
+-/// ## `ssrc`
+-/// SSRC of stream which this report concerns.
+-///
+-/// ## `fraction_lost`
+-/// Packet loss as a fixed-point number (*i.e.*, n => n/256).
+-///
+-/// ## `cumulative_pkts_lost`
+-/// Total number of packets from this SSRC that have been lost since
+-/// reception began.
+-///
+-/// ## `cycles`
+-/// Number of times the source's sequence number has wrapped past its
+-/// starting value.
+-///
+-/// Part of the "extended highest sequence number received".
+-///
+-/// ## `sequence`
+-/// Highest sequence number observed from this source.
+-///
+-/// Part of the "extended highest sequence number received".
+-///
+-/// ## `interarrival_jitter`
+-/// Estimated variance of RTP interarrival times.
+-///
+-/// See p.40 of [the RFC] for the algorithm used to calculate this.
+-///
+-/// ## `last_sr_timestamp`
+-/// Middle 32 bits of the NTP timestamp of the most recent sender report
+-/// from this SSRC.
+-///
+-/// Will be `0` if no report has been observed.
+-///
+-/// ## `last_sr_delay`
+-/// Delay in fractions of a second (*i.e.*,`n/65536`) since the last sender report
+-/// from this SSRC was received.
+-///
+-/// Set to `0` *iff.* no send report is observed
+-///
+-/// ## `payload`
+-/// Remainder of the packet.
+-///
+-/// [`SenderReport`]: struct.SenderReport.html
+-/// [`ReceiverReport`]: struct.ReceiverReport.html
+-/// [`rx_report_count`]: #structfield.rx_report_count
+-/// [`ReportBlock`]: struct.ReportBlock.html
+-/// [`length`]: #structfield.length
+-/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
+-/// [the RFC]: https://tools.ietf.org/html/rfc3550
+-pub struct ReportBlock {
+-	pub ssrc: u32be,
+-
+-	pub fraction_lost: u8,
+-
+-	pub cumulative_pkts_lost: u24be,
+-
+-	pub cycles: u16be,
+-
+-	pub sequence: u16be,
+-
+-	pub interarrival_jitter: u32be,
+-
+-	pub last_sr_timestamp: u32be,
+-
+-	pub last_sr_delay: u32be,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Report block in a [`SenderReportPacket`] or [`ReceiverReportPacket`].
++	///
++	/// A description of fields:
++	///
++	/// ## `ssrc`
++	/// SSRC of stream which this report concerns.
++	///
++	/// ## `fraction_lost`
++	/// Packet loss as a fixed-point number (*i.e.*, n => n/256).
++	///
++	/// ## `cumulative_pkts_lost`
++	/// Total number of packets from this SSRC that have been lost since
++	/// reception began.
++	///
++	/// ## `cycles`
++	/// Number of times the source's sequence number has wrapped past its
++	/// starting value.
++	///
++	/// Part of the "extended highest sequence number received".
++	///
++	/// ## `sequence`
++	/// Highest sequence number observed from this source.
++	///
++	/// Part of the "extended highest sequence number received".
++	///
++	/// ## `interarrival_jitter`
++	/// Estimated variance of RTP interarrival times.
++	///
++	/// See p.40 of [the RFC] for the algorithm used to calculate this.
++	///
++	/// ## `last_sr_timestamp`
++	/// Middle 32 bits of the NTP timestamp of the most recent sender report
++	/// from this SSRC.
++	///
++	/// Will be `0` if no report has been observed.
++	///
++	/// ## `last_sr_delay`
++	/// Delay in fractions of a second (*i.e.*,`n/65536`) since the last sender report
++	/// from this SSRC was received.
++	///
++	/// Set to `0` *iff.* no send report is observed
++	///
++	/// ## `payload`
++	/// Remainder of the packet.
++	///
++	/// [`SenderReportPacket`]: struct.SenderReportPacket.html
++	/// [`ReceiverReportPacket`]: struct.ReceiverReportPacket.html
++	/// [`rx_report_count`]: #method.get_rx_report_count
++	/// [`ReportBlockPacket`]: struct.ReportBlockPacket.html
++	/// [`length`]: #method.get_pkt_length
++	/// [`RtcpType::SenderReport`]: ../enum.RtcpType.html#variant.SenderReport
++	/// [the RFC]: https://tools.ietf.org/html/rfc3550
++	ReportBlockPacket, MutableReportBlockPacket, 24;
++	payload: |_: &[u8]| 24, usize::MAX;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 0, u32, |n| n, |n| n;
++	be u8, get_fraction_lost set_fraction_lost: |_: &[u8]| 4, u8, |n| n, |n| n;
++	be U24, get_cumulative_pkts_lost set_cumulative_pkts_lost: |_: &[u8]| 5, u32, |n: U24| n.0, U24;
++	be u16, get_cycles set_cycles: |_: &[u8]| 8, u16, |n| n, |n| n;
++	be u16, get_sequence set_sequence: |_: &[u8]| 10, u16, |n| n, |n| n;
++	be u32, get_interarrival_jitter set_interarrival_jitter: |_: &[u8]| 12, u32, |n| n, |n| n;
++	be u32, get_last_sr_timestamp set_last_sr_timestamp: |_: &[u8]| 16, u32, |n| n, |n| n;
++	be u32, get_last_sr_delay set_last_sr_delay: |_: &[u8]| 20, u32, |n| n, |n| n;
+ }
+diff --git a/src/rtp.rs b/src/rtp.rs
+index 900674f..a038c86 100644
+--- a/src/rtp.rs
++++ b/src/rtp.rs
+@@ -4,127 +4,102 @@
+ //!
+ //! [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
+ 
+-use crate::wrap::{Wrap16, Wrap32};
+-use alloc::vec::Vec;
+-use pnet_macros::packet;
+-use pnet_macros_support::{
+-	packet::PrimitiveValues,
+-	types::{u1, u16be, u2, u32be, u4, u7},
++use crate::{
++	view::{length, packet},
++	wrap::{Wrap16, Wrap32},
+ };
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Packet header for the [Real-time Transport Protocol].
+-///
+-/// A description of fields:
+-///
+-/// ## `version`
+-/// RTP version. Should be `2`.
+-///
+-/// ## `padding`
+-/// Packet contains padding octets which are not part of the payload.
+-/// The last byte of the payload contains the
+-/// count of bytes to be ignored from the end (including itself).
+-///
+-/// ## `extension`
+-/// If set, the fixed header must be followed by exactly one [`RtpExtension`].
+-///
+-/// ## `csrc_count`
+-/// Number of CSRC identifiers following the fixed header.
+-///
+-/// ## `marker`
+-/// Bitflag with application/profile-specific meaning, *e.g.*, frame boundaries.
+-///
+-/// ## `payload_type`
+-/// Describes the format of the RTP [`payload`].
+-///
+-/// ## `sequence`
+-/// Increments by `1` for every packet sent, and used to detect packet loss
+-/// or enable reordering.
+-///
+-/// Should be initialised to a random number.
+-///
+-/// ## `timestamp`
+-/// Sampling instant for the first octet of the payload: must be derived from a
+-/// monotonically and linearly increasing clock. If data are generated periodically,
+-/// then the measure should be derived from the sample clock (*e.g.*, increment by
+-/// one for every sampling period).
+-///
+-/// Should be initialised to a random number.
+-///
+-/// ## `ssrc`
+-/// Synchronisation Source, identifying the sender.
+-///
+-/// Should be initialised to a random number.
+-///
+-/// ## `csrc_list`
+-/// Used to identify contributing SSRCs in the packet (*i.e.*, to allow speaker
+-/// detection if packets are mixed and re-encoded along the path).
+-///
+-/// ## `payload`
+-/// Bytes of the RTP body.
+-///
+-/// [`payload`]: #structfield.payload
+-/// [`RtpExtension`]: struct.RtpExtension.html
+-/// [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
+-pub struct Rtp {
+-	pub version: u2,
+-
+-	pub padding: u1,
+-
+-	pub extension: u1,
+-
+-	pub csrc_count: u4,
+-
+-	pub marker: u1,
+-
+-	#[construct_with(u7)]
+-	pub payload_type: RtpType,
+-
+-	#[construct_with(u16be)]
+-	pub sequence: Wrap16,
+-
+-	#[construct_with(u32be)]
+-	pub timestamp: Wrap32,
+-
+-	pub ssrc: u32be,
+-
+-	#[length = "csrc_count"]
+-	pub csrc_list: Vec<u32be>,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Packet header for the [Real-time Transport Protocol].
++	///
++	/// A description of fields:
++	///
++	/// ## `version`
++	/// RTP version. Should be `2`.
++	///
++	/// ## `padding`
++	/// Packet contains padding octets which are not part of the payload.
++	/// The last byte of the payload contains the
++	/// count of bytes to be ignored from the end (including itself).
++	///
++	/// ## `extension`
++	/// If set, the fixed header must be followed by exactly one [`RtpExtensionPacket`].
++	///
++	/// ## `csrc_count`
++	/// Number of CSRC identifiers following the fixed header.
++	///
++	/// ## `marker`
++	/// Bitflag with application/profile-specific meaning, *e.g.*, frame boundaries.
++	///
++	/// ## `payload_type`
++	/// Describes the format of the RTP [`payload`].
++	///
++	/// ## `sequence`
++	/// Increments by `1` for every packet sent, and used to detect packet loss
++	/// or enable reordering.
++	///
++	/// Should be initialised to a random number.
++	///
++	/// ## `timestamp`
++	/// Sampling instant for the first octet of the payload: must be derived from a
++	/// monotonically and linearly increasing clock. If data are generated periodically,
++	/// then the measure should be derived from the sample clock (*e.g.*, increment by
++	/// one for every sampling period).
++	///
++	/// Should be initialised to a random number.
++	///
++	/// ## `ssrc`
++	/// Synchronisation Source, identifying the sender.
++	///
++	/// Should be initialised to a random number.
++	///
++	/// ## `csrc_list`
++	/// Used to identify contributing SSRCs in the packet (*i.e.*, to allow speaker
++	/// detection if packets are mixed and re-encoded along the path).
++	///
++	/// ## `payload`
++	/// Bytes of the RTP body.
++	///
++	/// [`payload`]: #method.payload
++	/// [`RtpExtensionPacket`]: struct.RtpExtensionPacket.html
++	/// [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
++	RtpPacket, MutableRtpPacket, 12;
++	payload: |p: &[u8]| 12 + 4 * usize::from(p[0] & 0b1111), usize::MAX;
++	bits get_version set_version: 0 >> 6 & 0b11, u8, |n| n, |n| n;
++	bits get_padding set_padding: 0 >> 5 & 0b1, u8, |n| n, |n| n;
++	bits get_extension set_extension: 0 >> 4 & 0b1, u8, |n| n, |n| n;
++	bits get_csrc_count set_csrc_count: 0 >> 0 & 0b1111, u8, |n| n, |n| n;
++	bits get_marker set_marker: 1 >> 7 & 0b1, u8, |n| n, |n| n;
++	bits get_payload_type set_payload_type: 1 >> 0 & 0b111_1111, RtpType, RtpType::new, |t: RtpType| t.code();
++	be u16, get_sequence set_sequence: |_: &[u8]| 2, Wrap16, Wrap16::new, u16::from;
++	be u32, get_timestamp set_timestamp: |_: &[u8]| 4, Wrap32, Wrap32::new, u32::from;
++	be u32, get_ssrc set_ssrc: |_: &[u8]| 8, u32, |n| n, |n| n;
++	bytes get_csrc_list_raw get_csrc_list_raw_mut: 12, |p: &[u8]| 4 * usize::from(p[0] & 0b1111);
+ }
+ 
+-#[packet]
+-#[derive(Eq, PartialEq)]
+-/// Extension data for an [`Rtp`] packet.
+-///
+-/// A description of fields:
+-///
+-/// ## `info`
+-/// Profile-defined, usually an extension type.
+-///
+-/// ## `length`
+-/// Number of 32-bit words in `ext_data`. `0` is valid.
+-///
+-/// ## `ext_data`
+-/// Application-defined extension data.
+-///
+-/// ## `payload`
+-/// Remainder of packet data.
+-///
+-/// [`Rtp`]: struct.Rtp.html
+-pub struct RtpExtension {
+-	pub info: u16be,
+-
+-	pub length: u16be,
+-
+-	#[length = "4 * length"]
+-	pub ext_data: Vec<u8>,
+-
+-	#[payload]
+-	pub payload: Vec<u8>,
++packet! {
++	/// Extension data for an [`RtpPacket`] packet.
++	///
++	/// A description of fields:
++	///
++	/// ## `info`
++	/// Profile-defined, usually an extension type.
++	///
++	/// ## `length`
++	/// Number of 32-bit words in `ext_data`. `0` is valid.
++	///
++	/// ## `ext_data`
++	/// Application-defined extension data.
++	///
++	/// ## `payload`
++	/// Remainder of packet data.
++	///
++	/// [`RtpPacket`]: struct.RtpPacket.html
++	RtpExtensionPacket, MutableRtpExtensionPacket, 4;
++	payload: |p: &[u8]| 4 + 4 * length(p, 2), usize::MAX;
++	be u16, get_info set_info: |_: &[u8]| 0, u16, |n| n, |n| n;
++	be u16, get_length set_length: |_: &[u8]| 2, u16, |n| n, |n| n;
++	bytes get_ext_data_raw get_ext_data_raw_mut: 4, |p: &[u8]| 4 * length(p, 2);
+ }
+ 
+ #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -213,7 +188,7 @@ pub enum RtpType {
+ 
+ impl RtpType {
+ 	#[must_use]
+-	pub fn new(val: u7) -> Self {
++	pub fn new(val: u8) -> Self {
+ 		match val {
+ 			0 => Self::Pcmu,
+ 			3 => Self::Gsm,
+@@ -242,39 +217,37 @@ impl RtpType {
+ 			_ => Self::Unassigned(val),
+ 		}
+ 	}
+-}
+ 
+-impl PrimitiveValues for RtpType {
+-	type T = (u7,);
+-
+-	fn to_primitive_values(&self) -> Self::T {
++	/// The number on the wire.
++	#[must_use]
++	pub fn code(&self) -> u8 {
+ 		match self {
+-			Self::Pcmu => (0,),
+-			Self::Gsm => (3,),
+-			Self::G723 => (4,),
+-			Self::Lpc => (7,),
+-			Self::Pcma => (8,),
+-			Self::G722 => (9,),
+-			Self::L16Stereo => (10,),
+-			Self::L16Mono => (11,),
+-			Self::Qcelp => (12,),
+-			Self::Cn => (13,),
+-			Self::Mpa => (14,),
+-			Self::G728 => (15,),
+-			Self::G729 => (18,),
+-			Self::CelB => (25,),
+-			Self::Jpeg => (26,),
+-			Self::Nv => (28,),
+-			Self::H261 => (31,),
+-			Self::Mpv => (32,),
+-			Self::Mp2t => (33,),
+-			Self::H263 => (34,),
++			Self::Pcmu => 0,
++			Self::Gsm => 3,
++			Self::G723 => 4,
++			Self::Lpc => 7,
++			Self::Pcma => 8,
++			Self::G722 => 9,
++			Self::L16Stereo => 10,
++			Self::L16Mono => 11,
++			Self::Qcelp => 12,
++			Self::Cn => 13,
++			Self::Mpa => 14,
++			Self::G728 => 15,
++			Self::G729 => 18,
++			Self::CelB => 25,
++			Self::Jpeg => 26,
++			Self::Nv => 28,
++			Self::H261 => 31,
++			Self::Mpv => 32,
++			Self::Mp2t => 33,
++			Self::H263 => 34,
+ 
+ 			Self::Dvi4(val)
+ 			| Self::Dynamic(val)
+ 			| Self::Unassigned(val)
+ 			| Self::Reserved(val)
+-			| Self::Illegal(val) => (*val,),
++			| Self::Illegal(val) => *val,
+ 		}
+ 	}
+ }
+diff --git a/b/src/view.rs b/src/view.rs
+new file mode 100644
+index 0000000..e6be08f
+--- /dev/null
++++ b/src/view.rs
+@@ -0,0 +1,308 @@
++//! Views of a packet: its fields are read from and written to the bytes it borrows.
++
++/// A packet in network byte order.
++pub trait Packet {
++	/// The whole buffer.
++	fn packet(&self) -> &[u8];
++
++	/// What follows the header.
++	fn payload(&self) -> &[u8];
++}
++
++/// A packet that can be written to.
++pub trait MutablePacket: Packet {
++	/// The whole buffer.
++	fn packet_mut(&mut self) -> &mut [u8];
++
++	/// What follows the header.
++	fn payload_mut(&mut self) -> &mut [u8];
++}
++
++/// The size of a packet whose buffer may be longer.
++pub trait PacketSize: Packet {
++	/// The header with all of its variable fields, but without the payload.
++	fn packet_size(&self) -> usize;
++}
++
++/// A big-endian number in a packet. Bytes past the end of the packet read as zero, and
++/// writing leaves them out.
++pub(crate) trait Number: Sized {
++	fn read(packet: &[u8], at: usize) -> Self;
++	fn write(self, packet: &mut [u8], at: usize);
++}
++
++fn read<const N: usize>(packet: &[u8], at: usize) -> [u8; N] {
++	core::array::from_fn(|i| packet.get(at + i).copied().unwrap_or(0))
++}
++
++fn write(bytes: &[u8], packet: &mut [u8], at: usize) {
++	for (place, byte) in packet.iter_mut().skip(at).zip(bytes) {
++		*place = *byte;
++	}
++}
++
++macro_rules! numbers {
++	($($type:ty)*) => {$(
++		impl Number for $type {
++			fn read(packet: &[u8], at: usize) -> Self {
++				Self::from_be_bytes(read(packet, at))
++			}
++
++			fn write(self, packet: &mut [u8], at: usize) {
++				write(&self.to_be_bytes(), packet, at);
++			}
++		}
++	)*};
++}
++numbers!(u8 u16 u32);
++
++/// The low 24 bits of a `u32`.
++#[cfg(feature = "rtcp")]
++pub(crate) struct U24(pub u32);
++
++#[cfg(feature = "rtcp")]
++impl Number for U24 {
++	fn read(packet: &[u8], at: usize) -> Self {
++		let [a, b, c] = read(packet, at);
++		Self(u32::from_be_bytes([0, a, b, c]))
++	}
++
++	fn write(self, packet: &mut [u8], at: usize) {
++		write(&self.0.to_be_bytes()[1..], packet, at);
++	}
++}
++
++/// The length that a packet gives in the two bytes at `at`.
++pub(crate) fn length(packet: &[u8], at: usize) -> usize {
++	usize::from(u16::read(packet, at))
++}
++
++/// `len` bytes from `start` on, or as many as there are.
++pub(crate) fn part(packet: &[u8], start: usize, len: usize) -> core::ops::Range<usize> {
++	let start = start.min(packet.len());
++	start..start.saturating_add(len).min(packet.len())
++}
++
++/// Declares the two views of a packet.
++///
++/// After the names comes the size of the smallest packet, then where the payload starts
++/// and how long it is. Fields are given by
++/// * `bits`: the byte they are in, how far to shift it, the mask afterwards, and the
++///   type with its conversions;
++/// * `be`: the number on the wire, the offset, and the type with its conversions;
++/// * `bytes`: the offset and the length.
++///
++/// Offsets and lengths are closures over the bytes of the packet.
++macro_rules! packet {
++	(
++		$(#[$doc:meta])*
++		$view:ident, $view_mut:ident, $min:expr;
++		payload: $start:expr, $len:expr;
++		$(bits $bit_get:ident $bit_set:ident: $byte:literal >> $shift:literal & $mask:literal, $bit_type:ty, $bit_from:expr, $bit_into:expr;)*
++		$(be $size:ty, $get:ident $set:ident: $at:expr, $type:ty, $from:expr, $into:expr;)*
++		$(bytes $raw:ident $raw_mut:ident: $raw_at:expr, $raw_len:expr;)*
++	) => {
++		$(#[$doc])*
++		#[derive(Eq, PartialEq)]
++		pub struct $view<'p> {
++			packet: &'p [u8],
++		}
++
++		$(#[$doc])*
++		#[derive(Eq, PartialEq)]
++		pub struct $view_mut<'p> {
++			packet: &'p mut [u8],
++		}
++
++		impl<'p> $view<'p> {
++			/// Views `packet`, unless it is too short for the fixed fields.
++			#[must_use]
++			pub fn new(packet: &'p [u8]) -> Option<Self> {
++				(packet.len() >= $min).then_some(Self { packet })
++			}
++		}
++
++		impl<'p> $view_mut<'p> {
++			/// Views `packet`, unless it is too short for the fixed fields.
++			pub fn new(packet: &'p mut [u8]) -> Option<Self> {
++				(packet.len() >= $min).then_some(Self { packet })
++			}
++
++			/// The same packet, for reading only.
++			#[must_use]
++			pub fn to_immutable(&self) -> $view<'_> {
++				$view { packet: self.packet }
++			}
++
++			$(
++				pub fn $bit_set(&mut self, value: $bit_type) {
++					let value: u8 = $bit_into(value);
++					self.packet[$byte] = self.packet[$byte] & !($mask << $shift) | (value & $mask) << $shift;
++				}
++			)*
++
++			$(
++				pub fn $set(&mut self, value: $type) {
++					let at = $at(&*self.packet);
++					let value: $size = $into(value);
++					$crate::view::Number::write(value, self.packet, at);
++				}
++			)*
++
++			$(
++				pub fn $raw_mut(&mut self) -> &mut [u8] {
++					let range = $crate::view::part(self.packet, $raw_at, $raw_len(&*self.packet));
++					&mut self.packet[range]
++				}
++			)*
++		}
++
++		impl $crate::view::MutablePacket for $view_mut<'_> {
++			fn packet_mut(&mut self) -> &mut [u8] {
++				self.packet
++			}
++
++			fn payload_mut(&mut self) -> &mut [u8] {
++				let range = $crate::view::part(self.packet, $start(&*self.packet), $len);
++				&mut self.packet[range]
++			}
++		}
++
++		$crate::view::packet!(@read $view, $min, $start, $len,
++			[$($bit_get, $byte, $shift, $mask, $bit_type, $bit_from;)*]
++			[$($size, $get, $at, $type, $from;)*]
++			[$($raw, $raw_at, $raw_len;)*]);
++		$crate::view::packet!(@read $view_mut, $min, $start, $len,
++			[$($bit_get, $byte, $shift, $mask, $bit_type, $bit_from;)*]
++			[$($size, $get, $at, $type, $from;)*]
++			[$($raw, $raw_at, $raw_len;)*]);
++	};
++	(@read $view:ident, $min:expr, $start:expr, $len:expr,
++		[$($bit_get:ident, $byte:literal, $shift:literal, $mask:literal, $bit_type:ty, $bit_from:expr;)*]
++		[$($size:ty, $get:ident, $at:expr, $type:ty, $from:expr;)*]
++		[$($raw:ident, $raw_at:expr, $raw_len:expr;)*]
++	) => {
++		impl $view<'_> {
++			/// The size of the fixed fields.
++			#[must_use]
++			pub const fn minimum_packet_size() -> usize {
++				$min
++			}
++
++			$(
++				#[must_use]
++				pub fn $bit_get(&self) -> $bit_type {
++					$bit_from(self.packet[$byte] >> $shift & $mask)
++				}
++			)*
++
++			$(
++				#[must_use]
++				pub fn $get(&self) -> $type {
++					$from(<$size as $crate::view::Number>::read(self.packet, $at(&*self.packet)))
++				}
++			)*
++
++			$(
++				#[must_use]
++				pub fn $raw(&self) -> &[u8] {
++					&self.packet[$crate::view::part(self.packet, $raw_at, $raw_len(&*self.packet))]
++				}
++			)*
++		}
++
++		impl $crate::view::Packet for $view<'_> {
++			fn packet(&self) -> &[u8] {
++				self.packet
++			}
++
++			fn payload(&self) -> &[u8] {
++				&self.packet[$crate::view::part(self.packet, $start(&*self.packet), $len)]
++			}
++		}
++
++		impl $crate::view::PacketSize for $view<'_> {
++			fn packet_size(&self) -> usize {
++				$start(&*self.packet)
++			}
++		}
++
++		impl core::fmt::Debug for $view<'_> {
++			fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++				f.debug_struct(stringify!($view))
++					$(.field(stringify!($bit_get), &self.$bit_get()))*
++					$(.field(stringify!($get), &self.$get()))*
++					$(.field(stringify!($raw), &self.$raw()))*
++					.finish()
++			}
++		}
++	};
++}
++pub(crate) use packet;
++
++#[cfg(all(test, feature = "discord", feature = "rtp"))]
++mod tests {
++	use super::*;
++	use crate::{
++		discord::{IpDiscoveryPacket, IpDiscoveryType, MutableIpDiscoveryPacket},
++		rtp::{MutableRtpPacket, RtpPacket, RtpType},
++	};
++
++	#[test]
++	fn fields_land_where_rfc_3550_puts_them() {
++		let mut bytes = [0; 14];
++		let mut rtp = MutableRtpPacket::new(&mut bytes).unwrap();
++		rtp.set_version(2);
++		rtp.set_marker(1);
++		rtp.set_payload_type(RtpType::Dynamic(120));
++		rtp.set_sequence(0x0102.into());
++		rtp.set_timestamp(0x0304_0506.into());
++		rtp.set_ssrc(0x0708_090a);
++		rtp.payload_mut().fill(0xff);
++		assert_eq!(bytes, [0x80, 0xf8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xff, 0xff]);
++		assert!(RtpPacket::new(&bytes[..11]).is_none());
++	}
++
++	/// The published crate counted a contributing source as one byte.
++	#[test]
++	fn the_payload_starts_after_all_contributing_sources() {
++		let mut bytes: [u8; 24] = core::array::from_fn(|i| u8::try_from(i).unwrap());
++		bytes[0] = 0x82;
++		let rtp = RtpPacket::new(&bytes).unwrap();
++		assert_eq!(rtp.get_csrc_list_raw(), &bytes[12..20]);
++		assert_eq!(rtp.payload(), &bytes[20..]);
++		assert_eq!(rtp.packet_size(), 20);
++	}
++
++	/// The published crate panicked at each of these.
++	#[test]
++	fn a_malformed_discovery_reply_is_only_empty() {
++		let mut bytes = [1; 74];
++		for length in [0, 5, 71, u16::MAX] {
++			MutableIpDiscoveryPacket::new(&mut bytes)
++				.unwrap()
++				.set_length(length);
++			for len in [10, 11, 73, 74] {
++				let reply = IpDiscoveryPacket::new(&bytes[..len]).unwrap();
++				assert!(reply.get_address_raw().len() <= len - 8);
++				assert!(reply.payload().is_empty());
++				let _ = (reply.get_port(), reply.packet_size());
++			}
++		}
++	}
++
++	#[test]
++	fn a_discovery_reply_holds_an_address_and_a_port() {
++		let mut bytes = [0; IpDiscoveryPacket::const_packet_size()];
++		let mut reply = MutableIpDiscoveryPacket::new(&mut bytes).unwrap();
++		reply.set_pkt_type(IpDiscoveryType::Response);
++		reply.set_length(70);
++		reply.set_port(50_000);
++		reply.get_address_raw_mut()[..7].copy_from_slice(b"1.2.3.4");
++		assert_eq!(bytes[72..], 50_000_u16.to_be_bytes());
++		let reply = IpDiscoveryPacket::new(&bytes).unwrap();
++		assert_eq!(reply.get_pkt_type(), IpDiscoveryType::Response);
++		assert_eq!(reply.get_address_raw().len(), 64);
++		assert_eq!(reply.get_port(), 50_000);
++	}
++}
+diff --git a/src/wrap.rs b/src/wrap.rs
+index d76261e..7d64f07 100644
+--- a/src/wrap.rs
++++ b/src/wrap.rs
+@@ -1,13 +1,9 @@
+-//! Utility types for wrapping arithmetic, compatible with pnet.
++//! Utility types for wrapping arithmetic.
+ 
+ use core::{
+ 	num::Wrapping,
+ 	ops::{Add, AddAssign, Sub, SubAssign},
+ };
+-use pnet_macros_support::{
+-	packet::PrimitiveValues,
+-	types::{u16be, u32be},
+-};
+ 
+ #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+ pub struct Wrap16(pub Wrapping<u16>);
+@@ -17,7 +13,7 @@ pub struct Wrap32(pub Wrapping<u32>);
+ 
+ impl Wrap16 {
+ 	#[must_use]
+-	pub fn new(v: u16be) -> Self {
++	pub fn new(v: u16) -> Self {
+ 		Self(Wrapping(v))
+ 	}
+ }
+@@ -34,14 +30,6 @@ impl From<u16> for Wrap16 {
+ 	}
+ }
+ 
+-impl PrimitiveValues for Wrap16 {
+-	type T = (u16be,);
+-
+-	fn to_primitive_values(&self) -> Self::T {
+-		((*self).into(),)
+-	}
+-}
+-
+ impl Add<u16> for Wrap16 {
+ 	type Output = Self;
+ 
+@@ -72,7 +60,7 @@ impl SubAssign<u16> for Wrap16 {
+ 
+ impl Wrap32 {
+ 	#[must_use]
+-	pub fn new(v: u32be) -> Self {
++	pub fn new(v: u32) -> Self {
+ 		Self(Wrapping(v))
+ 	}
+ }
+@@ -89,14 +77,6 @@ impl From<u32> for Wrap32 {
+ 	}
+ }
+ 
+-impl PrimitiveValues for Wrap32 {
+-	type T = (u32be,);
+-
+-	fn to_primitive_values(&self) -> Self::T {
+-		((*self).into(),)
+-	}
+-}
+-
+ impl Add<u32> for Wrap32 {
+ 	type Output = Self;
+ 

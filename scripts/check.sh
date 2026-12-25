@@ -37,6 +37,9 @@ if has serenity; then
     full=(--features serenity/full,serenity/simd_json,serenity/temp_cache,serenity/tokio_task_builder,serenity/typesize)
 fi
 if ((${#mirrored[@]})); then
+    if [[ " ${mirrored[*]} " = *" discortp "* ]]; then
+        mirrored+=(--features discortp/discord-full)
+    fi
     echo "== patched copies: ${mirrored[*]}"
     # Symphonia asks clippy to refuse `unwrap`, but uses it in its own tests.
     if [ "$1" = clippy ]; then

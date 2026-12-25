@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 96d4917..217f65f 100644
+index 96d4917..a49110d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -43,7 +43,18 @@ index 96d4917..217f65f 100644
      "utils",
  ]
  framework = [
-@@ -110,13 +100,8 @@ model = [
+@@ -100,23 +90,15 @@ full = [
+     "interactions_endpoint",
+ ]
+ gateway = ["flate2"]
+-http = [
+-    "mime_guess",
+-    "percent-encoding",
+-]
++http = ["percent-encoding"]
+ interactions_endpoint = ["ed25519-dalek"]
+ model = [
+     "builder",
      "http",
      "utils",
  ]
@@ -58,7 +69,7 @@ index 96d4917..217f65f 100644
      "tokio-tungstenite/rustls-tls-webpki-roots",
      "bytes",
  ]
-@@ -124,14 +109,6 @@ simd_json = [
+@@ -124,14 +106,6 @@ simd_json = [
      "simd-json",
      "typesize?/simd_json",
  ]
@@ -73,7 +84,7 @@ index 96d4917..217f65f 100644
  temp_cache = [
      "cache",
      "mini-moka",
-@@ -158,7 +135,7 @@ features = ["serde"]
+@@ -158,7 +132,7 @@ features = ["serde"]
  version = "0.1.74"
  
  [dependencies.base64]
@@ -82,7 +93,7 @@ index 96d4917..217f65f 100644
  
  [dependencies.bitflags]
  version = "2.4.2"
-@@ -167,26 +144,13 @@ version = "2.4.2"
+@@ -167,26 +141,13 @@ version = "2.4.2"
  version = "1.5.0"
  optional = true
  
@@ -111,7 +122,7 @@ index 96d4917..217f65f 100644
  optional = true
  
  [dependencies.flate2]
-@@ -198,10 +162,6 @@ version = "0.3.29"
+@@ -198,14 +159,6 @@ version = "0.3.29"
  features = ["std"]
  default-features = false
  
@@ -119,10 +130,14 @@ index 96d4917..217f65f 100644
 -version = "1.0.5"
 -optional = true
 -
- [dependencies.mime_guess]
- version = "2.0.4"
+-[dependencies.mime_guess]
+-version = "2.0.4"
+-optional = true
+-
+ [dependencies.mini-moka]
+ version = "0.10.2"
  optional = true
-@@ -219,7 +179,7 @@ version = "2.3.0"
+@@ -219,7 +172,7 @@ version = "2.3.0"
  optional = true
  
  [dependencies.reqwest]
@@ -131,7 +146,7 @@ index 96d4917..217f65f 100644
  features = [
      "multipart",
      "stream",
-@@ -244,27 +204,16 @@ version = "0.1.0"
+@@ -244,27 +197,16 @@ version = "0.1.0"
  
  [dependencies.serde_json]
  version = "1.0.108"
@@ -161,7 +176,7 @@ index 96d4917..217f65f 100644
  [dependencies.tokio]
  version = "1.34.0"
  features = [
-@@ -277,7 +226,8 @@ features = [
+@@ -277,7 +219,8 @@ features = [
  ]
  
  [dependencies.tokio-tungstenite]
@@ -171,7 +186,7 @@ index 96d4917..217f65f 100644
  optional = true
  
  [dependencies.tracing]
-@@ -285,14 +235,13 @@ version = "0.1.40"
+@@ -285,14 +228,13 @@ version = "0.1.40"
  features = ["log"]
  
  [dependencies.typemap_rev]
@@ -187,7 +202,7 @@ index 96d4917..217f65f 100644
      "serde_json",
      "secrecy",
      "dashmap",
-@@ -305,10 +254,13 @@ optional = true
+@@ -305,10 +247,13 @@ optional = true
  version = "2.4.1"
  features = ["serde"]
  
@@ -7782,6 +7797,82 @@ index b780fba..45ab518 100644
 +        assert!(routes.contains_key(&typing.ratelimiting_bucket()));
 +    }
 +}
+diff --git a/src/http/multipart.rs b/src/http/multipart.rs
+index 35e025a..fa9b0ff 100644
+--- a/src/http/multipart.rs
++++ b/src/http/multipart.rs
+@@ -1,4 +1,5 @@
+ use std::borrow::Cow;
++use std::path::Path;
+ 
+ use reqwest::multipart::{Form, Part};
+ 
+@@ -67,6 +68,63 @@ fn guess_mime_str(part: Part, filename: &str) -> Result<Part> {
+     // does internally when using Part::file(), but it is not done for any of the other methods we
+     // use.
+     // https://datatracker.ietf.org/doc/html/rfc7578#section-4.4
+-    let mime_type = mime_guess::from_path(filename).first_or_octet_stream();
+-    part.mime_str(mime_type.essence_str()).map_err(Into::into)
++    part.mime_str(guess_mime(Path::new(filename))).map_err(Into::into)
++}
++
++/// Knows the kinds of file that are commonly uploaded; the rest are plain bytes.
++fn guess_mime(path: &Path) -> &'static str {
++    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
++    match extension.to_ascii_lowercase().as_str() {
++        "aac" => "audio/aac",
++        "apng" => "image/apng",
++        "avif" => "image/avif",
++        "bmp" => "image/bmp",
++        "csv" => "text/csv",
++        "flac" => "audio/flac",
++        "gif" => "image/gif",
++        "gz" => "application/gzip",
++        "htm" | "html" => "text/html",
++        "ico" => "image/x-icon",
++        "jpeg" | "jpg" => "image/jpeg",
++        "json" => "application/json",
++        "log" | "txt" => "text/plain",
++        "m4a" => "audio/m4a",
++        "md" => "text/markdown",
++        "mkv" => "video/x-matroska",
++        "mov" => "video/quicktime",
++        "mp3" => "audio/mpeg",
++        "mp4" => "video/mp4",
++        "oga" | "ogg" | "opus" => "audio/ogg",
++        "pdf" => "application/pdf",
++        "png" => "image/png",
++        "svg" => "image/svg+xml",
++        "tar" => "application/x-tar",
++        "toml" => "text/x-toml",
++        "wav" => "audio/wav",
++        "weba" => "audio/webm",
++        "webm" => "video/webm",
++        "webp" => "image/webp",
++        "xml" => "text/xml",
++        "yaml" | "yml" => "text/x-yaml",
++        "zip" => "application/zip",
++        _ => "application/octet-stream",
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn stickers_and_attachments_get_the_type_of_their_name() {
++        for (name, mime) in [
++            ("sticker.png", "image/png"),
++            ("sticker.APNG", "image/apng"),
++            ("lottie.json", "application/json"),
++            ("list.txt", "text/plain"),
++            ("no extension", "application/octet-stream"),
++        ] {
++            assert_eq!(guess_mime(Path::new(name)), mime);
++        }
++    }
+ }
 diff --git a/src/http/ratelimiting.rs b/src/http/ratelimiting.rs
 index 5f2f728..22603df 100644
 --- a/src/http/ratelimiting.rs

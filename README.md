@@ -145,6 +145,8 @@ Security:
 - Removed the deprecated `standard_framework` and its dependencies.
 - Removed the deprecated `Message::interaction`, `MessageInteraction` and the
   `PresencesReplace` event.
+- The type of an uploaded file comes from a short list of common extensions
+  instead of `mime_guess`.
 
 Memory:
 
@@ -306,6 +308,8 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
 - Clients that add no roots of their own and use the same crypto provider share
   one platform verifier. It loads the system roots on its first handshake and
   keeps them, so every client used to hold its own copy.
+- The type of an uploaded file comes from a short list of common extensions
+  instead of `mime_guess`. Other files are sent as `application/octet-stream`.
 
 ## The mirror
 

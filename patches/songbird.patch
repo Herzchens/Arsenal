@@ -1496,7 +1496,7 @@ index 54e4515..5fdc4ee 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..d3683db 100644
+index 4efcd71..dfe9951 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -1,7 +1,7 @@
@@ -1765,7 +1765,7 @@ index 4efcd71..d3683db 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -750,6 +860,280 @@ mod test {
+@@ -750,6 +860,312 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  
@@ -1932,22 +1932,24 @@ index 4efcd71..d3683db 100644
 +        let mut buf = [0u8; VOICE_PACKET_MAX];
 +        // A frame of silence has three bytes, one of the tone many more.
 +        let mut silent = || {
-+            let asked = Instant::now();
-+            loop {
++            // Counted and not timed: the whole machine may stand still for longer.
++            let (mut returned, asked) = (0, Instant::now());
++            for _ in 0..250 {
 +                // The worker gives a call back when it is paused for long or
 +                // the machine is too busy. Let it go on, as the scheduler would.
 +                for message in rx.try_iter() {
 +                    if let SchedulerMessage::Demote(id, parked)
 +                    | SchedulerMessage::Overspill(_, id, parked) = message
 +                    {
++                        returned += 1;
 +                        assert!(tx.send((id, parked)).is_ok());
 +                    }
 +                }
 +                if let Ok(len) = listener.recv(&mut buf) {
 +                    return len < 60;
 +                }
-+                assert!(asked.elapsed() < Duration::from_secs(5), "no packet");
 +            }
++            panic!("no packet in {:?}, given back {returned} times", asked.elapsed());
 +        };
 +        let mut still_heard = vec![];
 +        let next = |heard: &[usize]| heard.iter().filter(|n| **n == 0).count();
@@ -1972,6 +1974,36 @@ index 4efcd71..d3683db 100644
 +        worker.join().unwrap();
 +
 +        assert_eq!(next(&still_heard), SEEN, "{still_heard:?}");
++    }
++
++    /// Whatever step the worker is in: the call goes on, or it is given back with
++    /// what tells the scheduler to let it go on. Otherwise it would be silent
++    /// until somebody asks again.
++    #[tokio::test]
++    async fn a_command_is_not_lost_when_the_call_is_given_back() {
++        let (mut stayed, mut returned) = (0, 0);
++        for steps in 0..12 {
++            let (mixer, track) = Mixer::test_with_float_unending(Handle::current(), false);
++            let (mut sched, _listeners) = MockScheduler::from_mixers(None, vec![mixer]);
++            sched.core.config.move_expensive_tasks = false;
++            track.pause().unwrap();
++            for _ in 0..steps {
++                sched.core.run_once();
++            }
++            track.play().unwrap();
++            for _ in 0..3 {
++                sched.core.run_once();
++            }
++            if let Some(SchedulerMessage::Demote(_, parked)) = sched.rx.try_iter().next() {
++                let told = |m: MixerMessage| matches!(m, MixerMessage::Wake);
++                assert!(parked.mixer.mix_rx.try_iter().any(told), "after {steps} steps");
++                returned += 1;
++            } else {
++                assert!(!sched.core.tasks[0].is_quiet(), "after {steps} steps");
++                stayed += 1;
++            }
++        }
++        assert!(stayed > 0 && returned > 0, "{stayed} stayed, {returned} returned");
 +    }
 +
 +    /// A call that starts to play next to others once waited for their step:
@@ -5495,7 +5527,7 @@ index c62b871..bd97e64 100644
 +    }
 +}
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
-index 7c36f80..31a8c7d 100644
+index 7c36f80..44ab941 100644
 --- a/src/driver/test_impls.rs
 +++ b/src/driver/test_impls.rs
 @@ -2,19 +2,23 @@
@@ -5574,7 +5606,16 @@ index 7c36f80..31a8c7d 100644
          };
  
          out.conn_active = Some(fake_conn);
-@@ -166,6 +178,7 @@ impl Mixer {
+@@ -143,6 +155,8 @@ impl Mixer {
+         track.loops = LoopState::Infinite;
+ 
+         let (handle, ctx) = track.into_context();
++        // Without that a command stays unread when it comes while the mixer is quiet.
++        handle.wakes(&out.0.interconnect.mixer);
+         _ = out.0.add_track(ctx);
+ 
+         (out, handle)
+@@ -166,6 +180,7 @@ impl Mixer {
          out
      }
  
@@ -7635,7 +7676,7 @@ index 3a43bde..08c8212 100644
  pub struct Output {
      /// The main artist.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4f68264..8d64cda 100644
+index 4f68264..80022c3 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -12,21 +12,23 @@
@@ -7687,7 +7728,7 @@ index 4f68264..8d64cda 100644
  use tokio::runtime::Handle as TokioHandle;
  
  /// An audio source, which can be live or lazily initialised.
-@@ -86,16 +86,21 @@ use tokio::runtime::Handle as TokioHandle;
+@@ -86,23 +86,29 @@ use tokio::runtime::Handle as TokioHandle;
  /// This can be created from a wide variety of sources:
  /// * Any owned byte slice: `&'static [u8]`, `Bytes`, or `Vec<u8>`,
  /// * [`File`] offers a lazy way to open local audio files,
@@ -7703,17 +7744,28 @@ index 4f68264..8d64cda 100644
  /// Any [`Input`] (or struct with `impl Into<Input>`) can also be made into a [`Track`] via
  /// `From`/`Into`.
  ///
- /// # Example
+-/// # Example
++/// # Examples
  ///
 -/// ```
-+/// The example plays a `YoutubeDl` input, which needs the `http-inputs` feature.
++/// A `YoutubeDl` input needs the `http-inputs` feature, `yt-dlp` and the network,
++/// so this one is only compiled.
 +///
-+#[cfg_attr(feature = "http-inputs", doc = "```")]
++#[cfg_attr(feature = "http-inputs", doc = "```no_run")]
 +#[cfg_attr(not(feature = "http-inputs"), doc = "```ignore")]
  /// # use tokio::runtime;
  /// #
- /// # let basic_rt = runtime::Builder::new_current_thread().enable_io().build().unwrap();
-@@ -113,13 +118,13 @@ use tokio::runtime::Handle as TokioHandle;
+-/// # let basic_rt = runtime::Builder::new_current_thread().enable_io().build().unwrap();
++/// # let basic_rt = runtime::Builder::new_current_thread().enable_all().build().unwrap();
+ /// # basic_rt.block_on(async {
+ /// use songbird::{
+ ///     driver::Driver,
+-///     input::{codecs::*, Compose, Input, MetadataError, YoutubeDl},
++///     input::{Compose, YoutubeDl},
+ ///     tracks::Track,
+ /// };
+ /// // Inputs are played using a `Driver`, or `Call`.
+@@ -113,13 +119,13 @@ use tokio::runtime::Handle as TokioHandle;
  /// let mut lazy = YoutubeDl::new(
  ///     reqwest::Client::new(),
  ///     // Referenced under CC BY-NC-SA 3.0 -- https://creativecommons.org/licenses/by-nc-sa/3.0/
@@ -7729,7 +7781,30 @@ index 4f68264..8d64cda 100644
  ///
  /// // Once we pass an `Input` to the `Driver`, we can only remotely control it via
  /// // a `TrackHandle`.
-@@ -151,18 +156,15 @@ use tokio::runtime::Handle as TokioHandle;
+@@ -127,6 +133,22 @@ use tokio::runtime::Handle as TokioHandle;
+ ///
+ /// // We can also modify some of its initial state via `Track`s.
+ /// let handle = driver.play(Track::from(lazy_c).volume(0.5).pause());
++/// # });
++/// ```
++///
++/// Sources in memory need neither:
++///
++/// ```
++/// # use tokio::runtime;
++/// #
++/// # let basic_rt = runtime::Builder::new_current_thread().enable_all().build().unwrap();
++/// # basic_rt.block_on(async {
++/// use songbird::{
++///     driver::Driver,
++///     input::{codecs::*, Input, MetadataError},
++///     tracks::Track,
++/// };
++/// let mut driver = Driver::new(Default::default());
+ ///
+ /// // In-memory sources like `Vec<u8>`, or `&'static [u8]` are easy to use, and only take a
+ /// // little time for the mixer to parse their headers.
+@@ -151,18 +173,15 @@ use tokio::runtime::Handle as TokioHandle;
  ///     .expect("WAV support is included, and this file is good!");
  ///
  /// // Symphonia's metadata can be difficult to use: prefer `AuxMetadata` when you can!

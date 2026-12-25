@@ -155,6 +155,8 @@ impl Mixer {
         track.loops = LoopState::Infinite;
 
         let (handle, ctx) = track.into_context();
+        // Without that a command stays unread when it comes while the mixer is quiet.
+        handle.wakes(&out.0.interconnect.mixer);
         _ = out.0.add_track(ctx);
 
         (out, handle)

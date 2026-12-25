@@ -732,6 +732,18 @@ impl<R: ReadAtom> AtomIterator<R> {
         Ok(())
     }
 
+    /// Everything in a top-level atom that is read is kept, most of all its tables. The index of
+    /// two days of audio takes a fraction of this, but a stream may claim more, and go on.
+    fn ensure_reasonable_size(&self) -> Result<()> {
+        const MAX_TOP_LEVEL_LEN: u64 = 96 * 1024 * 1024;
+
+        if self.stack.len() == 1 && self.data_left()?.is_none_or(|len| len > MAX_TOP_LEVEL_LEN) {
+            return decode_error("isomp4: impossibly long atom");
+        }
+
+        Ok(())
+    }
+
     /// Read a pending atom.
     pub(crate) fn read_atom<A: Atom>(&mut self) -> Result<A> {
         // Do not allow excessive recursion.
@@ -748,7 +760,7 @@ impl<R: ReadAtom> AtomIterator<R> {
 
         // Read the atom. On error, we still want to pop the atom so that iteration can continue
         // like normal, so don't abort if this errors.
-        let result = A::read(self, &atom);
+        let result = self.ensure_reasonable_size().and_then(|()| A::read(self, &atom));
 
         // Pop the atom.
         self.pending = self.stack.pop();

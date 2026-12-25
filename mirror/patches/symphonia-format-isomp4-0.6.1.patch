@@ -77,6 +77,38 @@ index 7008512..ebf8b89 100644
                  AtomType::CustomGenreTag => {
                      add_generic_tag(it, &mut mb, map_std_str!(StandardTag::Genre))?
                  }
+diff --git a/src/atoms/mod.rs b/src/atoms/mod.rs
+index 2d649bc..4e84636 100644
+--- a/src/atoms/mod.rs
++++ b/src/atoms/mod.rs
+@@ -732,6 +732,18 @@ impl<R: ReadAtom> AtomIterator<R> {
+         Ok(())
+     }
+ 
++    /// Everything in a top-level atom that is read is kept, most of all its tables. The index of
++    /// two days of audio takes a fraction of this, but a stream may claim more, and go on.
++    fn ensure_reasonable_size(&self) -> Result<()> {
++        const MAX_TOP_LEVEL_LEN: u64 = 96 * 1024 * 1024;
++
++        if self.stack.len() == 1 && self.data_left()?.is_none_or(|len| len > MAX_TOP_LEVEL_LEN) {
++            return decode_error("isomp4: impossibly long atom");
++        }
++
++        Ok(())
++    }
++
+     /// Read a pending atom.
+     pub(crate) fn read_atom<A: Atom>(&mut self) -> Result<A> {
+         // Do not allow excessive recursion.
+@@ -748,7 +760,7 @@ impl<R: ReadAtom> AtomIterator<R> {
+ 
+         // Read the atom. On error, we still want to pop the atom so that iteration can continue
+         // like normal, so don't abort if this errors.
+-        let result = A::read(self, &atom);
++        let result = self.ensure_reasonable_size().and_then(|()| A::read(self, &atom));
+ 
+         // Pop the atom.
+         self.pending = self.stack.pop();
 diff --git a/src/atoms/trun.rs b/src/atoms/trun.rs
 index 8bce4e8..49dd17d 100644
 --- a/src/atoms/trun.rs
@@ -247,10 +279,52 @@ index 8bce4e8..49dd17d 100644
 +    }
 +}
 diff --git a/src/demuxer.rs b/src/demuxer.rs
-index 47dd0e7..fbe7d40 100644
+index 47dd0e7..dce86ff 100644
 --- a/src/demuxer.rs
 +++ b/src/demuxer.rs
-@@ -350,6 +350,12 @@ impl<'s> IsoMp4Reader<'s> {
+@@ -147,6 +147,9 @@ pub struct IsoMp4Reader<'s> {
+     moov: Arc<MoovAtom>,
+ }
+ 
++/// The most tracks that may have a segment index.
++const MAX_INDEXED_TRACKS: usize = 1024;
++
+ impl<'s> IsoMp4Reader<'s> {
+     pub fn try_new(mut mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
+         // To get to beginning of the atom.
+@@ -170,6 +173,7 @@ impl<'s> IsoMp4Reader<'s> {
+         };
+ 
+         let mut metadata = opts.external_data.metadata.unwrap_or_default();
++        let mut has_meta = false;
+ 
+         // Parse all atoms if the stream is seekable, otherwise parse all atoms up-to the mdat atom.
+         let mut it = AtomIterator::new(mss, total_len);
+@@ -189,6 +193,10 @@ impl<'s> IsoMp4Reader<'s> {
+                 AtomType::SegmentIndex => {
+                     let sidx = it.read_atom::<SidxAtom>()?;
+ 
++                    if sidx_timespans.len() >= MAX_INDEXED_TRACKS {
++                        return decode_error("isomp4: too many segment indexes");
++                    }
++
+                     // Calculate the total duration, per track, from the segment index atoms.
+                     let sidx_timespan = sidx_timespans
+                         .entry(sidx.reference_id)
+@@ -224,8 +232,10 @@ impl<'s> IsoMp4Reader<'s> {
+                         break;
+                     }
+                 }
+-                AtomType::Meta => {
+-                    // Read the metadata atom and append it to the log.
++                AtomType::Meta if !has_meta => {
++                    has_meta = true;
++
++                    // Read the metadata atom and append it to the log. There is one at most.
+                     let mut meta = it.read_atom::<MetaAtom>()?;
+ 
+                     if let Some(rev) = meta.take_metadata() {
+@@ -350,6 +360,12 @@ impl<'s> IsoMp4Reader<'s> {
          // timestamp. This may be important if video tracks are ever decoded (i.e., DTS vs. PTS).
  
          for (state, track) in self.track_states.iter().zip(&self.tracks) {

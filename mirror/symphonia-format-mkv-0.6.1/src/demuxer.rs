@@ -26,8 +26,8 @@ use crate::lacing::{Frame, extract_frames};
 use crate::schema::{MkvElement, MkvSchema};
 use crate::segment::{
     AttachmentsElement, BlockGroupElement, ChaptersElement, CuesElement, EbmlHeaderElement,
-    InfoElement, MatroskaTicks, NonZeroMatroskaTicks, SeekHeadElement, SegmentTicks,
-    TagsElement, TargetTagsMap, TracksElement,
+    InfoElement, MatroskaTicks, MkvEbmlElementHeader, NonZeroMatroskaTicks, SeekHeadElement,
+    SegmentTicks, TagsElement, TargetTagsMap, TracksElement,
 };
 
 const MKV_FORMAT_INFO: FormatInfo =
@@ -69,6 +69,14 @@ struct ClusterState {
     timestamp: Option<SegmentTicks>,
     /// The start position in bytes of the cluster.
     start: u64,
+}
+
+/// Whether an attachments element is small enough to be read. A cover is; the fonts of a video are
+/// many megabytes that no sound is made of.
+fn is_worth_reading(header: &MkvEbmlElementHeader) -> bool {
+    const MAX_ATTACHMENTS_LEN: u64 = 8 * 1024 * 1024;
+
+    header.data_size().is_some_and(|len| len <= MAX_ATTACHMENTS_LEN)
 }
 
 impl<'s> MkvReader<'s> {
@@ -142,7 +150,7 @@ impl<'s> MkvReader<'s> {
                     // find anything useful.
                     break;
                 }
-                MkvElement::Attachments => {
+                MkvElement::Attachments if is_worth_reading(header) => {
                     // Only one attachments element per segment is expected.
                     if attachments.is_some() {
                         log::warn!("unexpected attachments element");
@@ -178,6 +186,12 @@ impl<'s> MkvReader<'s> {
 
                 // Resume iteration.
                 let element_type = match it.next_header()? {
+                    Some(header)
+                        if header.element_type() == MkvElement::Attachments
+                            && !is_worth_reading(header) =>
+                    {
+                        continue;
+                    }
                     Some(header) => header.element_type(),
                     _ => continue,
                 };
@@ -658,6 +672,7 @@ impl From<EbmlError> for Error {
         let msg = match value {
             EbmlError::IoError(err) => return Error::IoError(err),
             EbmlError::InvalidEbmlElementIdLength => "mkv (ebml): invalid ebml element id length",
+            EbmlError::TooMuchToKeep => "mkv: impossibly long element",
             EbmlError::InvalidEbmlDataLength => "mkv (ebml): invalid ebml vint length",
             EbmlError::UnknownElement => "mkv (ebml): the element is unknown",
             EbmlError::UnknownElementDataSize => "mkv (ebml): the element data size is unknown",

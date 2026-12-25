@@ -366,6 +366,9 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - isomp4: samples of tracks without a known codec, such as the picture of a
   video, are not read. They alternate with the sound, so over HTTP every chunk
   of sound cost a seek backwards and a request of its own.
+- isomp4: a top-level atom that is read whole may have 96 MiB, and only the
+  first `meta` is read. A `sidx` is read for up to 1024 tracks. An atom could
+  claim any length, and was kept in memory as far as the stream went.
 
 ### symphonia-core 0.6.1+1
 
@@ -376,6 +379,8 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   ring of 64 KiB or more behaves as upstream. A reader of a format that never
   reads back, such as Matroska, can keep 16 KiB per stream instead of 64 KiB.
   The probe does not grow such a ring either; it looks less far instead.
+- A single read of more than 32 MiB is refused. The length comes from the file,
+  and the memory was reserved before the first byte arrived.
 - Test code drops the legacy `std::i16`-style imports.
 
 ### symphonia-format-mkv 0.6.1+1
@@ -386,6 +391,9 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   nanoseconds. A seek in a file whose cues point at blocks, as those of FFmpeg
   do, took the start of the cluster for zero and went on to the next one, up to
   five seconds too far.
+- What is kept in memory of cues, tags and the like is limited to 32 MiB per
+  file, with at least 128 bytes counted for each element. Attachments of more
+  than 8 MiB are skipped.
 
 ### serenity-voice-model 0.3.0
 

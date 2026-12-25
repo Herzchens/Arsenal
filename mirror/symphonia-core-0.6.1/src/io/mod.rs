@@ -529,7 +529,8 @@ pub trait FiniteStream {
 /// Safely read an untrusted amount of bytes into a boxed slice using a given read function.
 ///
 /// This helper avoids pre-allocating the entire requested read length to avoid out-of-memory
-/// panics by reading progressively larger chunks.
+/// panics by reading progressively larger chunks. That alone does not help against a stream that
+/// goes on for as long as it is read, so a length no packet, picture or text has is an error.
 fn safe_read_into_boxed_slice<R>(len: usize, mut read: R) -> io::Result<Box<[u8]>>
 where
     R: FnMut(&mut [u8]) -> io::Result<usize>,
@@ -543,8 +544,12 @@ where
     // in extra copies and overhead. Therefore, a fairly liberal initial upper bound is chosen.
     const INIT_MAX_READ_LEN: usize = 4 * 1024 * 1024; // 4 MB.
 
-    // The absolute maximum read length for any given iteration.
-    const ABS_MAX_READ_LEN: usize = 1 * 1024 * 1024 * 1024; // 1 GB.
+    // The longest read there may be.
+    const MAX_LEN: usize = 32 * 1024 * 1024; // 32 MB.
+
+    if len > MAX_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "impossibly long read"));
+    }
 
     let mut next_max_read_len = INIT_MAX_READ_LEN;
 
@@ -556,9 +561,8 @@ where
         // The capped amount of bytes to read this iteration.
         let will_read_len = next_max_read_len.min(len - have_len);
 
-        // Read double the amount of bytes next iteration. Clamp to the absolute maximum read
-        // length.
-        next_max_read_len = (2 * next_max_read_len).min(ABS_MAX_READ_LEN);
+        // Read double the amount of bytes next iteration.
+        next_max_read_len *= 2;
 
         // Try to reserve memory for the amount being read. Return an error instead of panicing.
         // Use try_reserve_exact as an optimistic optimization for the single iteration case (the

@@ -20,6 +20,8 @@ pub enum EbmlError {
     InvalidEbmlElementIdLength,
     /// The encoding of an EBML element data size was invalid.
     InvalidEbmlDataLength,
+    /// The elements that have to be kept in memory are impossibly long.
+    TooMuchToKeep,
     /// The operation could not be completed because the element type is unknown.
     UnknownElement,
     /// The operation could not be completed because the element's data size is not known.
@@ -286,13 +288,25 @@ pub(crate) struct EbmlIterator<R: ReadEbml, S: EbmlSchema> {
     current: Option<EbmlElementHeader<S>>,
     /// The length of the container, if known.
     len: Option<u64>,
+    /// How much may still be read of the elements that are kept.
+    kept_left: u64,
+    /// Whether the element being read is, or is part of, one that is kept.
+    keeping: bool,
 }
+
+/// What is read of the elements at the root and right below it, most of all the cues and tags, is
+/// kept for as long as the reader lives. Two days of audio take a fraction of this, but a stream
+/// may claim more, and go on.
+const MAX_KEPT_LEN: u64 = 32 * 1024 * 1024;
+
+/// What a master element takes in memory at least, however few bytes the stream spends on it.
+const KEPT_ELEMENT_LEN: u64 = 128;
 
 impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
     pub(crate) fn new(reader: R, schema: S, len: Option<u64>) -> Self {
         // Pre-allocate the iteration stack.
         let stack = Vec::with_capacity(S::MAX_DEPTH);
-        Self { reader, schema, stack, current: None, len }
+        Self { reader, schema, stack, current: None, len, kept_left: MAX_KEPT_LEN, keeping: false }
     }
 
     /// Get a reference to the schema being used by the EBML reader.
@@ -592,9 +606,21 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
             if info.data_type() == EbmlDataType::Master && info.element_type() == E::TYPE {
                 // The current element is a master element with the same type of the element being
                 // read.
+                if self.stack.len() <= 1 {
+                    let size = header.data_size.ok_or(EbmlError::UnknownElementDataSize)?;
+                    self.keep(size)?;
+                    self.keeping = true;
+                }
+                else if self.keeping {
+                    self.keep(0)?;
+                }
+                let outermost = self.stack.len() <= 1;
                 self.push_element()?;
                 let element = E::read(self, &header)?;
                 self.pop_element()?;
+                if outermost {
+                    self.keeping = false;
+                }
                 Ok(element)
             }
             else {
@@ -606,6 +632,13 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
             // The current element is not a known element type.
             Err(EbmlError::UnknownElement)
         }
+    }
+
+    /// Counts an element of `size` bytes that is kept in memory.
+    fn keep(&mut self, size: u64) -> Result<()> {
+        let len = size.saturating_add(KEPT_ELEMENT_LEN);
+        self.kept_left = self.kept_left.checked_sub(len).ok_or(EbmlError::TooMuchToKeep)?;
+        Ok(())
     }
 
     /// Skip element data instead of reading it.

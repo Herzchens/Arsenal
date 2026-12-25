@@ -190,8 +190,12 @@ def releases():
         at = {1: "1", 2: "2", 3: f"3/{low[0]}"}.get(len(low), f"{low[:2]}/{low[2:4]}")
         lines = fetch(f"https://index.crates.io/{at}/{low}").decode().splitlines()
         rows = [r for r in map(json.loads, lines) if not r["yanked"] and "-" not in r["vers"].split("+")[0]]
-        number = lambda v: tuple(map(int, v.split("+")[0].split(".")))
-        return name, version, max((r["vers"] for r in rows), key=number, default=version)
+        # A copy may be of a version before the release of the same number.
+        def number(v):
+            release, _, before = v.split("+")[0].partition("-")
+            return tuple(map(int, release.split("."))), not before
+
+        return name, version, max((*(r["vers"] for r in rows), version), key=number)
 
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for name, version, newest in pool.map(latest, listed()):

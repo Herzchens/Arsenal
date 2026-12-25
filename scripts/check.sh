@@ -65,6 +65,10 @@ if has tungstenite && [ "$1" = clippy ]; then
     echo "== tungstenite library"
     cargo clippy --locked -p tungstenite@0.30.0+1 --lib -- -D warnings
 fi
+if has tokio-tungstenite && [ "$1" = clippy ]; then
+    echo "== tokio-tungstenite library"
+    cargo clippy --locked -p tokio-tungstenite --lib -- -D warnings
+fi
 
 if has songbird; then
     # `internals` is for the benchmarks: it stops the mixer from waiting for its

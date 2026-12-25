@@ -186,7 +186,7 @@ version = "0.30.0"
 default-features = false
 
 [dependencies.webpki-roots]
-version = "0.26.0"
+version = "1"
 optional = true
 
 [dev-dependencies.env_logger]

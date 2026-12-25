@@ -27,3 +27,4 @@ symphonia-core = { path = "mirror/symphonia-core-0.6.1" }
 symphonia-format-isomp4 = { path = "mirror/symphonia-format-isomp4-0.6.1" }
 symphonia-format-mkv = { path = "mirror/symphonia-format-mkv-0.6.1" }
 tungstenite = { path = "mirror/tungstenite-0.30.0" }
+tokio-tungstenite = { path = "mirror/tokio-tungstenite-0.30.0" }

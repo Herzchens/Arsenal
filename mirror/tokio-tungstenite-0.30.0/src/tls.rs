@@ -69,12 +69,62 @@ mod encryption {
         use rustls_pki_types::ServerName;
         use tokio_rustls::TlsConnector as TokioTlsConnector;
 
-        use std::{convert::TryFrom, sync::Arc};
+        use std::{
+            convert::TryFrom,
+            sync::{Arc, OnceLock},
+        };
         use tokio::io::{AsyncRead, AsyncWrite};
 
         use tungstenite::{error::TlsError, stream::Mode, Error};
 
         use crate::stream::MaybeTlsStream;
+
+        /// The configuration of every connection that brings none of its own. Sharing
+        /// it keeps one set of root certificates in memory instead of one for each
+        /// connection, and lets a new connection resume the session of an earlier one.
+        fn default_config() -> Result<Arc<ClientConfig>, Error> {
+            static DEFAULT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+
+            if let Some(config) = DEFAULT.get() {
+                return Ok(config.clone());
+            }
+
+            #[allow(unused_mut)]
+            let mut root_store = RootCertStore::empty();
+            #[cfg(feature = "rustls-tls-native-roots")]
+            {
+                let rustls_native_certs::CertificateResult { certs, errors, .. } =
+                    rustls_native_certs::load_native_certs();
+
+                if !errors.is_empty() {
+                    log::warn!("native root CA certificate loading errors: {errors:?}");
+                }
+
+                // Not finding any native root CA certificates is not fatal if the
+                // "rustls-tls-webpki-roots" feature is enabled.
+                #[cfg(not(feature = "rustls-tls-webpki-roots"))]
+                if certs.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("no native root CA certificates found (errors: {errors:?})"),
+                    )
+                    .into());
+                }
+
+                let total_number = certs.len();
+                let (number_added, number_ignored) = root_store.add_parsable_certificates(certs);
+                log::debug!("Added {number_added}/{total_number} native root certificates (ignored {number_ignored})");
+            }
+            #[cfg(feature = "rustls-tls-webpki-roots")]
+            {
+                root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            }
+
+            let config = ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            Ok(DEFAULT.get_or_init(|| Arc::new(config)).clone())
+        }
 
         pub async fn wrap_stream<S>(
             socket: S,
@@ -90,44 +140,7 @@ mod encryption {
                 Mode::Tls => {
                     let config = match tls_connector {
                         Some(config) => config,
-                        None => {
-                            #[allow(unused_mut)]
-                            let mut root_store = RootCertStore::empty();
-                            #[cfg(feature = "rustls-tls-native-roots")]
-                            {
-                                let rustls_native_certs::CertificateResult {
-                                    certs, errors, ..
-                                } = rustls_native_certs::load_native_certs();
-
-                                if !errors.is_empty() {
-                                    log::warn!(
-                                        "native root CA certificate loading errors: {errors:?}"
-                                    );
-                                }
-
-                                // Not finding any native root CA certificates is not fatal if the
-                                // "rustls-tls-webpki-roots" feature is enabled.
-                                #[cfg(not(feature = "rustls-tls-webpki-roots"))]
-                                if certs.is_empty() {
-                                    return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no native root CA certificates found (errors: {errors:?})")).into());
-                                }
-
-                                let total_number = certs.len();
-                                let (number_added, number_ignored) =
-                                    root_store.add_parsable_certificates(certs);
-                                log::debug!("Added {number_added}/{total_number} native root certificates (ignored {number_ignored})");
-                            }
-                            #[cfg(feature = "rustls-tls-webpki-roots")]
-                            {
-                                root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-                            }
-
-                            Arc::new(
-                                ClientConfig::builder()
-                                    .with_root_certificates(root_store)
-                                    .with_no_client_auth(),
-                            )
-                        }
+                        None => default_config()?,
                     };
                     let domain = ServerName::try_from(domain.as_str())
                         .map_err(|_| TlsError::InvalidDnsName)?

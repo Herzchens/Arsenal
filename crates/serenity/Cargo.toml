@@ -214,14 +214,6 @@ optional = true
 version = "0.13.4"
 optional = true
 
-[dependencies.time]
-version = "0.3.36"
-features = [
-    "formatting",
-    "parsing",
-    "serde-well-known",
-]
-
 [dependencies.tokio]
 version = "1.34.0"
 features = [
@@ -250,7 +242,6 @@ optional = true
 version = "0.1.2"
 features = [
     "url",
-    "time",
     "serde_json",
     "secrecy",
     "dashmap",

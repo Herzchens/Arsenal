@@ -137,8 +137,10 @@ Security:
 
 **Breaking:**
 
-- Removed the `chrono` feature (RUSTSEC-2026-0543); `Timestamp` always wraps
-  `time::OffsetDateTime`.
+- Removed the `chrono` feature (RUSTSEC-2026-0543).
+- `Timestamp` no longer wraps or converts to `time::OffsetDateTime`. It is a
+  number of microseconds, 8 bytes instead of 16, always in UTC. `to_rfc3339`
+  returns a `String`. The years 0 to 9999 are valid.
 - Removed `native_tls_backend` and `default_native_tls`; TLS is `rustls`.
 - Removed the deprecated `standard_framework` and its dependencies.
 - Removed the deprecated `Message::interaction`, `MessageInteraction` and the

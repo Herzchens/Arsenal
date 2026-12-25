@@ -2,6 +2,7 @@
 //!
 //! [`EventContext`]: super::EventContext
 mod connect;
+mod delivery;
 mod disconnect;
 mod heartbeat;
 #[cfg(feature = "receive")]
@@ -14,6 +15,6 @@ mod voice;
 #[cfg(feature = "receive")]
 use bytes::Bytes;
 
-pub use self::{connect::*, disconnect::*, heartbeat::*};
+pub use self::{connect::*, delivery::*, disconnect::*, heartbeat::*};
 #[cfg(feature = "receive")]
 pub use self::{rtcp::*, rtp::*, voice::*};

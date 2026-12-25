@@ -1,3 +1,4 @@
+pub mod delivery;
 pub mod mix_logic;
 mod pool;
 mod result;
@@ -736,7 +737,7 @@ impl Mixer {
     }
 
     #[inline]
-    pub(crate) fn send_packet(&self, packet: &[u8]) -> Result<()> {
+    pub(crate) fn send_packet(&mut self, packet: &[u8]) -> Result<()> {
         #[cfg(test)]
         let send_status = if let Some(OutputMode::Raw(tx)) = &self.config.override_connection {
             // This case has been handled before buffer clearing in `mix_and_build_packet`.
@@ -756,10 +757,10 @@ impl Mixer {
     }
 
     #[inline]
-    fn send_packet_(&self, packet: &[u8]) -> Result<()> {
+    fn send_packet_(&mut self, packet: &[u8]) -> Result<()> {
         let conn = self
             .conn_active
-            .as_ref()
+            .as_mut()
             .expect("Shouldn't be mixing packets without access to a cipher + UDP dest.");
 
         #[cfg(test)]
@@ -768,12 +769,14 @@ impl Mixer {
             drop(tx.send(packet.to_vec().into()));
         } else {
             conn.udp_tx.send(packet)?;
+            conn.delivery.repeat(&conn.udp_tx, packet)?;
         }
 
         #[cfg(not(test))]
         {
             // Normal operation: send encrypted payload to UDP Tx task.
             conn.udp_tx.send(packet)?;
+            conn.delivery.repeat(&conn.udp_tx, packet)?;
         }
 
         Ok(())
@@ -788,6 +791,12 @@ impl Mixer {
                 // Not a step from the old deadline: a connection that was made long
                 // after the mixer would owe every packet of the time before it.
                 self.keepalive_deadline = now + UDP_KEEPALIVE_GAP;
+            }
+            // With "receive", the task that hears the others takes what arrives.
+            #[cfg(not(feature = "receive"))]
+            if let Some(data) = conn.delivery.look(now, &conn.udp_tx, &conn.cipher)? {
+                let context = crate::events::CoreContext::DriverDelivery(data);
+                self.fire_event(EventMessage::FireCoreEvent(context))?;
             }
         }
 

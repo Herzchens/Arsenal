@@ -1496,7 +1496,7 @@ index 54e4515..5fdc4ee 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..a6fed33 100644
+index 4efcd71..dfe9951 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -1,7 +1,7 @@
@@ -1519,24 +1519,27 @@ index 4efcd71..a6fed33 100644
  
  /// A synchronous thread responsible for mixing, encoding, encrypting, and
  /// sending the audio output of many `Mixer`s.
-@@ -130,6 +134,8 @@ pub struct Live {
+@@ -130,6 +134,10 @@ pub struct Live {
  
      deadline: Instant,
      start_of_work: Option<Instant>,
 +    /// What mixing one step has cost at most, forgotten over some seconds.
 +    mix_cost: Duration,
++    /// Why the last step was late, if it was.
++    late: Option<Late>,
  
      id: WorkerId,
      config: Config,
-@@ -170,6 +176,7 @@ impl Live {
+@@ -170,6 +178,8 @@ impl Live {
  
              deadline: Instant::now(),
              start_of_work: None,
 +            mix_cost: Duration::ZERO,
++            late: None,
  
              id,
              config,
-@@ -184,13 +191,47 @@ impl Live {
+@@ -184,13 +194,48 @@ impl Live {
  
      #[inline]
      fn run(&mut self) {
@@ -1559,6 +1562,7 @@ index 4efcd71..a6fed33 100644
 +            return false;
 +        };
 +        self.deadline = Instant::now();
++        self.late = None;
 +        self.start_of_work = None;
 +        self.add_task(task, id, self.deadline);
 +        true
@@ -1585,7 +1589,7 @@ index 4efcd71..a6fed33 100644
          // Check for new tasks.
          if self.handle_scheduler_msgs().is_err() {
              return false;
-@@ -203,7 +244,8 @@ impl Live {
+@@ -203,7 +248,8 @@ impl Live {
          self.demote_and_remove_mixers();
  
          // Take a clock measure before and after each packet.
@@ -1595,7 +1599,7 @@ index 4efcd71..a6fed33 100644
          let mut worst_task = (0, Duration::default());
  
          for (i, (packet_len, mixer)) in self
-@@ -230,17 +272,11 @@ impl Live {
+@@ -230,17 +276,11 @@ impl Live {
          }
  
          let end_of_work = pre_pkt_time;
@@ -1617,7 +1621,7 @@ index 4efcd71..a6fed33 100644
  
          self.timed_remove_excess_blocks(end_of_work);
  
-@@ -269,11 +305,10 @@ impl Live {
+@@ -269,16 +309,26 @@ impl Live {
              advance_rtp_counters(packet);
          }
  
@@ -1633,7 +1637,37 @@ index 4efcd71..a6fed33 100644
          }
  
          true
-@@ -319,15 +354,75 @@ impl Live {
+     }
+ 
++    /// Waits until the step is due, and counts it if that was missed.
++    #[inline]
++    fn sleep_until_deadline(&mut self) {
++        let ready = Instant::now();
++        std::thread::sleep(self.deadline.saturating_duration_since(ready));
++        self.late = Late::judge(self.deadline, ready, Instant::now(), self.late);
++        if let Some(cause) = self.late {
++            self.global_stats.add_late_step(cause);
++        }
++    }
++
+     #[cfg(test)]
+     fn _march_deadline(&mut self) {
+         // For testing, assume all will have same tick style.
+@@ -290,7 +340,7 @@ impl Live {
+ 
+         match mixer {
+             None | Some((_, TickStyle::Timed)) => {
+-                std::thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
++                self.sleep_until_deadline();
+                 self.deadline += TIMESTEP_LENGTH;
+             },
+             Some((m, TickStyle::UntimedWithExecLimit(rx))) => {
+@@ -315,19 +365,79 @@ impl Live {
+     #[inline(always)]
+     #[allow(clippy::inline_always)]
+     fn _march_deadline(&mut self) {
+-        std::thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
++        self.sleep_until_deadline();
          self.deadline += TIMESTEP_LENGTH;
      }
  
@@ -1713,7 +1747,7 @@ index 4efcd71..a6fed33 100644
      }
  
      #[inline]
-@@ -401,7 +496,7 @@ impl Live {
+@@ -401,7 +511,7 @@ impl Live {
          self.to_cull[idx] = true;
      }
  
@@ -1722,7 +1756,7 @@ index 4efcd71..a6fed33 100644
      /// necessary silent frames (or remove dead tasks).
      ///
      /// This must occur *after* handling per-track events to prevent erroneously
-@@ -420,7 +515,7 @@ impl Live {
+@@ -420,7 +530,7 @@ impl Live {
              assert!(i < self.to_cull.len());
  
              if self.to_cull[i]
@@ -1731,7 +1765,7 @@ index 4efcd71..a6fed33 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -750,6 +845,312 @@ mod test {
+@@ -750,6 +860,312 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  
@@ -2044,6 +2078,134 @@ index 4efcd71..a6fed33 100644
      #[tokio::test]
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
+diff --git a/src/driver/scheduler/mod.rs b/src/driver/scheduler/mod.rs
+index 792922e..55f02d7 100644
+--- a/src/driver/scheduler/mod.rs
++++ b/src/driver/scheduler/mod.rs
+@@ -104,6 +104,13 @@ impl Scheduler {
+         self.inner.stats.worker_threads()
+     }
+ 
++    /// Returns how many steps of 20ms were sent a step or more too late since the
++    /// scheduler was made, by cause.
++    #[must_use]
++    pub fn late_steps(&self) -> LateSteps {
++        self.inner.stats.late_steps()
++    }
++
+     /// Request a list of handles to statistics for currently live workers.
+     pub async fn worker_thread_stats(&self) -> Result<Vec<Arc<LiveStatBlock>>, Error> {
+         let (tx, rx) = flume::bounded(1);
+diff --git a/src/driver/scheduler/stats.rs b/src/driver/scheduler/stats.rs
+index fdcf949..18917af 100644
+--- a/src/driver/scheduler/stats.rs
++++ b/src/driver/scheduler/stats.rs
+@@ -1,9 +1,40 @@
+ use std::{
+     sync::atomic::{AtomicU64, Ordering},
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+ 
+ use super::{Mode, ParkedMixer, RESCHEDULE_THRESHOLD};
++use crate::constants::TIMESTEP_LENGTH;
++
++/// What made a worker late.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum Late {
++    Woken,
++    Worked,
++}
++
++impl Late {
++    /// Judges a step that was due at `deadline`, whose work was done at `ready`
++    /// and which began to send at `sending`. While a worker catches up, what
++    /// made it late the step `before` is still the cause.
++    pub(crate) fn judge(
++        deadline: Instant,
++        ready: Instant,
++        sending: Instant,
++        before: Option<Self>,
++    ) -> Option<Self> {
++        let late = |at: Instant| at.saturating_duration_since(deadline) >= TIMESTEP_LENGTH;
++        if !late(sending) {
++            None
++        } else if before.is_some() {
++            before
++        } else if late(ready) {
++            Some(Self::Worked)
++        } else {
++            Some(Self::Woken)
++        }
++    }
++}
+ 
+ /// Statistics shared by an entire `Scheduler`.
+ #[derive(Debug, Default)]
+@@ -11,6 +42,18 @@ pub struct StatBlock {
+     total: AtomicU64,
+     live: AtomicU64,
+     threads: AtomicU64,
++    woken_late: AtomicU64,
++    worked_late: AtomicU64,
++}
++
++/// Why packets were sent a step or more after they were due.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct LateSteps {
++    /// The operating system ran the thread too late, although its work was done:
++    /// the processors are busy with something else.
++    pub woken: u64,
++    /// Mixing itself took longer than there was time for.
++    pub worked: u64,
+ }
+ 
+ #[allow(missing_docs)]
+@@ -30,6 +73,22 @@ impl StatBlock {
+         self.threads.load(Ordering::Relaxed)
+     }
+ 
++    pub fn late_steps(&self) -> LateSteps {
++        LateSteps {
++            woken: self.woken_late.load(Ordering::Relaxed),
++            worked: self.worked_late.load(Ordering::Relaxed),
++        }
++    }
++
++    #[inline]
++    pub(crate) fn add_late_step(&self, cause: Late) {
++        let count = match cause {
++            Late::Woken => &self.woken_late,
++            Late::Worked => &self.worked_late,
++        };
++        count.fetch_add(1, Ordering::Relaxed);
++    }
++
+     #[inline]
+     pub fn add_idle_mixer(&self) {
+         self.total.fetch_add(1, Ordering::Relaxed);
+@@ -132,3 +191,21 @@ impl LiveStatBlock {
+         task_room && exec_room
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_late_step_is_blamed_on_what_made_it_late() {
++        let due = Instant::now();
++        let at = |ms| due + Duration::from_millis(ms);
++        assert_eq!(Late::judge(due, due, at(19), None), None);
++        assert_eq!(Late::judge(due, due, at(60), None), Some(Late::Woken));
++        assert_eq!(Late::judge(due, at(25), at(25), None), Some(Late::Worked));
++        // Still catching up: the work was not done in time only because of that.
++        let catching_up = Late::judge(due, at(40), at(40), Some(Late::Woken));
++        assert_eq!(catching_up, Some(Late::Woken));
++        assert_eq!(Late::judge(due, due, at(1), catching_up), None);
++    }
++}
 diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
 index 5460df3..cbeb01f 100644
 --- a/src/driver/scheduler/task.rs

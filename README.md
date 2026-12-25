@@ -320,7 +320,9 @@ are here. `mirror/upstream.lock` holds the SHA-256 of every package. CI compares
 all files with crates.io and looks each package up in the RustSec database, which
 Cargo's own tools do not do for a crate from Git.
 
-Cryptography is not here. It comes from crates.io, unchanged.
+Cryptography is here too, and unchanged. `aws-lc-rs` and `aws-lc-sys` are not:
+65 MB of C and assembly, used only on processors that `graviola` does not support.
+They come from crates.io.
 
 ```sh
 python3 scripts/mirror.py add <Cargo.lock> <name@version>...   # copy packages of a lock file

@@ -124,8 +124,14 @@ pub(crate) struct AuxNetwork {
     info: ConnectionInfo,
 
     dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
+    /// What the mixer sends through, in whichever session.
+    dave_sender: davey::FrameSender,
     dave_protocol_version: Arc<AtomicU16>,
-    dave_pending_transitions: HashMap<u16, u16>,
+    /// The protocol version of each transition, and the epoch that begins with it.
+    dave_pending_transitions: HashMap<u16, (u16, Option<u64>)>,
+    /// The version the group is being set up for. What is sent goes on in the old
+    /// one until the transition is executed.
+    dave_next_version: u16,
     recognized_user_ids: HashSet<UserId>,
 
     #[cfg(feature = "receive")]
@@ -141,6 +147,7 @@ pub(crate) struct AuxNetworkSetup {
     pub(crate) attempt_idx: usize,
     pub(crate) info: ConnectionInfo,
     pub(crate) dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
+    pub(crate) dave_sender: davey::FrameSender,
     pub(crate) dave_protocol_version: Arc<AtomicU16>,
     #[cfg(feature = "receive")]
     pub(crate) ssrc_signalling: Arc<SsrcTracker>,
@@ -156,6 +163,7 @@ impl AuxNetwork {
             attempt_idx,
             info,
             dave_session,
+            dave_sender,
             dave_protocol_version,
             #[cfg(feature = "receive")]
             ssrc_signalling,
@@ -179,6 +187,8 @@ impl AuxNetwork {
             info,
 
             dave_session,
+            dave_sender,
+            dave_next_version: dave_protocol_version.load(Ordering::Relaxed),
             dave_protocol_version,
             dave_pending_transitions: HashMap::new(),
             recognized_user_ids,
@@ -384,7 +394,7 @@ impl AuxNetwork {
             },
             GatewayEvent::DavePrepareTransition(ev) => {
                 self.dave_pending_transitions
-                    .insert(ev.transition_id, ev.protocol_version);
+                    .insert(ev.transition_id, (ev.protocol_version, None));
 
                 if ev.transition_id == 0 {
                     self.execute_dave_transition(ev.transition_id);
@@ -405,8 +415,14 @@ impl AuxNetwork {
                 self.execute_dave_transition(ev.transition_id);
             },
             GatewayEvent::DavePrepareEpoch(ev) if ev.epoch == 1 => {
-                self.dave_protocol_version
-                    .store(ev.protocol_version, Ordering::Relaxed);
+                self.dave_next_version = ev.protocol_version;
+                if ev.protocol_version == 0 {
+                    self.dave_protocol_version.store(0, Ordering::Relaxed);
+                }
+                // Those keys are gone.
+                for (_, epoch) in self.dave_pending_transitions.values_mut() {
+                    *epoch = None;
+                }
                 match self.reinit_dave_session().await {
                     Err(DaveReinitError::Ws(e)) => return Err(e),
                     Err(e) => {
@@ -462,10 +478,10 @@ impl AuxNetwork {
             GatewayEvent::DaveMlsAnnounceCommitTransition(ev) => {
                 match self.dave_process_commit(&ev.commit_message) {
                     Some(Ok(())) if ev.transition_id != 0 => {
-                        let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
+                        let protocol_version = self.dave_next_version;
 
                         self.dave_pending_transitions
-                            .insert(ev.transition_id, protocol_version);
+                            .insert(ev.transition_id, (protocol_version, self.dave_epoch()));
                         self.ws_client
                             .send_json(&GatewayEvent::from(DaveTransitionReady {
                                 transition_id: ev.transition_id,
@@ -488,15 +504,17 @@ impl AuxNetwork {
                             _ => {},
                         }
                     },
-                    Some(Ok(())) | None => {},
+                    // There is nothing to wait for.
+                    Some(Ok(())) => self.dave_begin(),
+                    None => {},
                 }
             },
             GatewayEvent::DaveMlsWelcome(ev) => match self.dave_process_welcome(&ev.welcome) {
                 Some(Ok(())) if ev.transition_id != 0 => {
-                    let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
+                    let protocol_version = self.dave_next_version;
 
                     self.dave_pending_transitions
-                        .insert(ev.transition_id, protocol_version);
+                        .insert(ev.transition_id, (protocol_version, self.dave_epoch()));
                     self.ws_client
                         .send_json(&GatewayEvent::from(DaveTransitionReady {
                             transition_id: ev.transition_id,
@@ -520,7 +538,8 @@ impl AuxNetwork {
                         _ => {},
                     }
                 },
-                Some(Ok(())) | None => {},
+                Some(Ok(())) => self.dave_begin(),
+                None => {},
             },
             other => {
                 trace!("Received other websocket data: {:?}", other);
@@ -551,7 +570,7 @@ impl AuxNetwork {
     }
 
     async fn reinit_dave_session(&mut self) -> Result<(), DaveReinitError> {
-        let protocol_version = self.dave_protocol_version.load(Ordering::Relaxed);
+        let protocol_version = self.dave_next_version;
 
         if let Some(dave_protocol_version) = NonZeroU16::new(protocol_version) {
             let user_id = self.info.user_id.0.into();
@@ -564,6 +583,8 @@ impl AuxNetwork {
                 } else {
                     let mut dave_session =
                         davey::DaveSession::new(dave_protocol_version, user_id, channel_id, None)?;
+                    dave_session.set_receiving(cfg!(feature = "receive"));
+                    dave_session.set_sender(self.dave_sender.clone());
                     let key_package = dave_session.create_key_package()?;
 
                     *dave_lock(&self.dave_session) = Some(dave_session);
@@ -585,10 +606,12 @@ impl AuxNetwork {
     }
 
     fn execute_dave_transition(&mut self, transition_id: u16) {
-        let Some(new_version) = self.dave_pending_transitions.get(&transition_id).copied() else {
+        let Some((new_version, epoch)) = self.dave_pending_transitions.remove(&transition_id)
+        else {
             warn!("Received DaveExecuteTransition for unknown transition ID {transition_id}");
             return;
         };
+        self.send_in(epoch);
         let old_version = self.dave_protocol_version.load(Ordering::Relaxed);
 
         self.dave_protocol_version
@@ -600,8 +623,25 @@ impl AuxNetwork {
                 dave_session.set_passthrough_mode(true, Some(10));
             }
         }
+    }
 
-        self.dave_pending_transitions.remove(&transition_id);
+    /// What was set up is used from now on.
+    fn dave_begin(&self) {
+        self.send_in(self.dave_epoch());
+        self.dave_protocol_version
+            .store(self.dave_next_version, Ordering::Relaxed);
+    }
+
+    /// Every listener has the keys of `epoch` by now.
+    fn send_in(&self, epoch: Option<u64>) {
+        if let (Some(epoch), Some(session)) = (epoch, &mut *dave_lock(&self.dave_session)) {
+            session.send_in_epoch(epoch);
+        }
+    }
+
+    fn dave_epoch(&self) -> Option<u64> {
+        let session = dave_lock(&self.dave_session);
+        session.as_ref()?.epoch().map(|epoch| epoch.as_u64())
     }
 }
 
@@ -615,7 +655,9 @@ fn dave_lock(
         error!("DAVE session lock was poisoned; discarding the session");
         session.clear_poison();
         let mut guard = poisoned.into_inner();
-        *guard = None;
+        if let Some(broken) = guard.take() {
+            broken.sender().forget();
+        }
         guard
     })
 }

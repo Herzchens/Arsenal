@@ -188,6 +188,7 @@ impl Connection {
 
         let (cipher, dave_session, dave_protocol_version) =
             init_cipher(&mut client, &info, chosen_crypto, &ws_msg_tx).await?;
+        let dave_sender = dave_session.as_ref().map(davey::DaveSession::sender).unwrap_or_default();
         let dave_session = Arc::new(RwLock::new(dave_session));
         let dave_protocol_version = Arc::new(dave_protocol_version);
 
@@ -222,6 +223,7 @@ impl Connection {
             #[cfg(not(feature = "receive"))]
             cipher,
             dave_session: dave_session.clone(),
+            dave_sender: dave_sender.clone(),
             dave_protocol_version: dave_protocol_version.clone(),
             crypto_state: chosen_crypto.into(),
             #[cfg(feature = "receive")]
@@ -247,6 +249,7 @@ impl Connection {
             heartbeat_interval: hello.heartbeat_interval,
             attempt_idx: idx,
             info: info.clone(),
+            dave_sender,
             #[cfg(not(feature = "receive"))]
             dave_session,
             #[cfg(not(feature = "receive"))]
@@ -387,6 +390,7 @@ async fn init_cipher(
                             None,
                         )
                         .map_err(Error::DaveInitializationError)?;
+                        session.set_receiving(cfg!(feature = "receive"));
 
                         client
                             .send_binary(&GatewayEvent::DaveMlsKeyPackage(DaveMlsKeyPackage {

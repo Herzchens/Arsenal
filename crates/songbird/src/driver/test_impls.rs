@@ -72,6 +72,7 @@ impl Mixer {
         let cipher = mode.cipher_from_key(&[0u8; 32]).unwrap();
         let crypto_state = mode.into();
         let dave_protocol_version = Arc::new(AtomicU16::new(davey::DAVE_PROTOCOL_VERSION));
+        let dave_sender = davey::FrameSender::default();
         let dave_session = Arc::new(RwLock::new(Some(
             davey::DaveSession::new(
                 NonZeroU16::new(1).expect("failed to initialize NonZeroU16 from static value"),
@@ -87,6 +88,7 @@ impl Mixer {
             cipher,
             crypto_state,
             dave_session,
+            dave_sender,
             dave_protocol_version,
             udp_rx: udp_receiver_tx,
             udp_tx,
@@ -97,6 +99,7 @@ impl Mixer {
             cipher,
             crypto_state,
             dave_session,
+            dave_sender,
             dave_protocol_version,
             udp_tx,
         };

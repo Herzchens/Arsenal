@@ -699,18 +699,18 @@ impl Mixer {
         };
 
         // Once a call has negotiated DAVE, a frame leaves end-to-end encrypted or
-        // not at all: without a ready session, or with a lock poisoned by a panic
-        // elsewhere, the frame is dropped, as libdave's encryptor does.
+        // not at all: without a key, or with a lock poisoned by a panic
+        // elsewhere, the frame is dropped, as libdave's encryptor does. The
+        // session itself may be busy with the keys of the next group for long.
         if conn.dave_protocol_version.load(Ordering::Relaxed) != 0 {
-            let Ok(mut session) = conn.dave_session.write() else {
+            if conn.dave_session.is_poisoned() {
                 return Ok(0);
+            }
+            let frame = &payload[first_payload_byte..first_payload_byte + payload_len];
+            let encrypted = match conn.dave_sender.encrypt_opus(frame) {
+                Err(davey::errors::EncryptError::NotReady) => return Ok(0),
+                encrypted => encrypted?.into_owned(),
             };
-            let Some(dave_session) = session.as_mut().filter(|s| s.is_ready()) else {
-                return Ok(0);
-            };
-            let encrypted = dave_session
-                .encrypt_opus(&payload[first_payload_byte..first_payload_byte + payload_len])?
-                .into_owned();
             payload_len = encrypted.len();
 
             payload[first_payload_byte..first_payload_byte + payload_len]
@@ -981,6 +981,26 @@ mod dave_tests {
         let (mut mixer, _listeners) = Mixer::mock(Handle::current(), false);
         set_dave(&mut mixer, 1, None);
         assert_eq!(prepared_len(&mut mixer), 0, "frame left without E2EE");
+    }
+
+    /// Whoever came or went, the call stood still for as long as it took to work
+    /// out the keys of the new group, and the other calls of its thread with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_packet_does_not_wait_for_a_key_change() {
+        let (mut mixer, _listeners) = Mixer::mock(Handle::current(), false);
+        set_dave(&mut mixer, 1, Some(pending_session()));
+        let lock = Arc::clone(&mixer.conn_active.as_ref().unwrap().dave_session);
+        let (held, holds) = std::sync::mpsc::channel();
+        let change = std::thread::spawn(move || {
+            let _guard = lock.write().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        holds.recv().unwrap();
+        let began = Instant::now();
+        prepared_len(&mut mixer);
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        change.join().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

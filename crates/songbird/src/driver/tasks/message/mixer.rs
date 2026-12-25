@@ -19,6 +19,8 @@ pub struct MixerConnection {
     pub cipher: Cipher,
     pub crypto_state: CryptoState,
     pub dave_session: Arc<RwLock<Option<davey::DaveSession>>>,
+    /// Encrypts for the session, whichever it is at the time.
+    pub dave_sender: davey::FrameSender,
     pub dave_protocol_version: Arc<AtomicU16>,
     #[cfg(feature = "receive")]
     pub udp_rx: Sender<UdpRxMessage>,

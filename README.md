@@ -351,6 +351,17 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   do, took the start of the cluster for zero and went on to the next one, up to
   five seconds too far.
 
+### tokio-tungstenite 0.30.0
+
+MIT. [Upstream](https://github.com/snapview/tokio-tungstenite).
+
+- Connections that bring no TLS configuration share one. Each used to build its
+  own, with the root certificates and an empty session cache: 24 KB for as long
+  as it was open, and a full handshake after every reconnect. With
+  `rustls-tls-native-roots`, certificates added to the system are seen after a
+  restart.
+- `webpki-roots` 1, which 0.26 only points to.
+
 ### tungstenite 0.30.0+1
 
 MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).

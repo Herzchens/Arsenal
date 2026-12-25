@@ -40,12 +40,6 @@ rustdoc-args = [
     "docsrs",
 ]
 
-[dependencies.pnet_macros]
-version = "0.34"
-
-[dependencies.pnet_macros_support]
-version = "0.34"
-
 [features]
 default = [
     "pnet",

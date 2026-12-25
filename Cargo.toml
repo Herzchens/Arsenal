@@ -6,6 +6,7 @@ members = [
     "crates/davey",
     "crates/serenity",
     "crates/songbird",
+    "mirror/discortp-0.6.0",
     "mirror/symphonia-bundle-flac-0.6.1",
     "mirror/symphonia-core-0.6.1",
     "mirror/symphonia-format-isomp4-0.6.1",
@@ -20,6 +21,7 @@ davey = { path = "crates/davey" }
 serenity = { path = "crates/serenity" }
 songbird = { path = "crates/songbird" }
 reqwest = { path = "crates/reqwest" }
+discortp = { path = "mirror/discortp-0.6.0" }
 symphonia-bundle-flac = { path = "mirror/symphonia-bundle-flac-0.6.1" }
 symphonia-core = { path = "mirror/symphonia-core-0.6.1" }
 symphonia-format-isomp4 = { path = "mirror/symphonia-format-isomp4-0.6.1" }

@@ -4,127 +4,102 @@
 //!
 //! [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
 
-use crate::wrap::{Wrap16, Wrap32};
-use alloc::vec::Vec;
-use pnet_macros::packet;
-use pnet_macros_support::{
-	packet::PrimitiveValues,
-	types::{u1, u16be, u2, u32be, u4, u7},
+use crate::{
+	view::{length, packet},
+	wrap::{Wrap16, Wrap32},
 };
 
-#[packet]
-#[derive(Eq, PartialEq)]
-/// Packet header for the [Real-time Transport Protocol].
-///
-/// A description of fields:
-///
-/// ## `version`
-/// RTP version. Should be `2`.
-///
-/// ## `padding`
-/// Packet contains padding octets which are not part of the payload.
-/// The last byte of the payload contains the
-/// count of bytes to be ignored from the end (including itself).
-///
-/// ## `extension`
-/// If set, the fixed header must be followed by exactly one [`RtpExtension`].
-///
-/// ## `csrc_count`
-/// Number of CSRC identifiers following the fixed header.
-///
-/// ## `marker`
-/// Bitflag with application/profile-specific meaning, *e.g.*, frame boundaries.
-///
-/// ## `payload_type`
-/// Describes the format of the RTP [`payload`].
-///
-/// ## `sequence`
-/// Increments by `1` for every packet sent, and used to detect packet loss
-/// or enable reordering.
-///
-/// Should be initialised to a random number.
-///
-/// ## `timestamp`
-/// Sampling instant for the first octet of the payload: must be derived from a
-/// monotonically and linearly increasing clock. If data are generated periodically,
-/// then the measure should be derived from the sample clock (*e.g.*, increment by
-/// one for every sampling period).
-///
-/// Should be initialised to a random number.
-///
-/// ## `ssrc`
-/// Synchronisation Source, identifying the sender.
-///
-/// Should be initialised to a random number.
-///
-/// ## `csrc_list`
-/// Used to identify contributing SSRCs in the packet (*i.e.*, to allow speaker
-/// detection if packets are mixed and re-encoded along the path).
-///
-/// ## `payload`
-/// Bytes of the RTP body.
-///
-/// [`payload`]: #structfield.payload
-/// [`RtpExtension`]: struct.RtpExtension.html
-/// [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
-pub struct Rtp {
-	pub version: u2,
-
-	pub padding: u1,
-
-	pub extension: u1,
-
-	pub csrc_count: u4,
-
-	pub marker: u1,
-
-	#[construct_with(u7)]
-	pub payload_type: RtpType,
-
-	#[construct_with(u16be)]
-	pub sequence: Wrap16,
-
-	#[construct_with(u32be)]
-	pub timestamp: Wrap32,
-
-	pub ssrc: u32be,
-
-	#[length = "csrc_count"]
-	pub csrc_list: Vec<u32be>,
-
-	#[payload]
-	pub payload: Vec<u8>,
+packet! {
+	/// Packet header for the [Real-time Transport Protocol].
+	///
+	/// A description of fields:
+	///
+	/// ## `version`
+	/// RTP version. Should be `2`.
+	///
+	/// ## `padding`
+	/// Packet contains padding octets which are not part of the payload.
+	/// The last byte of the payload contains the
+	/// count of bytes to be ignored from the end (including itself).
+	///
+	/// ## `extension`
+	/// If set, the fixed header must be followed by exactly one [`RtpExtensionPacket`].
+	///
+	/// ## `csrc_count`
+	/// Number of CSRC identifiers following the fixed header.
+	///
+	/// ## `marker`
+	/// Bitflag with application/profile-specific meaning, *e.g.*, frame boundaries.
+	///
+	/// ## `payload_type`
+	/// Describes the format of the RTP [`payload`].
+	///
+	/// ## `sequence`
+	/// Increments by `1` for every packet sent, and used to detect packet loss
+	/// or enable reordering.
+	///
+	/// Should be initialised to a random number.
+	///
+	/// ## `timestamp`
+	/// Sampling instant for the first octet of the payload: must be derived from a
+	/// monotonically and linearly increasing clock. If data are generated periodically,
+	/// then the measure should be derived from the sample clock (*e.g.*, increment by
+	/// one for every sampling period).
+	///
+	/// Should be initialised to a random number.
+	///
+	/// ## `ssrc`
+	/// Synchronisation Source, identifying the sender.
+	///
+	/// Should be initialised to a random number.
+	///
+	/// ## `csrc_list`
+	/// Used to identify contributing SSRCs in the packet (*i.e.*, to allow speaker
+	/// detection if packets are mixed and re-encoded along the path).
+	///
+	/// ## `payload`
+	/// Bytes of the RTP body.
+	///
+	/// [`payload`]: #method.payload
+	/// [`RtpExtensionPacket`]: struct.RtpExtensionPacket.html
+	/// [Real-time Transport Protocol]: https://tools.ietf.org/html/rfc3550
+	RtpPacket, MutableRtpPacket, 12;
+	payload: |p: &[u8]| 12 + 4 * usize::from(p[0] & 0b1111), usize::MAX;
+	bits get_version set_version: 0 >> 6 & 0b11, u8, |n| n, |n| n;
+	bits get_padding set_padding: 0 >> 5 & 0b1, u8, |n| n, |n| n;
+	bits get_extension set_extension: 0 >> 4 & 0b1, u8, |n| n, |n| n;
+	bits get_csrc_count set_csrc_count: 0 >> 0 & 0b1111, u8, |n| n, |n| n;
+	bits get_marker set_marker: 1 >> 7 & 0b1, u8, |n| n, |n| n;
+	bits get_payload_type set_payload_type: 1 >> 0 & 0b111_1111, RtpType, RtpType::new, |t: RtpType| t.code();
+	be u16, get_sequence set_sequence: |_: &[u8]| 2, Wrap16, Wrap16::new, u16::from;
+	be u32, get_timestamp set_timestamp: |_: &[u8]| 4, Wrap32, Wrap32::new, u32::from;
+	be u32, get_ssrc set_ssrc: |_: &[u8]| 8, u32, |n| n, |n| n;
+	bytes get_csrc_list_raw get_csrc_list_raw_mut: 12, |p: &[u8]| 4 * usize::from(p[0] & 0b1111);
 }
 
-#[packet]
-#[derive(Eq, PartialEq)]
-/// Extension data for an [`Rtp`] packet.
-///
-/// A description of fields:
-///
-/// ## `info`
-/// Profile-defined, usually an extension type.
-///
-/// ## `length`
-/// Number of 32-bit words in `ext_data`. `0` is valid.
-///
-/// ## `ext_data`
-/// Application-defined extension data.
-///
-/// ## `payload`
-/// Remainder of packet data.
-///
-/// [`Rtp`]: struct.Rtp.html
-pub struct RtpExtension {
-	pub info: u16be,
-
-	pub length: u16be,
-
-	#[length = "4 * length"]
-	pub ext_data: Vec<u8>,
-
-	#[payload]
-	pub payload: Vec<u8>,
+packet! {
+	/// Extension data for an [`RtpPacket`] packet.
+	///
+	/// A description of fields:
+	///
+	/// ## `info`
+	/// Profile-defined, usually an extension type.
+	///
+	/// ## `length`
+	/// Number of 32-bit words in `ext_data`. `0` is valid.
+	///
+	/// ## `ext_data`
+	/// Application-defined extension data.
+	///
+	/// ## `payload`
+	/// Remainder of packet data.
+	///
+	/// [`RtpPacket`]: struct.RtpPacket.html
+	RtpExtensionPacket, MutableRtpExtensionPacket, 4;
+	payload: |p: &[u8]| 4 + 4 * length(p, 2), usize::MAX;
+	be u16, get_info set_info: |_: &[u8]| 0, u16, |n| n, |n| n;
+	be u16, get_length set_length: |_: &[u8]| 2, u16, |n| n, |n| n;
+	bytes get_ext_data_raw get_ext_data_raw_mut: 4, |p: &[u8]| 4 * length(p, 2);
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -213,7 +188,7 @@ pub enum RtpType {
 
 impl RtpType {
 	#[must_use]
-	pub fn new(val: u7) -> Self {
+	pub fn new(val: u8) -> Self {
 		match val {
 			0 => Self::Pcmu,
 			3 => Self::Gsm,
@@ -242,39 +217,37 @@ impl RtpType {
 			_ => Self::Unassigned(val),
 		}
 	}
-}
 
-impl PrimitiveValues for RtpType {
-	type T = (u7,);
-
-	fn to_primitive_values(&self) -> Self::T {
+	/// The number on the wire.
+	#[must_use]
+	pub fn code(&self) -> u8 {
 		match self {
-			Self::Pcmu => (0,),
-			Self::Gsm => (3,),
-			Self::G723 => (4,),
-			Self::Lpc => (7,),
-			Self::Pcma => (8,),
-			Self::G722 => (9,),
-			Self::L16Stereo => (10,),
-			Self::L16Mono => (11,),
-			Self::Qcelp => (12,),
-			Self::Cn => (13,),
-			Self::Mpa => (14,),
-			Self::G728 => (15,),
-			Self::G729 => (18,),
-			Self::CelB => (25,),
-			Self::Jpeg => (26,),
-			Self::Nv => (28,),
-			Self::H261 => (31,),
-			Self::Mpv => (32,),
-			Self::Mp2t => (33,),
-			Self::H263 => (34,),
+			Self::Pcmu => 0,
+			Self::Gsm => 3,
+			Self::G723 => 4,
+			Self::Lpc => 7,
+			Self::Pcma => 8,
+			Self::G722 => 9,
+			Self::L16Stereo => 10,
+			Self::L16Mono => 11,
+			Self::Qcelp => 12,
+			Self::Cn => 13,
+			Self::Mpa => 14,
+			Self::G728 => 15,
+			Self::G729 => 18,
+			Self::CelB => 25,
+			Self::Jpeg => 26,
+			Self::Nv => 28,
+			Self::H261 => 31,
+			Self::Mpv => 32,
+			Self::Mp2t => 33,
+			Self::H263 => 34,
 
 			Self::Dvi4(val)
 			| Self::Dynamic(val)
 			| Self::Unassigned(val)
 			| Self::Reserved(val)
-			| Self::Illegal(val) => (*val,),
+			| Self::Illegal(val) => *val,
 		}
 	}
 }

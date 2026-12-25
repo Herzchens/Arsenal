@@ -167,6 +167,21 @@ Memory:
   to grow. Every interaction has a bucket of its own, so each command or button
   press used to add one for the life of the process.
 
+Connection:
+
+- A heartbeat without an answer resumes the session, as Discord asks for. It
+  used to ask for a new one, and Discord ends the voice connections of a session
+  that is given up.
+- A session is resumed at `resume_gateway_url`, with up to seven attempts over
+  45 seconds plus the time they take. One failed attempt used to give it up.
+- A message that cannot be sent makes the shard resume. It used to end the shard
+  without a word, and the bot stayed offline.
+- Messages wait for the session while it is being resumed.
+- The end of the stream counts as a closed connection instead of being read again
+  at once, over and over.
+- A shard that restarts no longer waits five seconds for itself.
+- Opening a connection may take ten seconds, and not as long as the system waits.
+
 Dependencies: `dashmap` 5 to 6.2, so the references that the cache returns no
 longer name the hasher, `typemap_rev` 0.4 and `serenity-voice-model` 0.3.
 `typesize` measures the maps of `dashmap` 5 alone, so the cache measures its own.

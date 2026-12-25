@@ -136,6 +136,8 @@ pub struct Live {
     start_of_work: Option<Instant>,
     /// What mixing one step has cost at most, forgotten over some seconds.
     mix_cost: Duration,
+    /// Why the last step was late, if it was.
+    late: Option<Late>,
 
     id: WorkerId,
     config: Config,
@@ -177,6 +179,7 @@ impl Live {
             deadline: Instant::now(),
             start_of_work: None,
             mix_cost: Duration::ZERO,
+            late: None,
 
             id,
             config,
@@ -209,6 +212,7 @@ impl Live {
             return false;
         };
         self.deadline = Instant::now();
+        self.late = None;
         self.start_of_work = None;
         self.add_task(task, id, self.deadline);
         true
@@ -314,6 +318,17 @@ impl Live {
         true
     }
 
+    /// Waits until the step is due, and counts it if that was missed.
+    #[inline]
+    fn sleep_until_deadline(&mut self) {
+        let ready = Instant::now();
+        std::thread::sleep(self.deadline.saturating_duration_since(ready));
+        self.late = Late::judge(self.deadline, ready, Instant::now(), self.late);
+        if let Some(cause) = self.late {
+            self.global_stats.add_late_step(cause);
+        }
+    }
+
     #[cfg(test)]
     fn _march_deadline(&mut self) {
         // For testing, assume all will have same tick style.
@@ -325,7 +340,7 @@ impl Live {
 
         match mixer {
             None | Some((_, TickStyle::Timed)) => {
-                std::thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
+                self.sleep_until_deadline();
                 self.deadline += TIMESTEP_LENGTH;
             },
             Some((m, TickStyle::UntimedWithExecLimit(rx))) => {
@@ -350,7 +365,7 @@ impl Live {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     fn _march_deadline(&mut self) {
-        std::thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
+        self.sleep_until_deadline();
         self.deadline += TIMESTEP_LENGTH;
     }
 

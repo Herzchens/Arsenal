@@ -29,3 +29,8 @@ symphonia-format-isomp4 = { path = "mirror/symphonia-format-isomp4-0.6.1" }
 symphonia-format-mkv = { path = "mirror/symphonia-format-mkv-0.6.1" }
 tungstenite = { path = "mirror/tungstenite-0.30.0" }
 tokio-tungstenite = { path = "mirror/tokio-tungstenite-0.30.0" }
+
+# It asserts that whatever it reads is complete, which is not for a caller to
+# know: a release build answers with an error.
+[profile.dev.package.tls_codec]
+debug-assertions = false

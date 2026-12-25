@@ -107,6 +107,17 @@ module writes out the base mode of HPKE (RFC 9180); its tests check it against
 the vectors of that document and, both ways, against `openmls_rust_crypto`. The
 `js` feature of `openmls` is only for WebAssembly now.
 
+Memory: `KeyStore` replaces `openmls_memory_storage`, whose own documentation
+says it is for tests. OpenMLS writes the whole state of a group after every
+change, for an application that loads the group again; a DAVE session never does.
+The store keeps the four kinds of key that are read back and wipes them when they
+go. A session that waits takes 3.4 KB instead of 10.6. A frame is encrypted with
+one allocation instead of four.
+
+`DaveSession::set_receiving(false)` is for a session that only sends: it derives
+no keys and holds no decryptors for the other members. `songbird` calls it when
+its `receive` feature is off.
+
 **Breaking:** the fingerprints of pairs and the verification code are behind the
 `fingerprint` feature, which is on by default. Without it, `scrypt` is not built.
 

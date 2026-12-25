@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 90c35fb..69ef0ba 100644
+index 90c35fb..eee3d98 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -12,7 +12,7 @@
@@ -70,18 +70,16 @@ index 90c35fb..69ef0ba 100644
  
  [dependencies.napi]
  version = "3"
-@@ -84,38 +80,61 @@ version = "0.4.2"
+@@ -84,38 +80,64 @@ version = "0.4.2"
  version = "0.2.19"
  
  [dependencies.openmls]
 -version = "0.8.1"
 -features = ["js"]
-+version = "=0.10.0-rc.1"
- 
+-
 -[dependencies.openmls_basic_credential]
 -version = "0.5.0"
-+[dependencies.openmls_memory_storage]
-+version = "=0.7.0-rc.1"
++version = "=0.10.0-rc.1"
  
 -[dependencies.openmls_rust_crypto]
 -version = "0.5.1"
@@ -112,12 +110,18 @@ index 90c35fb..69ef0ba 100644
 +optional = true
  default-features = false
  
- [dependencies.sha2]
+-[dependencies.sha2]
 -version = "0.10"
--
++[dependencies.serde]
++version = "1"
+ 
 -[dependencies.subtle]
 -version = "2"
 -default-features = false
++[dependencies.serde_json]
++version = "1"
++
++[dependencies.sha2]
 +version = "0.11"
  
  [dependencies.thiserror]
@@ -579,6 +583,26 @@ index b9a5bd5..2866dcb 100644
 +    assert_eq!(decryptor.cryptor_managers.len(), 1);
 +  }
 +}
+diff --git a/src/cryptor/encryptor.rs b/src/cryptor/encryptor.rs
+index 3828f48..1c1fb17 100644
+--- a/src/cryptor/encryptor.rs
++++ b/src/cryptor/encryptor.rs
+@@ -260,12 +260,13 @@ impl Encryptor {
+     success
+   }
+ 
+-  pub fn get_max_ciphertext_byte_size(codec: Codec, frame: &[u8]) -> usize {
+-    let mut frame_processor = OutboundFrameProcessor::new();
++  pub fn get_max_ciphertext_byte_size(&mut self, codec: Codec, frame: &[u8]) -> usize {
++    let mut frame_processor = self.get_or_create_frame_processor();
+     frame_processor.process_frame(frame, codec);
+     let frame_size =
+       frame_processor.encrypted_bytes.len() + frame_processor.unencrypted_bytes.len();
+     let ranges_size = unencrypted_ranges_size(&frame_processor.unencrypted_ranges);
++    self.return_frame_processor(frame_processor);
+ 
+     frame_size
+       + AES_GCM_127_TRUNCATED_TAG_BYTES
 diff --git a/src/cryptor/hash_ratchet.rs b/src/cryptor/hash_ratchet.rs
 index f555b84..5066796 100644
 --- a/src/cryptor/hash_ratchet.rs
@@ -652,7 +676,7 @@ index 0514841..74ec91e 100644
    Ok(new_secret)
  }
 diff --git a/src/errors.rs b/src/errors.rs
-index 3b634eb..0ba0c6a 100644
+index 3b634eb..c370581 100644
 --- a/src/errors.rs
 +++ b/src/errors.rs
 @@ -8,7 +8,7 @@ use openmls::{
@@ -660,7 +684,7 @@ index 3b634eb..0ba0c6a 100644
    prelude::{CryptoError, InvalidExtensionError, KeyPackageNewError, tls_codec},
  };
 -use openmls_rust_crypto::MemoryStorageError;
-+use openmls_memory_storage::MemoryStorageError;
++use serde_json::Error as StorageError;
  use thiserror::Error;
  
  use crate::{cryptor::MediaType, displayable_code::MAX_GROUP_SIZE, session::DAVE_PROTOCOL_VERSION};
@@ -672,7 +696,95 @@ index 3b634eb..0ba0c6a 100644
  #[derive(Error, Debug)]
  pub enum GeneratePairwiseFingerprintError {
    #[error("failed to generate key fingerprint: {0}")]
-@@ -173,6 +174,7 @@ pub enum ProcessCommitError {
+@@ -68,7 +69,7 @@ pub enum ReinitError {
+ #[derive(Error, Debug)]
+ pub enum ResetError {
+   #[error("failed to delete group: {0}")]
+-  DeletingGroupFailed(#[from] MemoryStorageError),
++  DeletingGroupFailed(#[from] StorageError),
+ }
+ 
+ #[derive(Error, Debug)]
+@@ -76,7 +77,7 @@ pub enum SetExternalSenderError {
+   #[error("cannot set an external sender when already in a group")]
+   AlreadyInGroup,
+   #[error("failed to delete group: {0}")]
+-  DeletingGroupFailed(#[from] MemoryStorageError),
++  DeletingGroupFailed(#[from] StorageError),
+   #[error("failed to deserialize message: {0}")]
+   DeserializeExternalSender(#[from] tls_codec::Error),
+   #[error("{0}")]
+@@ -94,7 +95,7 @@ pub enum PendingGroupError {
+   #[error("failed to add external sender to group: {0}")]
+   AddingExternalSenderFailed(#[from] InvalidExtensionError),
+   #[error("failed to create group: {0}")]
+-  CreatingGroupFailed(#[from] NewGroupError<MemoryStorageError>),
++  CreatingGroupFailed(#[from] NewGroupError<StorageError>),
+ }
+ 
+ #[derive(Error, Debug)]
+@@ -108,23 +109,23 @@ pub enum ProcessProposalsError {
+   #[error("message was not a private or public message: {0}")]
+   MessageNotPrivateOrPublic(#[from] ProtocolMessageError),
+   #[error("failed to process message: {0}")]
+-  MessageProcessingFailed(#[from] ProcessMessageError<MemoryStorageError>),
++  MessageProcessingFailed(#[from] ProcessMessageError<StorageError>),
+   #[error("failed to convert credential content to user id: {0}")]
+   CredentialContentConvertFailed(TryFromSliceError),
+   #[error("unexpected user in add proposal: {0}")]
+   UnexpectedUser(u64),
+   #[error("failed to store pending proposal: {0}")]
+-  StorePendingProposalFailed(MemoryStorageError),
++  StorePendingProposalFailed(StorageError),
+   #[error("processed message was not a proposal")]
+   MessageNotProposal,
+   #[error("failed to deserialize proposal ref: {0}")]
+   DeserializeProposalRefFailed(tls_codec::Error),
+   #[error("failed to remove pending proposal: {0}")]
+-  RemovingPendingProposalFailed(#[from] RemoveProposalError<MemoryStorageError>),
++  RemovingPendingProposalFailed(#[from] RemoveProposalError<StorageError>),
+   #[error("failed to clear pending commit: {0}")]
+-  RemovingPendingCommitFailed(MemoryStorageError),
++  RemovingPendingCommitFailed(StorageError),
+   #[error("failed to commit to pending proposals: {0}")]
+-  CommitToPendingProposalsFailed(CommitToPendingProposalsError<MemoryStorageError>),
++  CommitToPendingProposalsFailed(CommitToPendingProposalsError<StorageError>),
+ }
+ 
+ #[derive(Error, Debug)]
+@@ -136,7 +137,7 @@ pub enum ProcessWelcomeError {
+   #[error("failed to deserialize welcome: {0}")]
+   DeserializeWelcomeFailed(#[from] tls_codec::Error),
+   #[error("failed to create staged welcome: {0}")]
+-  CreatingStagedWelcomeFailed(#[from] WelcomeError<MemoryStorageError>),
++  CreatingStagedWelcomeFailed(#[from] WelcomeError<StorageError>),
+   #[error("expected external senders extension in welcome")]
+   ExpectedExternalSenderExtension,
+   #[error("expected only one external sender in welcome")]
+@@ -144,7 +145,7 @@ pub enum ProcessWelcomeError {
+   #[error("expected same external sender in welcome as currently set")]
+   UnexpectedExternalSender,
+   #[error("failed to delete pending group: {0}")]
+-  DeletingPendingGroupFailed(MemoryStorageError),
++  DeletingPendingGroupFailed(StorageError),
+   #[error("failed to update ratchets: {0}")]
+   UpdatingRatchetsFailed(#[from] UpdateRatchetsError),
+ }
+@@ -162,17 +163,18 @@ pub enum ProcessCommitError {
+   #[error("message was for a different group")]
+   MessageForDifferentGroup,
+   #[error("failed to merge pending commit: {0}")]
+-  MergingPendingCommitFailed(#[from] MergePendingCommitError<MemoryStorageError>),
++  MergingPendingCommitFailed(#[from] MergePendingCommitError<StorageError>),
+   #[error("failed to merge staged commit: {0}")]
+-  MergingStagedCommitFailed(#[from] MergeCommitError<MemoryStorageError>),
++  MergingStagedCommitFailed(#[from] MergeCommitError<StorageError>),
+   #[error("failed to merge staged commit: {0}")]
+-  ProcessingMessageFailed(#[from] ProcessMessageError<MemoryStorageError>),
++  ProcessingMessageFailed(#[from] ProcessMessageError<StorageError>),
+   #[error("processed message was not a staged commit")]
+   ProcessedMessageNotStagedCommit,
+   #[error("failed to update ratchets: {0}")]
    UpdatingRatchetsFailed(#[from] UpdateRatchetsError),
  }
  
@@ -762,24 +874,655 @@ index 6fcf0ef..1f1935e 100644
 +    assert_eq!(swapped, expected);
 +  }
 +}
+diff --git b/src/key_store.rs b/src/key_store.rs
+new file mode 100644
+index 0000000..5fb25b5
+--- /dev/null
++++ b/src/key_store.rs
+@@ -0,0 +1,617 @@
++//! The storage a session gives to MLS: the keys MLS reads back, and nothing else.
++//!
++//! OpenMLS also writes the whole state of a group (its tree, context, secrets
++//! and proposals) after every change, for an application that loads the group
++//! again later. A DAVE session never does: its group lives and dies with it. So
++//! those writes are not kept, reading them finds nothing, and there is no second
++//! copy of a group's secrets in memory. What is kept is wiped when it goes.
++
++use std::sync::{PoisonError, RwLock};
++
++use openmls_traits::storage::{CURRENT_VERSION, StorageProvider, traits};
++use serde::{Serialize, de::DeserializeOwned};
++use zeroize::Zeroizing;
++
++const LEAF_KEY: u8 = 0;
++const EPOCH_KEYS: u8 = 1;
++const KEY_PACKAGE: u8 = 2;
++const PSK: u8 = 3;
++
++struct Entry {
++  kind: u8,
++  key: Box<[u8]>,
++  value: Zeroizing<Box<[u8]>>,
++}
++
++/// A session holds a handful of entries, so they are looked for one by one.
++#[derive(Default)]
++pub struct KeyStore {
++  entries: RwLock<Vec<Entry>>,
++}
++
++impl KeyStore {
++  /// Forgets every key.
++  pub fn clear(&self) {
++    *self.entries.write().unwrap_or_else(PoisonError::into_inner) = Vec::new();
++  }
++
++  fn put(
++    &self,
++    kind: u8,
++    key: &impl Serialize,
++    value: &(impl Serialize + ?Sized),
++  ) -> Result<(), serde_json::Error> {
++    let entry = Entry {
++      kind,
++      key: serde_json::to_vec(key)?.into(),
++      value: Zeroizing::new(Zeroizing::new(serde_json::to_vec(value)?).as_slice().into()),
++    };
++    let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
++    entries.retain(|old| old.kind != kind || old.key != entry.key);
++    entries.push(entry);
++    Ok(())
++  }
++
++  fn get<V: DeserializeOwned>(
++    &self,
++    kind: u8,
++    key: &impl Serialize,
++  ) -> Result<Option<V>, serde_json::Error> {
++    let key = serde_json::to_vec(key)?;
++    let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
++    entries
++      .iter()
++      .find(|entry| entry.kind == kind && *entry.key == *key)
++      .map(|entry| serde_json::from_slice(&entry.value))
++      .transpose()
++  }
++
++  fn delete(&self, kind: u8, key: &impl Serialize) -> Result<(), serde_json::Error> {
++    let key = serde_json::to_vec(key)?;
++    let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
++    entries.retain(|old| old.kind != kind || *old.key != *key);
++    Ok(())
++  }
++}
++
++impl StorageProvider<CURRENT_VERSION> for KeyStore {
++  type Error = serde_json::Error;
++
++  fn write_mls_join_config<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    MlsGroupJoinConfig: traits::MlsGroupJoinConfig<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _config: &MlsGroupJoinConfig,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn append_own_leaf_node<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    LeafNode: traits::LeafNode<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _leaf_node: &LeafNode,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn queue_proposal<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ProposalRef: traits::ProposalRef<CURRENT_VERSION>,
++    QueuedProposal: traits::QueuedProposal<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _proposal_ref: &ProposalRef,
++    _proposal: &QueuedProposal,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_tree<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    TreeSync: traits::TreeSync<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _tree: &TreeSync,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_interim_transcript_hash<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    InterimTranscriptHash: traits::InterimTranscriptHash<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _interim_transcript_hash: &InterimTranscriptHash,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_context<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    GroupContext: traits::GroupContext<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _group_context: &GroupContext,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_confirmation_tag<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ConfirmationTag: traits::ConfirmationTag<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _confirmation_tag: &ConfirmationTag,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_group_state<
++    GroupState: traits::GroupState<CURRENT_VERSION>,
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _group_state: &GroupState,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_message_secrets<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    MessageSecrets: traits::MessageSecrets<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _message_secrets: &MessageSecrets,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_resumption_psk_store<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ResumptionPskStore: traits::ResumptionPskStore<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _resumption_psk_store: &ResumptionPskStore,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_own_leaf_index<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    LeafNodeIndex: traits::LeafNodeIndex<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _own_leaf_index: &LeafNodeIndex,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_group_epoch_secrets<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    GroupEpochSecrets: traits::GroupEpochSecrets<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _group_epoch_secrets: &GroupEpochSecrets,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_signature_key_pair<
++    SignaturePublicKey: traits::SignaturePublicKey<CURRENT_VERSION>,
++    SignatureKeyPair: traits::SignatureKeyPair<CURRENT_VERSION>,
++  >(
++    &self,
++    _public_key: &SignaturePublicKey,
++    _signature_key_pair: &SignatureKeyPair,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn write_encryption_key_pair<
++    EncryptionKey: traits::EncryptionKey<CURRENT_VERSION>,
++    HpkeKeyPair: traits::HpkeKeyPair<CURRENT_VERSION>,
++  >(
++    &self,
++    public_key: &EncryptionKey,
++    key_pair: &HpkeKeyPair,
++  ) -> Result<(), Self::Error> {
++    self.put(LEAF_KEY, public_key, key_pair)
++  }
++
++  fn write_encryption_epoch_key_pairs<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    EpochKey: traits::EpochKey<CURRENT_VERSION>,
++    HpkeKeyPair: traits::HpkeKeyPair<CURRENT_VERSION>,
++  >(
++    &self,
++    group_id: &GroupId,
++    epoch: &EpochKey,
++    leaf_index: u32,
++    key_pairs: &[HpkeKeyPair],
++  ) -> Result<(), Self::Error> {
++    self.put(EPOCH_KEYS, &(group_id, epoch, leaf_index), key_pairs)
++  }
++
++  fn write_key_package<
++    HashReference: traits::HashReference<CURRENT_VERSION>,
++    KeyPackage: traits::KeyPackage<CURRENT_VERSION>,
++  >(
++    &self,
++    hash_ref: &HashReference,
++    key_package: &KeyPackage,
++  ) -> Result<(), Self::Error> {
++    self.put(KEY_PACKAGE, hash_ref, key_package)
++  }
++
++  fn write_psk<
++    PskId: traits::PskId<CURRENT_VERSION>,
++    PskBundle: traits::PskBundle<CURRENT_VERSION>,
++  >(
++    &self,
++    psk_id: &PskId,
++    psk: &PskBundle,
++  ) -> Result<(), Self::Error> {
++    self.put(PSK, psk_id, psk)
++  }
++
++  fn mls_group_join_config<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    MlsGroupJoinConfig: traits::MlsGroupJoinConfig<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<MlsGroupJoinConfig>, Self::Error> {
++    Ok(None)
++  }
++
++  fn own_leaf_nodes<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    LeafNode: traits::LeafNode<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Vec<LeafNode>, Self::Error> {
++    Ok(Vec::new())
++  }
++
++  fn queued_proposal_refs<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ProposalRef: traits::ProposalRef<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Vec<ProposalRef>, Self::Error> {
++    Ok(Vec::new())
++  }
++
++  fn queued_proposals<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ProposalRef: traits::ProposalRef<CURRENT_VERSION>,
++    QueuedProposal: traits::QueuedProposal<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Vec<(ProposalRef, QueuedProposal)>, Self::Error> {
++    Ok(Vec::new())
++  }
++
++  fn tree<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    TreeSync: traits::TreeSync<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<TreeSync>, Self::Error> {
++    Ok(None)
++  }
++
++  fn group_context<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    GroupContext: traits::GroupContext<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<GroupContext>, Self::Error> {
++    Ok(None)
++  }
++
++  fn interim_transcript_hash<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    InterimTranscriptHash: traits::InterimTranscriptHash<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<InterimTranscriptHash>, Self::Error> {
++    Ok(None)
++  }
++
++  fn confirmation_tag<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ConfirmationTag: traits::ConfirmationTag<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<ConfirmationTag>, Self::Error> {
++    Ok(None)
++  }
++
++  fn group_state<
++    GroupState: traits::GroupState<CURRENT_VERSION>,
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<GroupState>, Self::Error> {
++    Ok(None)
++  }
++
++  fn message_secrets<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    MessageSecrets: traits::MessageSecrets<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<MessageSecrets>, Self::Error> {
++    Ok(None)
++  }
++
++  fn resumption_psk_store<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ResumptionPskStore: traits::ResumptionPskStore<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<ResumptionPskStore>, Self::Error> {
++    Ok(None)
++  }
++
++  fn own_leaf_index<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    LeafNodeIndex: traits::LeafNodeIndex<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<LeafNodeIndex>, Self::Error> {
++    Ok(None)
++  }
++
++  fn group_epoch_secrets<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    GroupEpochSecrets: traits::GroupEpochSecrets<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<Option<GroupEpochSecrets>, Self::Error> {
++    Ok(None)
++  }
++
++  fn signature_key_pair<
++    SignaturePublicKey: traits::SignaturePublicKey<CURRENT_VERSION>,
++    SignatureKeyPair: traits::SignatureKeyPair<CURRENT_VERSION>,
++  >(
++    &self,
++    _public_key: &SignaturePublicKey,
++  ) -> Result<Option<SignatureKeyPair>, Self::Error> {
++    Ok(None)
++  }
++
++  fn encryption_key_pair<
++    HpkeKeyPair: traits::HpkeKeyPair<CURRENT_VERSION>,
++    EncryptionKey: traits::EncryptionKey<CURRENT_VERSION>,
++  >(
++    &self,
++    public_key: &EncryptionKey,
++  ) -> Result<Option<HpkeKeyPair>, Self::Error> {
++    self.get(LEAF_KEY, public_key)
++  }
++
++  fn encryption_epoch_key_pairs<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    EpochKey: traits::EpochKey<CURRENT_VERSION>,
++    HpkeKeyPair: traits::HpkeKeyPair<CURRENT_VERSION>,
++  >(
++    &self,
++    group_id: &GroupId,
++    epoch: &EpochKey,
++    leaf_index: u32,
++  ) -> Result<Vec<HpkeKeyPair>, Self::Error> {
++    Ok(
++      self
++        .get(EPOCH_KEYS, &(group_id, epoch, leaf_index))?
++        .unwrap_or_default(),
++    )
++  }
++
++  fn key_package<
++    KeyPackageRef: traits::HashReference<CURRENT_VERSION>,
++    KeyPackage: traits::KeyPackage<CURRENT_VERSION>,
++  >(
++    &self,
++    hash_ref: &KeyPackageRef,
++  ) -> Result<Option<KeyPackage>, Self::Error> {
++    self.get(KEY_PACKAGE, hash_ref)
++  }
++
++  fn psk<PskBundle: traits::PskBundle<CURRENT_VERSION>, PskId: traits::PskId<CURRENT_VERSION>>(
++    &self,
++    psk_id: &PskId,
++  ) -> Result<Option<PskBundle>, Self::Error> {
++    self.get(PSK, psk_id)
++  }
++
++  fn remove_proposal<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ProposalRef: traits::ProposalRef<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++    _proposal_ref: &ProposalRef,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_own_leaf_nodes<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_group_config<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_tree<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_confirmation_tag<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_group_state<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_context<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_interim_transcript_hash<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_message_secrets<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_all_resumption_psk_secrets<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_own_leaf_index<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_group_epoch_secrets<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn clear_proposal_queue<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    ProposalRef: traits::ProposalRef<CURRENT_VERSION>,
++  >(
++    &self,
++    _group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_signature_key_pair<SignaturePublicKey: traits::SignaturePublicKey<CURRENT_VERSION>>(
++    &self,
++    _public_key: &SignaturePublicKey,
++  ) -> Result<(), Self::Error> {
++    Ok(())
++  }
++
++  fn delete_encryption_key_pair<EncryptionKey: traits::EncryptionKey<CURRENT_VERSION>>(
++    &self,
++    public_key: &EncryptionKey,
++  ) -> Result<(), Self::Error> {
++    self.delete(LEAF_KEY, public_key)
++  }
++
++  fn delete_encryption_epoch_key_pairs<
++    GroupId: traits::GroupId<CURRENT_VERSION>,
++    EpochKey: traits::EpochKey<CURRENT_VERSION>,
++  >(
++    &self,
++    group_id: &GroupId,
++    epoch: &EpochKey,
++    leaf_index: u32,
++  ) -> Result<(), Self::Error> {
++    self.delete(EPOCH_KEYS, &(group_id, epoch, leaf_index))
++  }
++
++  fn delete_key_package<KeyPackageRef: traits::HashReference<CURRENT_VERSION>>(
++    &self,
++    hash_ref: &KeyPackageRef,
++  ) -> Result<(), Self::Error> {
++    self.delete(KEY_PACKAGE, hash_ref)
++  }
++
++  fn delete_psk<PskKey: traits::PskId<CURRENT_VERSION>>(
++    &self,
++    psk_id: &PskKey,
++  ) -> Result<(), Self::Error> {
++    self.delete(PSK, psk_id)
++  }
++}
++
++#[cfg(test)]
++mod tests {
++  use super::*;
++
++  #[test]
++  fn an_entry_is_replaced_found_and_deleted_by_kind_and_key() {
++    let store = KeyStore::default();
++    store.put(PSK, &1, &"one").unwrap();
++    store.put(PSK, &1, &"two").unwrap();
++    store.put(KEY_PACKAGE, &1, &"three").unwrap();
++    assert_eq!(store.get::<String>(PSK, &1).unwrap().unwrap(), "two");
++    assert_eq!(store.get::<String>(PSK, &2).unwrap(), None);
++    store.delete(PSK, &1).unwrap();
++    assert_eq!(store.get::<String>(PSK, &1).unwrap(), None);
++    assert_eq!(
++      store.get::<String>(KEY_PACKAGE, &1).unwrap().unwrap(),
++      "three"
++    );
++    store.clear();
++    assert!(store.entries.read().unwrap().is_empty());
++  }
++}
 diff --git a/src/lib.rs b/src/lib.rs
-index a4e49f1..2f4be24 100644
+index a4e49f1..417b615 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -6,6 +6,7 @@ mod cryptor;
+@@ -6,6 +6,8 @@ mod cryptor;
  mod displayable_code;
  pub mod errors;
  mod fingerprint;
++mod key_store;
 +pub mod provider;
  mod session;
  mod signing_key_pair;
  
+@@ -15,5 +17,6 @@ pub use cryptor::{
+ };
+ pub use displayable_code::*;
+ pub use fingerprint::*;
++pub use key_store::KeyStore;
+ pub use session::*;
+ pub use signing_key_pair::SigningKeyPair;
 diff --git b/src/provider.rs b/src/provider.rs
 new file mode 100644
-index 0000000..ddac814
+index 0000000..089cf98
 --- /dev/null
 +++ b/src/provider.rs
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,691 @@
 +//! The cryptography MLS asks for, in the one ciphersuite DAVE uses:
 +//! `MLS_128_DHKEMP256_AES128GCM_SHA256_P256`. Anything else is refused.
 +//!
@@ -795,7 +1538,6 @@ index 0000000..ddac814
 +use hkdf::Hkdf;
 +use hmac::{Hmac, KeyInit, Mac};
 +use openmls::prelude::tls_codec::SecretVLBytes;
-+use openmls_memory_storage::MemoryStorage;
 +use openmls_traits::{
 +  OpenMlsProvider,
 +  crypto::OpenMlsCrypto,
@@ -817,7 +1559,7 @@ index 0000000..ddac814
 +use sha2::{Digest, Sha256};
 +use zeroize::Zeroizing;
 +
-+use crate::SigningKeyPair;
++use crate::{SigningKeyPair, key_store::KeyStore};
 +
 +const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256;
 +const KEM_SUITE: &[u8] = b"KEM\x00\x10";
@@ -827,15 +1569,15 @@ index 0000000..ddac814
 +#[derive(Default)]
 +pub struct Provider {
 +  crypto: Crypto,
-+  storage: MemoryStorage,
++  storage: KeyStore,
 +}
 +
 +impl OpenMlsProvider for Provider {
 +  type CryptoProvider = Crypto;
 +  type RandProvider = Crypto;
-+  type StorageProvider = MemoryStorage;
++  type StorageProvider = KeyStore;
 +
-+  fn storage(&self) -> &MemoryStorage {
++  fn storage(&self) -> &KeyStore {
 +    &self.storage
 +  }
 +
@@ -1473,10 +2215,10 @@ index 0000000..ddac814
 +  }
 +}
 diff --git a/src/session.rs b/src/session.rs
-index bfeb1e1..14ed4e6 100644
+index bfeb1e1..e25a521 100644
 --- a/src/session.rs
 +++ b/src/session.rs
-@@ -2,19 +2,21 @@
+@@ -2,19 +2,28 @@
  use napi_derive::napi;
  use num_derive::FromPrimitive;
  use openmls::{
@@ -1489,7 +2231,15 @@ index bfeb1e1..14ed4e6 100644
 -use openmls_rust_crypto::OpenMlsRustCrypto;
  #[cfg(feature = "pyo3")]
  use pyo3::prelude::*;
- use std::{borrow::Cow, collections::HashMap, fmt::Debug, num::NonZeroU16};
+-use std::{borrow::Cow, collections::HashMap, fmt::Debug, num::NonZeroU16};
++use std::time::{Duration, Instant};
++use std::{
++  borrow::Cow,
++  collections::HashMap,
++  fmt::Debug,
++  num::NonZeroU16,
++  sync::{Arc, Mutex, MutexGuard},
++};
  use tracing::{debug, trace, warn};
  
 +#[cfg(feature = "fingerprint")]
@@ -1502,7 +2252,16 @@ index bfeb1e1..14ed4e6 100644
    signing_key_pair::SigningKeyPair,
  };
  
-@@ -65,7 +67,7 @@ fn dave_protocol_version_to_capabilities(
+@@ -29,6 +38,8 @@ use super::{
+ };
+ 
+ const USER_MEDIA_KEY_BASE_LABEL: &str = "Discord Secure Frames v0";
++/// How long members keep the key of an epoch that ended, by the protocol.
++const OLD_KEY_KEPT: Duration = Duration::from_secs(10);
+ 
+ /// Gets the [`Ciphersuite`] for a dave protocol version.
+ fn dave_protocol_version_to_ciphersuite(
+@@ -65,7 +76,7 @@ fn dave_protocol_version_to_capabilities(
  pub const DAVE_PROTOCOL_VERSION: u16 = 1;
  
  /// The operation type of the proposals payload.
@@ -1511,8 +2270,123 @@ index bfeb1e1..14ed4e6 100644
  #[cfg_attr(feature = "napi", napi)]
  #[cfg_attr(
    feature = "pyo3",
-@@ -100,10 +102,10 @@ pub struct CommitWelcome {
+@@ -98,12 +109,125 @@ pub struct CommitWelcome {
+   pub welcome: Option<Vec<u8>>,
+ }
  
++/// Whether the key of an [`Outgoing`] may be used.
++#[derive(Clone, Copy, Default)]
++enum Validity {
++  /// There is none.
++  #[default]
++  Never,
++  /// Of a group that is being rebuilt.
++  Until(Instant),
++  Now,
++}
++
++struct Outgoing {
++  encryptor: Encryptor,
++  validity: Validity,
++}
++
++impl Default for Outgoing {
++  fn default() -> Self {
++    Self {
++      encryptor: Encryptor::new(),
++      validity: Validity::Never,
++    }
++  }
++}
++
++impl Outgoing {
++  fn can_send(&self) -> bool {
++    match self.validity {
++      Validity::Never => false,
++      Validity::Until(end) => Instant::now() < end,
++      Validity::Now => true,
++    }
++  }
++}
++
++/// Encrypts what a member sends, apart from its [`DaveSession`]: working out the
++/// keys of a group that changes takes a while, and what is sent must not wait for
++/// it. All clones share the key, which the session replaces.
++#[derive(Clone, Default)]
++pub struct FrameSender(Arc<Mutex<Outgoing>>);
++
++impl FrameSender {
++  /// A panic while it was held may have left the key half replaced, so there is
++  /// none until the session sets another.
++  fn lock(&self) -> MutexGuard<'_, Outgoing> {
++    self.0.lock().unwrap_or_else(|poisoned| {
++      self.0.clear_poison();
++      let mut outgoing = poisoned.into_inner();
++      *outgoing = Outgoing::default();
++      outgoing
++    })
++  }
++
++  /// Whether there is a key to send with, that of an old group included.
++  pub fn can_send(&self) -> bool {
++    self.lock().can_send()
++  }
++
++  /// Sends nothing more until a session sets another key.
++  pub fn forget(&self) {
++    *self.lock() = Outgoing::default();
++  }
++
++  /// End-to-end encrypt a packet.
++  pub fn encrypt<'a>(
++    &self,
++    media_type: MediaType,
++    codec: Codec,
++    packet: &'a [u8],
++  ) -> Result<Cow<'a, [u8]>, EncryptError> {
++    let mut outgoing = self.lock();
++    if !outgoing.can_send() {
++      return Err(EncryptError::NotReady);
++    }
++
++    // Return the packet back to the client (passthrough) if the packet is a silence packet
++    // This may change in the future, see: https://daveprotocol.com/#silence-packets
++    if packet == OPUS_SILENCE_PACKET {
++      return Ok(Cow::Borrowed(packet));
++    }
++
++    let encryptor = &mut outgoing.encryptor;
++    let mut out_size: usize = 0;
++    let mut encrypted_buffer = vec![0u8; encryptor.get_max_ciphertext_byte_size(codec, packet)];
++
++    let success = encryptor.encrypt(
++      &media_type,
++      codec,
++      packet,
++      &mut encrypted_buffer,
++      &mut out_size,
++    );
++    if !success {
++      return Err(EncryptError::EncryptionFailed);
++    }
++    encrypted_buffer.resize(out_size, 0);
++
++    Ok(Cow::Owned(encrypted_buffer))
++  }
++
++  /// End-to-end encrypt an opus packet.
++  /// This is the shorthand for `encrypt(MediaType.AUDIO, Codec.OPUS, packet)`
++  pub fn encrypt_opus<'a>(&self, packet: &'a [u8]) -> Result<Cow<'a, [u8]>, EncryptError> {
++    self.encrypt(MediaType::AUDIO, Codec::OPUS, packet)
++  }
++}
++
++impl Debug for FrameSender {
++  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++    f.debug_struct("FrameSender").finish_non_exhaustive()
++  }
++}
++
  pub struct DaveSession {
    protocol_version: NonZeroU16,
 -  provider: OpenMlsRustCrypto,
@@ -1524,7 +2398,20 @@ index bfeb1e1..14ed4e6 100644
    credential_with_key: CredentialWithKey,
  
    external_sender: Option<ExternalSender>,
-@@ -130,7 +132,7 @@ impl DaveSession {
+@@ -112,8 +236,11 @@ pub struct DaveSession {
+   is_ready: bool,
+ 
+   privacy_code: String,
+-  encryptor: Encryptor,
++  sender: FrameSender,
++  /// Keys for our own frames of epochs that have not begun for everyone, in order.
++  prepared: Vec<(u64, HashRatchet)>,
+   decryptors: HashMap<u64, Decryptor>,
++  receives: bool,
+ }
+ 
+ impl DaveSession {
+@@ -130,7 +257,7 @@ impl DaveSession {
      Ok(DaveSession {
        protocol_version,
        ciphersuite,
@@ -1533,7 +2420,49 @@ index bfeb1e1..14ed4e6 100644
        group_id,
        signer,
        credential_with_key,
-@@ -179,19 +181,11 @@ impl DaveSession {
+@@ -139,12 +266,16 @@ impl DaveSession {
+       status: SessionStatus::INACTIVE,
+       is_ready: false,
+       privacy_code: String::new(),
+-      encryptor: Encryptor::new(),
++      sender: FrameSender::default(),
++      prepared: Vec::new(),
+       decryptors: HashMap::new(),
++      receives: true,
+     })
+   }
+ 
+-  /// Resets and re-initializes the session.
++  /// Resets and re-initializes the session. What is sent goes on with the key of
++  /// the old group for ten seconds or until the new group has one: the others
++  /// keep theirs as long, and hear nothing otherwise.
+   pub fn reinit(
+     &mut self,
+     protocol_version: NonZeroU16,
+@@ -152,7 +283,10 @@ impl DaveSession {
+     channel_id: u64,
+     key_pair: Option<&SigningKeyPair>,
+   ) -> Result<(), ReinitError> {
+-    self.reset()?;
++    if self.is_ready {
++      self.sender.lock().validity = Validity::Until(Instant::now() + OLD_KEY_KEPT);
++    }
++    self.reset_group()?;
+ 
+     let (ciphersuite, group_id, signer, credential_with_key) =
+       Self::common_init(protocol_version, user_id, channel_id, key_pair)?;
+@@ -162,10 +296,6 @@ impl DaveSession {
+     self.group_id = group_id;
+     self.signer = signer;
+     self.credential_with_key = credential_with_key;
+-    self.privacy_code.clear();
+-    self.encryptor = Encryptor::new();
+-    self.decryptors.clear();
+-    self.is_ready = false;
+ 
+     if self.external_sender.is_some() {
+       self.create_pending_group()?;
+@@ -179,19 +309,11 @@ impl DaveSession {
      user_id: u64,
      channel_id: u64,
      key_pair: Option<&SigningKeyPair>,
@@ -1555,20 +2484,75 @@ index bfeb1e1..14ed4e6 100644
      let credential_with_key = CredentialWithKey {
        credential: credential.into(),
        signature_key: signer.public().into(),
-@@ -213,6 +207,12 @@ impl DaveSession {
-     // Clear storage
-     self.provider.storage().values.write().unwrap().clear();
+@@ -203,6 +325,12 @@ impl DaveSession {
+   /// Resets the session by deleting the group and clearing the storage.
+   /// If you want to re-initialize the session, use [Self::reinit].
+   pub fn reset(&mut self) -> Result<(), ResetError> {
++    // No frame is encrypted with the keys of the ended group.
++    self.sender.forget();
++    self.reset_group()
++  }
++
++  fn reset_group(&mut self) -> Result<(), ResetError> {
+     debug!("Resetting MLS session");
  
-+    // Nothing of the ended group may outlive it: no frame is encrypted with its
-+    // keys and none of its members' frames is accepted until a new group exists.
-+    self.encryptor = Encryptor::new();
+     // Delete group
+@@ -211,13 +339,29 @@ impl DaveSession {
+     }
+ 
+     // Clear storage
+-    self.provider.storage().values.write().unwrap().clear();
++    self.provider.storage().clear();
+ 
++    // None of its members' frames is accepted until a new group exists.
++    self.prepared = Vec::new();
 +    self.decryptors.clear();
 +    self.privacy_code.clear();
 +    self.is_ready = false;
      self.status = SessionStatus::INACTIVE;
  
      Ok(())
-@@ -627,13 +627,13 @@ impl DaveSession {
+   }
+ 
++  /// Whether frames of others are decrypted, which is the default. A session that
++  /// only sends derives no keys and holds no decryptors for the other members.
++  /// Takes effect with the next epoch, except that turning it off drops the
++  /// decryptors at once.
++  pub fn set_receiving(&mut self, receives: bool) {
++    self.receives = receives;
++    if !receives {
++      self.decryptors = HashMap::new();
++    }
++  }
++
+   /// The DAVE protocol version used for this session.
+   pub fn protocol_version(&self) -> NonZeroU16 {
+     self.protocol_version
+@@ -276,6 +420,23 @@ impl DaveSession {
+     self.is_ready
+   }
+ 
++  /// Whether there is a key to send with, that of an old group included.
++  pub fn can_send(&self) -> bool {
++    self.sender.can_send()
++  }
++
++  /// What encrypts the frames of this session, to be used without it.
++  pub fn sender(&self) -> FrameSender {
++    self.sender.clone()
++  }
++
++  /// Encrypts through `sender` from now on, which must have been used by no other
++  /// session or by one that has ended. For a session that has no group yet.
++  pub fn set_sender(&mut self, sender: FrameSender) {
++    sender.forget();
++    self.sender = sender;
++  }
++
+   /// Get the epoch authenticator of this session's group.
+   pub fn get_epoch_authenticator(&self) -> Option<&EpochAuthenticator> {
+     self.group.as_ref().map(|group| group.epoch_authenticator())
+@@ -627,13 +788,13 @@ impl DaveSession {
          ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
            group.merge_staged_commit(&self.provider, *staged_commit)?;
          }
@@ -1587,7 +2571,7 @@ index bfeb1e1..14ed4e6 100644
        Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
      }
  
-@@ -651,6 +651,7 @@ impl DaveSession {
+@@ -651,6 +812,7 @@ impl DaveSession {
    /// Get the verification code of another member of the group.
    /// This is the equivalent of `generateDisplayableCode(getPairwiseFingerprint(0, userId), 45, 5)`.
    /// See [Displayable Codes](https://daveprotocol.com/#displayable-codes) in the DAVE whitepaper.
@@ -1595,7 +2579,7 @@ index bfeb1e1..14ed4e6 100644
    pub fn get_verification_code(&self, user_id: u64) -> Result<String, GetVerificationCodeError> {
      let fingerprints = self.get_key_fingerprint_pair(0, user_id)?;
      let output = pairwise_fingerprints_internal(fingerprints)?;
-@@ -660,6 +661,7 @@ impl DaveSession {
+@@ -660,6 +822,7 @@ impl DaveSession {
  
    /// Create a pairwise fingerprint of you and another member.
    /// See [Verification Fingerprint](https://daveprotocol.com/#verification-fingerprint) in the DAVE whitepaper.
@@ -1603,7 +2587,129 @@ index bfeb1e1..14ed4e6 100644
    pub fn get_pairwise_fingerprint(
      &self,
      version: u16,
-@@ -796,8 +798,8 @@ impl DaveSession {
+@@ -720,50 +883,50 @@ impl DaveSession {
+       group.members().count()
+     );
+ 
+-    // Update decryptors
+-    for member in group.members() {
+-      let Ok(user_id_bytes) = TryInto::<[u8; 8]>::try_into(member.credential.serialized_content())
+-      else {
+-        warn!("Failed to get uid for member index {:?}", member.index);
+-        continue;
+-      };
+-      let uid = u64::from_be_bytes(user_id_bytes);
++    if self.receives {
++      // Update decryptors
++      for member in group.members() {
++        let Ok(user_id_bytes) =
++          TryInto::<[u8; 8]>::try_into(member.credential.serialized_content())
++        else {
++          warn!("Failed to get uid for member index {:?}", member.index);
++          continue;
++        };
++        let uid = u64::from_be_bytes(user_id_bytes);
++
++        // Exclude making a decryptor for ourselves
++        if uid == self.user_id() {
++          continue;
++        }
+ 
+-      // Exclude making a decryptor for ourselves
+-      if uid == self.user_id() {
+-        continue;
++        let ratchet = self.get_key_ratchet(uid)?;
++        let decryptor = self.decryptors.entry(uid).or_insert_with(|| {
++          debug!("Creating decryptor for user {uid:?}");
++          Decryptor::new()
++        });
++        decryptor.transition_to_key_ratchet(ratchet);
+       }
+ 
+-      let ratchet = self.get_key_ratchet(uid)?;
+-      let decryptor = self.decryptors.entry(uid).or_insert_with(|| {
+-        debug!("Creating decryptor for user {uid:?}");
+-        Decryptor::new()
+-      });
+-      decryptor.transition_to_key_ratchet(ratchet);
++      // Remove old decryptors
++      let current_members: Vec<u64> = group
++        .members()
++        .map(|member| {
++          u64::from_be_bytes(
++            member
++              .credential
++              .serialized_content()
++              .try_into()
++              .unwrap_or([0, 0, 0, 0, 0, 0, 0, 0]),
++          )
++        })
++        .collect();
++      self
++        .decryptors
++        .retain(|&uid, _| current_members.contains(&uid));
+     }
+ 
+-    // Remove old decryptors
+-    let current_members: Vec<u64> = group
+-      .members()
+-      .map(|member| {
+-        u64::from_be_bytes(
+-          member
+-            .credential
+-            .serialized_content()
+-            .try_into()
+-            .unwrap_or([0, 0, 0, 0, 0, 0, 0, 0]),
+-        )
+-      })
+-      .collect();
+-    self
+-      .decryptors
+-      .retain(|&uid, _| current_members.contains(&uid));
+-
+-    // Update encryptor
+-    let user_id = self.user_id();
+-    self
+-      .encryptor
+-      .set_key_ratchet(self.get_key_ratchet(user_id)?);
++    let epoch = group.epoch().as_u64();
++    let ratchet = self.get_key_ratchet(self.user_id())?;
+ 
+     // Update privacy code
+     let old_code = self.privacy_code.clone();
+@@ -773,11 +936,31 @@ impl DaveSession {
+       debug!("New Voice Privacy Code: {:?}", self.privacy_code);
+     }
+ 
++    // Update encryptor. While there is an older key, that one is what the others
++    // can decrypt until all of them have this epoch.
++    let mut outgoing = self.sender.lock();
++    if outgoing.can_send() {
++      self.prepared.push((epoch, ratchet));
++    } else {
++      outgoing.encryptor.set_key_ratchet(ratchet);
++    }
++    outgoing.validity = Validity::Now;
++    drop(outgoing);
+     self.is_ready = true;
+ 
+     Ok(())
+   }
+ 
++  /// Encrypts with the key of `epoch` from now on. To be called when the voice
++  /// gateway executes the transition to it, and not before: members may still be
++  /// processing its commit until then, and would hear nothing.
++  pub fn send_in_epoch(&mut self, epoch: u64) {
++    let begun = self.prepared.partition_point(|(of, _)| *of <= epoch);
++    if let Some((_, ratchet)) = self.prepared.drain(..begun).next_back() {
++      self.sender.lock().encryptor.set_key_ratchet(ratchet);
++    }
++  }
++
+   /// See [Sender Key Derivation](https://daveprotocol.com/#sender-key-derivation).
+   fn get_key_ratchet(&self, user_id: u64) -> Result<HashRatchet, UpdateRatchetsError> {
+     if self.status == SessionStatus::PENDING {
+@@ -796,8 +979,8 @@ impl DaveSession {
        )
        .map_err(UpdateRatchetsError::ExportingSecretFailed)?;
  
@@ -1614,6 +2720,56 @@ index bfeb1e1..14ed4e6 100644
    }
  
    /// End-to-end encrypt a packet.
+@@ -807,32 +990,7 @@ impl DaveSession {
+     codec: Codec,
+     packet: &'a [u8],
+   ) -> Result<Cow<'a, [u8]>, EncryptError> {
+-    if !self.is_ready {
+-      return Err(EncryptError::NotReady);
+-    }
+-
+-    // Return the packet back to the client (passthrough) if the packet is a silence packet
+-    // This may change in the future, see: https://daveprotocol.com/#silence-packets
+-    if packet == OPUS_SILENCE_PACKET {
+-      return Ok(Cow::Borrowed(packet));
+-    }
+-
+-    let mut out_size: usize = 0;
+-    let mut encrypted_buffer = vec![0u8; Encryptor::get_max_ciphertext_byte_size(codec, packet)];
+-
+-    let success = self.encryptor.encrypt(
+-      &media_type,
+-      codec,
+-      packet,
+-      &mut encrypted_buffer,
+-      &mut out_size,
+-    );
+-    if !success {
+-      return Err(EncryptError::EncryptionFailed);
+-    }
+-    encrypted_buffer.resize(out_size, 0);
+-
+-    Ok(Cow::Owned(encrypted_buffer))
++    self.sender.encrypt(media_type, codec, packet)
+   }
+ 
+   /// End-to-end encrypt an opus packet.
+@@ -842,11 +1000,10 @@ impl DaveSession {
+   }
+ 
+   /// Get encryption stats.
+-  pub fn get_encryption_stats(&self, media_type: Option<MediaType>) -> Option<&EncryptionStats> {
+-    self
+-      .encryptor
+-      .stats
+-      .get(&media_type.unwrap_or(MediaType::AUDIO))
++  pub fn get_encryption_stats(&self, media_type: Option<MediaType>) -> Option<EncryptionStats> {
++    let outgoing = self.sender.lock();
++    let stats = &outgoing.encryptor.stats;
++    stats.get(&media_type.unwrap_or(MediaType::AUDIO)).cloned()
+   }
+ 
+   /// Decrypt an end-to-end encrypted packet.
 diff --git a/src/signing_key_pair.rs b/src/signing_key_pair.rs
 index 8590d2b..0563351 100644
 --- a/src/signing_key_pair.rs
@@ -1645,10 +2801,10 @@ index 8590d2b..0563351 100644
    }
 diff --git b/tests/dave_group.rs b/tests/dave_group.rs
 new file mode 100644
-index 0000000..1da0f40
+index 0000000..4d8aa23
 --- /dev/null
 +++ b/tests/dave_group.rs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,536 @@
 +//! The life of a DAVE group with this `davey` and its MLS stack: an
 +//! external sender (Discord's part) proposes members, one member commits, the
 +//! others join or apply the commit, and media crosses between all of them.
@@ -1660,7 +2816,7 @@ index 0000000..1da0f40
 +use openmls::prelude::tls_codec::{Serialize, VLBytes};
 +use openmls::prelude::{
 +    BasicCredential, Ciphersuite, ExternalProposal, ExternalSender, GroupEpoch, GroupId,
-+    KeyPackageIn, ProtocolVersion, SenderExtensionIndex,
++    KeyPackageIn, LeafNodeIndex, ProtocolVersion, SenderExtensionIndex,
 +};
 +use openmls_basic_credential::SignatureKeyPair;
 +use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -1691,6 +2847,21 @@ index 0000000..1da0f40
 +        )
 +        .tls_serialize_detached()
 +        .unwrap()
++    }
++
++    /// A `Remove` proposal for the member at `leaf`, framed as the gateway sends it.
++    fn propose_removal(&self, leaf: LeafNodeIndex, epoch: u64) -> Vec<u8> {
++        let message = ExternalProposal::new_remove::<OpenMlsRustCrypto>(
++            leaf,
++            GroupId::from_slice(&CHANNEL.to_be_bytes()),
++            GroupEpoch::from(epoch),
++            &self.signer,
++            SenderExtensionIndex::new(0),
++        )
++        .unwrap()
++        .tls_serialize_detached()
++        .unwrap();
++        VLBytes::new(message).tls_serialize_detached().unwrap()
 +    }
 +
 +    /// An `Add` proposal for `joiner`, framed as the gateway sends it.
@@ -1765,7 +2936,14 @@ index 0000000..1da0f40
 +        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[3]))
 +        .unwrap();
 +    first.process_commit(&output.commit).unwrap();
++    // The music stopped for a moment whenever somebody joined: the second member
++    // does not have the new key yet.
++    crosses(&mut first, &mut second);
 +    second.process_commit(&output.commit).unwrap();
++    crosses(&mut first, &mut second);
++    let epoch = first.epoch().unwrap().as_u64();
++    first.send_in_epoch(epoch);
++    second.send_in_epoch(epoch);
 +    third
 +        .process_welcome(&output.welcome.expect("a welcome"))
 +        .unwrap();
@@ -1792,6 +2970,56 @@ index 0000000..1da0f40
 +}
 +
 +#[test]
++fn a_session_that_only_sends_is_heard_and_hears_nobody() {
++    let server = Server::new();
++    let (mut first, mut second) = pair(&server);
++    crosses(&mut second, &mut first);
++    first.set_receiving(false);
++    let hears = |first: &mut DaveSession, second: &mut DaveSession| {
++        let packet = second.encrypt_opus(FRAME).unwrap().into_owned();
++        first.decrypt(2, MediaType::AUDIO, &packet).is_ok()
++    };
++    assert!(!hears(&mut first, &mut second));
++
++    // Still so in the next epoch, where every key is a new one.
++    let mut third = session(&server, 3);
++    let proposals = server.propose(&mut third, first.epoch().unwrap().as_u64());
++    let welcome = commit(&mut first, &mut second, &proposals).expect("a welcome");
++    third.process_welcome(&welcome).unwrap();
++    assert!(!hears(&mut first, &mut second));
++    crosses(&mut first, &mut second);
++    crosses(&mut first, &mut third);
++}
++
++/// Whoever came or went, a call that rebuilt its group was silent until the new
++/// one stood.
++#[test]
++fn a_rebuilt_group_goes_on_with_the_old_key_until_the_new_one_begins() {
++    let server = Server::new();
++    let (mut first, mut second) = pair(&server);
++    crosses(&mut first, &mut second);
++    first
++        .reinit(NonZeroU16::new(1).unwrap(), 1, CHANNEL, None)
++        .unwrap();
++    assert!(!first.is_ready() && first.can_send());
++    crosses(&mut first, &mut second);
++
++    let mut third = session(&server, 3);
++    let proposals = server.propose(&mut third, 0);
++    let output = first
++        .process_proposals(ProposalsOperationType::APPEND, &proposals, Some(&[3]))
++        .unwrap()
++        .expect("a commit");
++    first.process_commit(&output.commit).unwrap();
++    crosses(&mut first, &mut second);
++    third
++        .process_welcome(&output.welcome.expect("a welcome"))
++        .unwrap();
++    first.send_in_epoch(first.epoch().unwrap().as_u64());
++    crosses(&mut first, &mut third);
++}
++
++#[test]
 +fn reset_forgets_the_old_epoch_keys() {
 +    let server = Server::new();
 +    let (mut first, mut second) = pair(&server);
@@ -1800,7 +3028,7 @@ index 0000000..1da0f40
 +    // A downgrade to transport-only encryption resets the session. Until a new
 +    // group exists, nothing may be encrypted with the keys of the one that ended.
 +    first.reset().unwrap();
-+    assert!(!first.is_ready());
++    assert!(!first.is_ready() && !first.can_send());
 +    assert!(first.encrypt_opus(FRAME).is_err());
 +    assert!(first.voice_privacy_code().is_none());
 +    let packet = second.encrypt_opus(FRAME).unwrap().into_owned();
@@ -1808,4 +3036,308 @@ index 0000000..1da0f40
 +        first.decrypt(2, MediaType::AUDIO, &packet),
 +        Err(davey::errors::DecryptError::NoDecryptorForUser)
 +    ));
++}
++
++/// Applies `proposals` in both sessions, `first` committing them. Returns the
++/// welcome of who joins.
++fn commit(first: &mut DaveSession, second: &mut DaveSession, proposals: &[u8]) -> Option<Vec<u8>> {
++    let output = first
++        .process_proposals(ProposalsOperationType::APPEND, proposals, None)
++        .unwrap()
++        .expect("a commit");
++    second
++        .process_proposals(ProposalsOperationType::APPEND, proposals, None)
++        .unwrap();
++    first.process_commit(&output.commit).unwrap();
++    second.process_commit(&output.commit).unwrap();
++    let epoch = first.epoch().unwrap().as_u64();
++    first.send_in_epoch(epoch);
++    second.send_in_epoch(epoch);
++    output.welcome
++}
++
++#[test]
++fn a_group_goes_on_while_others_come_and_go() {
++    let server = Server::new();
++    let (mut first, mut second) = pair(&server);
++    for user in 10..20 {
++        let mut guest = session(&server, user);
++        let epoch = first.epoch().unwrap().as_u64();
++        let proposals = server.propose(&mut guest, epoch);
++        let welcome = commit(&mut first, &mut second, &proposals).expect("a welcome");
++        guest.process_welcome(&welcome).unwrap();
++        crosses(&mut guest, &mut first);
++        crosses(&mut first, &mut guest);
++
++        let proposals = server.propose_removal(guest.own_leaf_index().unwrap(), epoch + 1);
++        assert!(commit(&mut first, &mut second, &proposals).is_none());
++        crosses(&mut first, &mut second);
++        crosses(&mut second, &mut first);
++        // Who left cannot read what is said afterwards.
++        let packet = first.encrypt_opus(FRAME).unwrap().into_owned();
++        assert!(guest.decrypt(1, MediaType::AUDIO, &packet).is_err());
++    }
++}
++
++/// People come and go without a pause, and the packets of one member reach the
++/// others late: every single one must still be readable.
++#[test]
++fn nothing_is_lost_while_a_crowd_comes_and_goes() {
++    let rounds: u64 = std::env::var("DAVE_ROUNDS").map_or(20, |v| v.parse().unwrap());
++    let server = Server::new();
++    let (mut music, mut listener) = pair(&server);
++    let mut late: Vec<Vec<u8>> = Vec::new();
++    let (mut heard, mut slowest) = (0_u64, std::time::Duration::ZERO);
++    for round in 0..rounds {
++        let mut guest = session(&server, 1_000 + round);
++        let epoch = music.epoch().unwrap().as_u64();
++        for leaves in [false, true] {
++            let proposals = if leaves {
++                server.propose_removal(guest.own_leaf_index().unwrap(), epoch + 1)
++            } else {
++                server.propose(&mut guest, epoch)
++            };
++            let say = |music: &mut DaveSession, late: &mut Vec<Vec<u8>>| {
++                late.push(music.encrypt_opus(FRAME).unwrap().into_owned());
++            };
++            say(&mut music, &mut late);
++            let began = std::time::Instant::now();
++            let output = listener
++                .process_proposals(ProposalsOperationType::APPEND, &proposals, None)
++                .unwrap()
++                .expect("a commit");
++            music
++                .process_proposals(ProposalsOperationType::APPEND, &proposals, None)
++                .unwrap();
++            music.process_commit(&output.commit).unwrap();
++            slowest = slowest.max(began.elapsed());
++            // Whoever is slower does not have the new key yet.
++            for _ in 0..5 {
++                say(&mut music, &mut late);
++            }
++            for packet in late.drain(..3) {
++                listener.decrypt(1, MediaType::AUDIO, &packet).unwrap();
++                heard += 1;
++            }
++            listener.process_commit(&output.commit).unwrap();
++            if let Some(welcome) = output.welcome {
++                guest.process_welcome(&welcome).unwrap();
++            }
++            let now = music.epoch().unwrap().as_u64();
++            music.send_in_epoch(now);
++            listener.send_in_epoch(now);
++            say(&mut music, &mut late);
++            // Those of the old key arrive after the switch.
++            for packet in late.drain(..) {
++                listener.decrypt(1, MediaType::AUDIO, &packet).unwrap();
++                heard += 1;
++            }
++            if !leaves {
++                crosses(&mut music, &mut guest);
++            }
++        }
++    }
++    println!("{heard} packets over {} key changes, slowest change {slowest:?}", rounds * 2);
++}
++
++/// The music stood still for as long as it took to work out the keys, in every
++/// call that shared its thread.
++#[test]
++fn what_is_sent_does_not_wait_for_a_key_change() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::time::{Duration, Instant};
++    let server = Server::new();
++    let (mut music, mut listener) = pair(&server);
++    let (sender, over) = (music.sender(), AtomicBool::new(false));
++    std::thread::scope(|scope| {
++        let playing = scope.spawn(|| {
++            let (mut packets, mut waited) = (Vec::new(), Vec::new());
++            while !over.load(Ordering::Relaxed) {
++                let began = Instant::now();
++                packets.push(sender.encrypt_opus(FRAME).unwrap().into_owned());
++                waited.push(began.elapsed());
++                std::thread::sleep(Duration::from_millis(1));
++            }
++            waited.sort();
++            (packets, waited)
++        });
++        let began = Instant::now();
++        let changes = 10_u32;
++        for user in 0..changes {
++            let mut guest = session(&server, 2_000 + u64::from(user));
++            let proposals = server.propose(&mut guest, music.epoch().unwrap().as_u64());
++            commit(&mut music, &mut listener, &proposals).expect("a welcome");
++        }
++        let change = began.elapsed() / changes;
++        over.store(true, Ordering::Relaxed);
++        let (packets, waited) = playing.join().unwrap();
++        println!("a change took {change:?}, a packet {:?} at most", waited.last().unwrap());
++        let long = waited.iter().filter(|w| **w > change / 4).count();
++        assert!(long <= waited.len() / 100, "{long} of {} waited", waited.len());
++        for packet in &packets {
++            listener.decrypt(1, MediaType::AUDIO, packet).unwrap();
++        }
++    });
++}
++
++/// Several threads send without a pause while one key follows the other, and
++/// each packet is understood. All say the same, so two that are alike were made
++/// with the same key and nonce, which would give away both.
++///
++/// A call sends from one thread at a time. A listener refuses what comes after a
++/// later packet of a new key, or after a thousand later ones, as it would a
++/// replay. So half of the threads take turns and are heard, and the others get in
++/// between and are only compared.
++#[test]
++fn every_packet_sent_during_a_storm_of_key_changes_is_heard_once() {
++  use std::sync::atomic::{AtomicBool, Ordering};
++  let changes: u64 = std::env::var("DAVE_ROUNDS").map_or(60, |v| v.parse().unwrap());
++  let server = Server::new();
++  let (mut music, mut listener) = pair(&server);
++  let (over, (said, says)) = (AtomicBool::new(false), std::sync::mpsc::sync_channel(4_096));
++  let (mut seen, mut keys) = (std::collections::HashSet::new(), 0);
++  let turn = std::sync::Mutex::new(());
++  std::thread::scope(|scope| {
++    // Gone when a check fails, or the threads would wait for it forever.
++    let says = says;
++    let threads: Vec<_> = [true, true, false, false]
++      .into_iter()
++      .map(|heard| {
++        let (sender, said) = (music.sender(), said.clone());
++        let (over, turn) = (&over, &turn);
++        scope.spawn(move || {
++          let mut count = 0_usize;
++          while !over.load(Ordering::Relaxed) {
++            let in_turn = heard.then(|| turn.lock().unwrap());
++            let packet = sender.encrypt_opus(FRAME).unwrap().into_owned();
++            said.send((heard, packet)).unwrap();
++            drop(in_turn);
++            count += 1;
++          }
++          count
++        })
++      })
++      .collect();
++    let mut hear = |listener: &mut DaveSession, (heard, packet): (bool, Vec<u8>)| {
++      if heard {
++        listener.decrypt(1, MediaType::AUDIO, &packet).unwrap();
++      }
++      assert!(seen.insert(packet), "the same nonce twice");
++    };
++    for user in 0..changes {
++      let mut guest = session(&server, 3_000 + user);
++      let proposals = server.propose(&mut guest, music.epoch().unwrap().as_u64());
++      commit(&mut music, &mut listener, &proposals).expect("a welcome");
++      keys += 1;
++      // A few are left for after the next change.
++      for packet in says.try_iter().take(2_000).collect::<Vec<_>>() {
++        hear(&mut listener, packet);
++      }
++    }
++    over.store(true, Ordering::Relaxed);
++    let mut left = threads;
++    let mut sent = 0;
++    while !left.is_empty() {
++      for packet in says.try_iter() {
++        hear(&mut listener, packet);
++      }
++      let (ended, going): (Vec<_>, _) = left.into_iter().partition(|t| t.is_finished());
++      sent += ended.into_iter().map(|t| t.join().unwrap()).sum::<usize>();
++      left = going;
++    }
++    for packet in says.try_iter() {
++      hear(&mut listener, packet);
++    }
++    assert_eq!(seen.len(), sent);
++    println!("{sent} packets from four threads over {keys} key changes");
++  });
++}
++
++/// The same bytes damaged in the same way for the same state.
++fn damage(original: &[u8], state: &mut u64) -> Vec<u8> {
++    let mut below = |sides: usize| {
++        *state ^= *state << 13;
++        *state ^= *state >> 7;
++        *state ^= *state << 17;
++        (*state >> 11) as usize % sides.max(1)
++    };
++    let mut bytes = original.to_vec();
++    match below(6) {
++        0 | 1 => {
++            for _ in 0..=below(4) {
++                let at = below(bytes.len());
++                bytes[at] ^= 1 << below(8);
++            }
++        }
++        2 => bytes.truncate(below(bytes.len())),
++        // Mostly the numbers at the end, which say how the frame is laid out.
++        3 => {
++            let last = bytes.len().min(12);
++            let from = bytes.len() - last;
++            bytes[from + below(last)] = [0, 0x7f, 0x80, 0xff][below(4)];
++        }
++        4 => {
++            let (from, to) = (below(bytes.len()), below(bytes.len()));
++            let len = below(bytes.len() - from.max(to));
++            bytes.copy_within(from..from + len, to);
++        }
++        _ => (0..below(64)).for_each(|_| bytes.push(below(256) as u8)),
++    }
++    bytes
++}
++
++/// Whatever a gateway or a listener sends: an error, never a panic, and the
++/// call goes on.
++#[test]
++fn garbage_is_refused_and_harms_nobody() {
++    let rounds: u64 = std::env::var("DAVE_GARBAGE").map_or(30, |v| v.parse().unwrap());
++    let server = Server::new();
++    let (mut first, mut second) = pair(&server);
++    let mut state = 0x9e37_79b9_7f4a_7c15;
++    let (mut taken, sender) = (0, server.external_sender());
++    for round in 0..rounds {
++        // Every message of a member's arrival, damaged and then as it was.
++        let mut guest = session(&server, 1_000 + round);
++        let epoch = first.epoch().unwrap().as_u64();
++        let append = ProposalsOperationType::APPEND;
++        let proposals = server.propose(&mut guest, epoch);
++        for _ in 0..8 {
++            let broken = damage(&proposals, &mut state);
++            if broken != proposals {
++                assert!(second.process_proposals(append, &broken, None).is_err());
++            }
++            let revoked = damage(&proposals, &mut state);
++            let _ = second.process_proposals(ProposalsOperationType::REVOKE, &revoked, None);
++        }
++        let output = first
++            .process_proposals(append, &proposals, None)
++            .unwrap()
++            .expect("a commit");
++        second.process_proposals(append, &proposals, None).unwrap();
++        let welcome = output.welcome.expect("a welcome");
++        for _ in 0..8 {
++            let broken = damage(&output.commit, &mut state);
++            taken += u32::from(broken != output.commit && second.process_commit(&broken).is_ok());
++            let broken = damage(&welcome, &mut state);
++            taken += u32::from(broken != welcome && guest.process_welcome(&broken).is_ok());
++            let _ = guest.set_external_sender(&damage(&sender, &mut state));
++        }
++        first.process_commit(&output.commit).unwrap();
++        second.process_commit(&output.commit).unwrap();
++        let now = first.epoch().unwrap().as_u64();
++        first.send_in_epoch(now);
++        second.send_in_epoch(now);
++
++        for _ in 0..20 {
++            let packet = first.encrypt_opus(FRAME).unwrap().into_owned();
++            let broken = damage(&packet, &mut state);
++            let heard = second.decrypt(1, MediaType::AUDIO, &broken);
++            assert!(broken == packet || heard.is_err(), "a forged packet was heard");
++            let _ = second.decrypt(1, MediaType::VIDEO, &damage(&packet, &mut state));
++        }
++        crosses(&mut first, &mut second);
++        crosses(&mut second, &mut first);
++        assert_eq!(first.voice_privacy_code(), second.voice_privacy_code());
++    }
++    assert_eq!(taken, 0, "damaged commits or welcomes that were believed");
 +}

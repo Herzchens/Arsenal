@@ -1,8 +1,16 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 4306355..5e5b07f 100644
+index 4306355..f7dae76 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -186,7 +186,7 @@ version = "0.30.0"
+@@ -156,6 +156,7 @@ package = "native-tls"
+ 
+ [dependencies.rustls]
+ version = "0.23.0"
++features = ["aws_lc_rs"]
+ optional = true
+ default-features = false
+ 
+@@ -186,7 +187,7 @@ version = "0.30.0"
  default-features = false
  
  [dependencies.webpki-roots]
@@ -12,10 +20,15 @@ index 4306355..5e5b07f 100644
  
  [dev-dependencies.env_logger]
 diff --git a/src/tls.rs b/src/tls.rs
-index 9ad9e67..5b1b14e 100644
+index 9ad9e67..e054b2c 100644
 --- a/src/tls.rs
 +++ b/src/tls.rs
-@@ -69,13 +69,63 @@ mod encryption {
+@@ -65,17 +65,73 @@ mod encryption {
+     #[cfg(feature = "__rustls-tls")]
+     pub mod rustls {
+         pub use rustls::ClientConfig;
++        use rustls::crypto::{aws_lc_rs, CryptoProvider};
+         use rustls::RootCertStore;
          use rustls_pki_types::ServerName;
          use tokio_rustls::TlsConnector as TokioTlsConnector;
  
@@ -71,7 +84,12 @@ index 9ad9e67..5b1b14e 100644
 +                root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 +            }
 +
-+            let config = ClientConfig::builder()
++            let provider = CryptoProvider::get_default()
++                .cloned()
++                .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
++            let config = ClientConfig::builder_with_provider(provider)
++                .with_safe_default_protocol_versions()
++                .map_err(TlsError::from)?
 +                .with_root_certificates(root_store)
 +                .with_no_client_auth();
 +            Ok(DEFAULT.get_or_init(|| Arc::new(config)).clone())
@@ -80,7 +98,7 @@ index 9ad9e67..5b1b14e 100644
          pub async fn wrap_stream<S>(
              socket: S,
              domain: String,
-@@ -90,44 +140,7 @@ mod encryption {
+@@ -90,44 +146,7 @@ mod encryption {
                  Mode::Tls => {
                      let config = match tls_connector {
                          Some(config) => config,

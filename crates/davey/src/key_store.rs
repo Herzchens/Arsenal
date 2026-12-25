@@ -72,6 +72,17 @@ impl KeyStore {
     entries.retain(|old| old.kind != kind || *old.key != *key);
     Ok(())
   }
+
+  /// Deletes the entries whose keys are tuples that begin with `first`.
+  fn delete_all(&self, kind: u8, first: &impl Serialize) -> Result<(), serde_json::Error> {
+    // The comma ends the first member, so no longer one is taken for it.
+    let mut start = serde_json::to_vec(&(first,))?;
+    start.pop();
+    start.push(b',');
+    let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+    entries.retain(|old| old.kind != kind || !old.key.starts_with(&start));
+    Ok(())
+  }
 }
 
 impl StorageProvider<CURRENT_VERSION> for KeyStore {
@@ -578,6 +589,13 @@ impl StorageProvider<CURRENT_VERSION> for KeyStore {
     self.delete(EPOCH_KEYS, &(group_id, epoch, leaf_index))
   }
 
+  fn delete_all_encryption_epoch_key_pairs<GroupId: traits::GroupId<CURRENT_VERSION>>(
+    &self,
+    group_id: &GroupId,
+  ) -> Result<(), Self::Error> {
+    self.delete_all(EPOCH_KEYS, group_id)
+  }
+
   fn delete_key_package<KeyPackageRef: traits::HashReference<CURRENT_VERSION>>(
     &self,
     hash_ref: &KeyPackageRef,
@@ -595,6 +613,8 @@ impl StorageProvider<CURRENT_VERSION> for KeyStore {
 
 #[cfg(test)]
 mod tests {
+  use openmls::group::GroupId;
+
   use super::*;
 
   #[test]
@@ -613,5 +633,22 @@ mod tests {
     );
     store.clear();
     assert!(store.entries.read().unwrap().is_empty());
+  }
+
+  /// A group that is joined again must not leave its old keys behind, nor take
+  /// those of another one with it.
+  #[test]
+  fn the_keys_of_all_epochs_of_one_group_are_deleted() {
+    let store = KeyStore::default();
+    let (group, longer) = (GroupId::from_slice(&[1]), GroupId::from_slice(&[1, 2]));
+    for epoch in 0..3 {
+      store.put(EPOCH_KEYS, &(&group, epoch, 0), &epoch).unwrap();
+    }
+    store.put(EPOCH_KEYS, &(&longer, 0, 0), &7).unwrap();
+    store.put(PSK, &(&group, 0, 0), &8).unwrap();
+    store.delete_all_encryption_epoch_key_pairs(&group).unwrap();
+    assert_eq!(store.entries.read().unwrap().len(), 2);
+    let kept = store.get::<u8>(EPOCH_KEYS, &(&longer, 0, 0)).unwrap();
+    assert_eq!(kept, Some(7));
   }
 }

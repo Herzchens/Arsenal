@@ -85,7 +85,7 @@ MIT. [Upstream](https://github.com/iddm/serde-aux).
 
 MIT. [Upstream](https://github.com/Snazzah/davey).
 
-- `openmls` 0.8 to `=0.10.0-rc.1` with matching companion crates, which replaces
+- `openmls` 0.8 to `=0.10.0` with matching companion crates, which replaces
   vulnerable or unmaintained `crypto-bigint` 0.5 (RUSTSEC-2026-0387),
   `curve25519-dalek` 4 (RUSTSEC-2026-0620), `libcrux` (RUSTSEC-2026-0330, -0331,
   -0212 and others) and `pin-utils` (RUSTSEC-2026-0441).
@@ -416,6 +416,8 @@ MIT. [Upstream](https://github.com/snapview/tokio-tungstenite).
   `rustls-tls-native-roots`, certificates added to the system are seen after a
   restart.
 - `webpki-roots` 1, which 0.26 only points to.
+- The TLS provider is the one installed for the process, or else aws-lc-rs.
+  rustls no longer wants to guess it.
 
 ### tungstenite 0.30.0+1
 
@@ -427,6 +429,7 @@ MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
   of it: one Discord `GUILD_CREATE` of a large server kept about 1 MiB per
   gateway connection.
 - `usize::max_value()` is `usize::MAX`, for a clean build.
+- The TLS provider is chosen as in tokio-tungstenite.
 - Like reqwest, it is patched in rather than a workspace member, so its
   optional `native-tls` feature stays out of the checked graph. The workspace
   therefore does not run its tests.

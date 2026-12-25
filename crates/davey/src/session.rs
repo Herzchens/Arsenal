@@ -739,13 +739,15 @@ impl DaveSession {
       return Err(ProcessWelcomeError::UnexpectedExternalSender);
     }
 
-    let group = staged_join.into_group(&self.provider)?;
-
+    // Both groups have the same ID, and deleting one deletes all keys stored
+    // under it, so this must not wait until the new group has its own.
     if let Some(mut pending_group) = self.group.take() {
       pending_group
         .delete(self.provider.storage())
         .map_err(ProcessWelcomeError::DeletingPendingGroupFailed)?;
     }
+
+    let group = staged_join.into_group(&self.provider)?;
 
     debug!(
       "Welcomed to group successfully, our leaf index is {:?}, our epoch is {:?}",

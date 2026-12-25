@@ -70,6 +70,7 @@ mod encryption {
 
     #[cfg(feature = "__rustls-tls")]
     pub mod rustls {
+        use rustls::crypto::{aws_lc_rs, CryptoProvider};
         use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
         use rustls_pki_types::ServerName;
 
@@ -131,8 +132,13 @@ mod encryption {
                                 root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
                             }
 
+                            let provider = CryptoProvider::get_default()
+                                .cloned()
+                                .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
                             Arc::new(
-                                ClientConfig::builder()
+                                ClientConfig::builder_with_provider(provider)
+                                    .with_safe_default_protocol_versions()
+                                    .map_err(TlsError::from)?
                                     .with_root_certificates(root_store)
                                     .with_no_client_auth(),
                             )

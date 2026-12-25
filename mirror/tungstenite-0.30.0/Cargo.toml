@@ -161,7 +161,10 @@ version = "0.10.2"
 
 [dependencies.rustls]
 version = "0.23.0"
-features = ["std"]
+features = [
+    "aws_lc_rs",
+    "std",
+]
 optional = true
 default-features = false
 

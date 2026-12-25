@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 90c35fb..eee3d98 100644
+index 90c35fb..095397d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -12,7 +12,7 @@
@@ -79,12 +79,12 @@ index 90c35fb..eee3d98 100644
 -
 -[dependencies.openmls_basic_credential]
 -version = "0.5.0"
-+version = "=0.10.0-rc.1"
++version = "=0.10.0"
  
 -[dependencies.openmls_rust_crypto]
 -version = "0.5.1"
 +[dependencies.openmls_traits]
-+version = "=0.7.0-rc.1"
++version = "=0.7.0"
  
  [dependencies.p256]
 -version = "0.13"
@@ -134,7 +134,7 @@ index 90c35fb..eee3d98 100644
 +version = "1.8"
 +
 +[target.'cfg(target_arch = "wasm32")'.dependencies.openmls]
-+version = "=0.10.0-rc.1"
++version = "=0.10.0"
 +features = ["js"]
 +
 +[[test]]
@@ -142,16 +142,16 @@ index 90c35fb..eee3d98 100644
 +path = "tests/dave_group.rs"
 +
 +[dev-dependencies.openmls]
-+version = "=0.10.0-rc.1"
++version = "=0.10.0"
 +
 +[dev-dependencies.openmls_basic_credential]
-+version = "=0.7.0-rc.1"
++version = "=0.7.0"
 +
 +[dev-dependencies.openmls_rust_crypto]
-+version = "=0.7.0-rc.1"
++version = "=0.7.0"
 +
 +[dev-dependencies.openmls_traits]
-+version = "=0.7.0-rc.1"
++version = "=0.7.0"
 diff --git b/LICENSE b/LICENSE
 new file mode 100644
 index 0000000..c51fe7b
@@ -876,10 +876,10 @@ index 6fcf0ef..1f1935e 100644
 +}
 diff --git b/src/key_store.rs b/src/key_store.rs
 new file mode 100644
-index 0000000..5fb25b5
+index 0000000..5822b46
 --- /dev/null
 +++ b/src/key_store.rs
-@@ -0,0 +1,617 @@
+@@ -0,0 +1,654 @@
 +//! The storage a session gives to MLS: the keys MLS reads back, and nothing else.
 +//!
 +//! OpenMLS also writes the whole state of a group (its tree, context, secrets
@@ -952,6 +952,17 @@ index 0000000..5fb25b5
 +    let key = serde_json::to_vec(key)?;
 +    let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
 +    entries.retain(|old| old.kind != kind || *old.key != *key);
++    Ok(())
++  }
++
++  /// Deletes the entries whose keys are tuples that begin with `first`.
++  fn delete_all(&self, kind: u8, first: &impl Serialize) -> Result<(), serde_json::Error> {
++    // The comma ends the first member, so no longer one is taken for it.
++    let mut start = serde_json::to_vec(&(first,))?;
++    start.pop();
++    start.push(b',');
++    let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
++    entries.retain(|old| old.kind != kind || !old.key.starts_with(&start));
 +    Ok(())
 +  }
 +}
@@ -1460,6 +1471,13 @@ index 0000000..5fb25b5
 +    self.delete(EPOCH_KEYS, &(group_id, epoch, leaf_index))
 +  }
 +
++  fn delete_all_encryption_epoch_key_pairs<GroupId: traits::GroupId<CURRENT_VERSION>>(
++    &self,
++    group_id: &GroupId,
++  ) -> Result<(), Self::Error> {
++    self.delete_all(EPOCH_KEYS, group_id)
++  }
++
 +  fn delete_key_package<KeyPackageRef: traits::HashReference<CURRENT_VERSION>>(
 +    &self,
 +    hash_ref: &KeyPackageRef,
@@ -1477,6 +1495,8 @@ index 0000000..5fb25b5
 +
 +#[cfg(test)]
 +mod tests {
++  use openmls::group::GroupId;
++
 +  use super::*;
 +
 +  #[test]
@@ -1495,6 +1515,23 @@ index 0000000..5fb25b5
 +    );
 +    store.clear();
 +    assert!(store.entries.read().unwrap().is_empty());
++  }
++
++  /// A group that is joined again must not leave its old keys behind, nor take
++  /// those of another one with it.
++  #[test]
++  fn the_keys_of_all_epochs_of_one_group_are_deleted() {
++    let store = KeyStore::default();
++    let (group, longer) = (GroupId::from_slice(&[1]), GroupId::from_slice(&[1, 2]));
++    for epoch in 0..3 {
++      store.put(EPOCH_KEYS, &(&group, epoch, 0), &epoch).unwrap();
++    }
++    store.put(EPOCH_KEYS, &(&longer, 0, 0), &7).unwrap();
++    store.put(PSK, &(&group, 0, 0), &8).unwrap();
++    store.delete_all_encryption_epoch_key_pairs(&group).unwrap();
++    assert_eq!(store.entries.read().unwrap().len(), 2);
++    let kept = store.get::<u8>(EPOCH_KEYS, &(&longer, 0, 0)).unwrap();
++    assert_eq!(kept, Some(7));
 +  }
 +}
 diff --git a/src/lib.rs b/src/lib.rs
@@ -2215,7 +2252,7 @@ index 0000000..089cf98
 +  }
 +}
 diff --git a/src/session.rs b/src/session.rs
-index bfeb1e1..9cb3a9f 100644
+index bfeb1e1..31ac1e8 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -2,19 +2,28 @@
@@ -2552,7 +2589,26 @@ index bfeb1e1..9cb3a9f 100644
    /// Get the epoch authenticator of this session's group.
    pub fn get_epoch_authenticator(&self) -> Option<&EpochAuthenticator> {
      self.group.as_ref().map(|group| group.epoch_authenticator())
-@@ -627,13 +788,13 @@ impl DaveSession {
+@@ -578,14 +739,16 @@ impl DaveSession {
+       return Err(ProcessWelcomeError::UnexpectedExternalSender);
+     }
+ 
+-    let group = staged_join.into_group(&self.provider)?;
+-
++    // Both groups have the same ID, and deleting one deletes all keys stored
++    // under it, so this must not wait until the new group has its own.
+     if let Some(mut pending_group) = self.group.take() {
+       pending_group
+         .delete(self.provider.storage())
+         .map_err(ProcessWelcomeError::DeletingPendingGroupFailed)?;
+     }
+ 
++    let group = staged_join.into_group(&self.provider)?;
++
+     debug!(
+       "Welcomed to group successfully, our leaf index is {:?}, our epoch is {:?}",
+       group.own_leaf_index().u32(),
+@@ -627,13 +790,13 @@ impl DaveSession {
          ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
            group.merge_staged_commit(&self.provider, *staged_commit)?;
          }
@@ -2571,7 +2627,7 @@ index bfeb1e1..9cb3a9f 100644
        Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
      }
  
-@@ -651,6 +812,7 @@ impl DaveSession {
+@@ -651,6 +814,7 @@ impl DaveSession {
    /// Get the verification code of another member of the group.
    /// This is the equivalent of `generateDisplayableCode(getPairwiseFingerprint(0, userId), 45, 5)`.
    /// See [Displayable Codes](https://daveprotocol.com/#displayable-codes) in the DAVE whitepaper.
@@ -2579,7 +2635,7 @@ index bfeb1e1..9cb3a9f 100644
    pub fn get_verification_code(&self, user_id: u64) -> Result<String, GetVerificationCodeError> {
      let fingerprints = self.get_key_fingerprint_pair(0, user_id)?;
      let output = pairwise_fingerprints_internal(fingerprints)?;
-@@ -660,6 +822,7 @@ impl DaveSession {
+@@ -660,6 +824,7 @@ impl DaveSession {
  
    /// Create a pairwise fingerprint of you and another member.
    /// See [Verification Fingerprint](https://daveprotocol.com/#verification-fingerprint) in the DAVE whitepaper.
@@ -2587,7 +2643,7 @@ index bfeb1e1..9cb3a9f 100644
    pub fn get_pairwise_fingerprint(
      &self,
      version: u16,
-@@ -720,50 +883,50 @@ impl DaveSession {
+@@ -720,50 +885,50 @@ impl DaveSession {
        group.members().count()
      );
  
@@ -2677,7 +2733,7 @@ index bfeb1e1..9cb3a9f 100644
  
      // Update privacy code
      let old_code = self.privacy_code.clone();
-@@ -773,11 +936,31 @@ impl DaveSession {
+@@ -773,11 +938,31 @@ impl DaveSession {
        debug!("New Voice Privacy Code: {:?}", self.privacy_code);
      }
  
@@ -2709,7 +2765,7 @@ index bfeb1e1..9cb3a9f 100644
    /// See [Sender Key Derivation](https://daveprotocol.com/#sender-key-derivation).
    fn get_key_ratchet(&self, user_id: u64) -> Result<HashRatchet, UpdateRatchetsError> {
      if self.status == SessionStatus::PENDING {
-@@ -796,8 +979,8 @@ impl DaveSession {
+@@ -796,8 +981,8 @@ impl DaveSession {
        )
        .map_err(UpdateRatchetsError::ExportingSecretFailed)?;
  
@@ -2720,7 +2776,7 @@ index bfeb1e1..9cb3a9f 100644
    }
  
    /// End-to-end encrypt a packet.
-@@ -807,32 +990,7 @@ impl DaveSession {
+@@ -807,32 +992,7 @@ impl DaveSession {
      codec: Codec,
      packet: &'a [u8],
    ) -> Result<Cow<'a, [u8]>, EncryptError> {
@@ -2754,7 +2810,7 @@ index bfeb1e1..9cb3a9f 100644
    }
  
    /// End-to-end encrypt an opus packet.
-@@ -842,11 +1000,10 @@ impl DaveSession {
+@@ -842,11 +1002,10 @@ impl DaveSession {
    }
  
    /// Get encryption stats.

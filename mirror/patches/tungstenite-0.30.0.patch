@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index d0bcb76..5327187 100644
+index d0bcb76..4834d61 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -11,6 +11,18 @@ index d0bcb76..5327187 100644
  authors = [
      "Alexey Galakhov",
      "Daniel Abramov",
+@@ -161,7 +161,10 @@ version = "0.10.2"
+ 
+ [dependencies.rustls]
+ version = "0.23.0"
+-features = ["std"]
++features = [
++    "aws_lc_rs",
++    "std",
++]
+ optional = true
+ default-features = false
+ 
 diff --git a/src/protocol/frame/mod.rs b/src/protocol/frame/mod.rs
 index 51cd54f..75ab7c2 100644
 --- a/src/protocol/frame/mod.rs
@@ -126,3 +138,30 @@ index 51ccf4b..c077249 100644
          let my_size = self.len();
          let portion_size = tail.as_ref().len();
          // Be careful about integer overflows here.
+diff --git a/src/tls.rs b/src/tls.rs
+index f0952aa..e2b4bac 100644
+--- a/src/tls.rs
++++ b/src/tls.rs
+@@ -70,6 +70,7 @@ mod encryption {
+ 
+     #[cfg(feature = "__rustls-tls")]
+     pub mod rustls {
++        use rustls::crypto::{aws_lc_rs, CryptoProvider};
+         use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+         use rustls_pki_types::ServerName;
+ 
+@@ -131,8 +132,13 @@ mod encryption {
+                                 root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                             }
+ 
++                            let provider = CryptoProvider::get_default()
++                                .cloned()
++                                .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
+                             Arc::new(
+-                                ClientConfig::builder()
++                                ClientConfig::builder_with_provider(provider)
++                                    .with_safe_default_protocol_versions()
++                                    .map_err(TlsError::from)?
+                                     .with_root_certificates(root_store)
+                                     .with_no_client_auth(),
+                             )

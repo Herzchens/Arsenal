@@ -182,6 +182,10 @@ Security:
 - `manager::Iter` has no lifetime. It goes over the calls there were when it was
   made, so it holds no lock while it is used.
 
+A voice gateway that leaves two heartbeats in a row without an answer is resumed
+on a new connection. The system may take a quarter of an hour to report such a
+connection, and until then changes of the encryption keys do not arrive.
+
 Also: gateway-only items are gated on `gateway`; clippy findings fixed over every
 feature set; the DCA metadata URL is the repository; redundant `homepage`
 removed, license text added.

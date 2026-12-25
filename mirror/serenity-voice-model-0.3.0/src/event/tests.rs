@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use serde_test::{Configure, Token};
 
-use super::Event;
+use super::{Event, Numbered};
 use crate::id::*;
 use crate::opcode::Opcode;
 use crate::payload::*;
@@ -97,13 +97,14 @@ fn deserialize_ready_json() {
 fn deserialize_heartbeat_json() {
     let json_data = r#"{
       "op": 3,
-      "d": 1501184119561
+      "d": { "t": 1501184119561, "seq_ack": 10 }
     }"#;
 
     let event = serde_json::from_str(json_data);
 
     let hb = Heartbeat {
         nonce: 1501184119561,
+        seq_ack: 10,
     };
 
     assert!(matches!(event, Ok(Event::Heartbeat(i)) if i == hb));
@@ -156,7 +157,7 @@ fn deserialize_speaking_json() {
 fn deserialize_heartbeat_ack_json() {
     let json_data = r#"{
       "op": 6,
-      "d": 1501184119561
+      "d": { "t": 1501184119561 }
     }"#;
 
     let event = serde_json::from_str(json_data);
@@ -175,7 +176,8 @@ fn deserialize_resume_json() {
       "d": {
         "server_id": "41771983423143937",
         "session_id": "my_session_id",
-        "token": "my_token"
+        "token": "my_token",
+        "seq_ack": 10
       }
     }"#;
 
@@ -185,6 +187,7 @@ fn deserialize_resume_json() {
         server_id: GuildId(41771983423143937),
         session_id: "my_session_id".into(),
         token: "my_token".into(),
+        seq_ack: 10,
     };
 
     assert!(matches!(event, Ok(Event::Resume(i)) if i == resume));
@@ -398,6 +401,7 @@ fn serialize_ready() {
 fn serialize_heartbeat() {
     let value: Event = Heartbeat {
         nonce: 1234567890,
+        seq_ack: -1,
     }
     .into();
 
@@ -409,7 +413,15 @@ fn serialize_heartbeat() {
         Token::Str("op"),
         Token::U8(Opcode::Heartbeat as u8),
         Token::Str("d"),
+        Token::Struct {
+            name: "Heartbeat",
+            len: 2,
+        },
+        Token::Str("t"),
         Token::U64(1234567890),
+        Token::Str("seq_ack"),
+        Token::I64(-1),
+        Token::StructEnd,
         Token::StructEnd,
     ]);
 }
@@ -505,7 +517,13 @@ fn serialize_heartbeat_ack() {
         Token::Str("op"),
         Token::U8(Opcode::HeartbeatAck as u8),
         Token::Str("d"),
+        Token::Struct {
+            name: "HeartbeatAck",
+            len: 1,
+        },
+        Token::Str("t"),
         Token::Str("1234567890"),
+        Token::StructEnd,
         Token::StructEnd,
     ]);
 }
@@ -516,6 +534,7 @@ fn serialize_resume() {
         server_id: GuildId(1),
         session_id: "sess_sess_sess_sess".into(),
         token: "my_token".into(),
+        seq_ack: 7,
     }
     .into();
 
@@ -529,7 +548,7 @@ fn serialize_resume() {
         Token::Str("d"),
         Token::Struct {
             name: "Resume",
-            len: 3,
+            len: 4,
         },
         Token::Str("server_id"),
         Token::NewtypeStruct {
@@ -540,9 +559,36 @@ fn serialize_resume() {
         Token::Str("sess_sess_sess_sess"),
         Token::Str("token"),
         Token::Str("my_token"),
+        Token::Str("seq_ack"),
+        Token::I64(7),
         Token::StructEnd,
         Token::StructEnd,
     ]);
+}
+
+#[test]
+fn a_number_is_read_wherever_it_stands() {
+    let payload = r#""d":{"speaking":0,"delay":0,"ssrc":110}"#;
+    for text in [
+        format!(r#"{{"op":5,{payload},"seq":10}}"#),
+        format!(r#"{{"seq":10,{payload},"op":5}}"#),
+    ] {
+        let read = Numbered::from_json(&text).unwrap();
+        assert_eq!(read.seq, Some(10));
+        assert!(matches!(read.event, Ok(Event::Speaking(Speaking { ssrc: 110, .. }))));
+        assert!(matches!(serde_json::from_str(&text), Ok(Event::Speaking(_))));
+    }
+}
+
+#[test]
+fn a_message_nobody_understands_still_counts() {
+    let read = Numbered::from_json(r#"{"op":99,"d":{},"seq":11}"#).unwrap();
+    assert_eq!(read.seq, Some(11));
+    assert!(read.event.is_err());
+
+    let plain = Numbered::from_json(r#"{"op":9,"d":null}"#).unwrap();
+    assert_eq!(plain.seq, None);
+    assert!(matches!(plain.event, Ok(Event::Resumed)));
 }
 
 #[test]

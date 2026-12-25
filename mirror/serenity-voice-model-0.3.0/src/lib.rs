@@ -17,7 +17,7 @@ pub use num_traits::FromPrimitive;
 
 pub use self::binary::{BinaryError, deserialize_binary_event, serialize_binary_event};
 pub use self::close_code::CloseCode;
-pub use self::event::Event;
+pub use self::event::{Event, Numbered};
 pub use self::opcode::Opcode;
 pub use self::protocol_data::ProtocolData;
 pub use self::speaking_state::SpeakingState;

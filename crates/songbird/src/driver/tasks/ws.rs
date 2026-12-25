@@ -289,7 +289,10 @@ impl AuxNetwork {
 
         if !self.dont_send {
             self.ws_client
-                .send_json(&GatewayEvent::from(Heartbeat { nonce }))
+                .send_json(&GatewayEvent::from(Heartbeat {
+                    nonce,
+                    seq_ack: self.ws_client.last_seq(),
+                }))
                 .await?;
         }
 

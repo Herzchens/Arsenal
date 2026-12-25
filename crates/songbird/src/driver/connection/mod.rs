@@ -18,7 +18,7 @@ use crate::{
         Event as GatewayEvent,
         ProtocolData,
     },
-    ws::WsStream,
+    ws::{LastSeq, WsStream},
     ConnectionInfo,
 };
 use discortp::discord::{IpDiscoveryPacket, IpDiscoveryType, MutableIpDiscoveryPacket};
@@ -36,6 +36,7 @@ pub(crate) struct Connection {
     pub(crate) info: ConnectionInfo,
     pub(crate) ssrc: u32,
     pub(crate) ws: Sender<WsMessage>,
+    last_seq: LastSeq,
 }
 
 impl Connection {
@@ -62,7 +63,8 @@ impl Connection {
     ) -> Result<Connection> {
         let url = generate_url(&info.endpoint)?;
 
-        let mut client = WsStream::connect(url).await?;
+        let last_seq = LastSeq::none();
+        let mut client = WsStream::connect(url, last_seq.clone()).await?;
         let (ws_msg_tx, ws_msg_rx) = flume::unbounded();
 
         let mut hello = None;
@@ -278,6 +280,7 @@ impl Connection {
             info,
             ssrc,
             ws: ws_msg_tx,
+            last_seq,
         })
     }
 
@@ -297,13 +300,14 @@ impl Connection {
 
         // Thread may have died, we want to send to prompt a clean exit
         // (if at all possible) and then proceed as normal.
-        let mut client = WsStream::connect(url).await?;
+        let mut client = WsStream::connect(url, self.last_seq.clone()).await?;
 
         client
             .send_json(&GatewayEvent::from(Resume {
                 server_id: self.info.guild_id.into(),
                 session_id: self.info.session_id.clone(),
                 token: self.info.token.clone(),
+                seq_ack: self.last_seq.get(),
             }))
             .await?;
 

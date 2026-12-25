@@ -351,6 +351,17 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   do, took the start of the cluster for zero and went on to the next one, up to
   five seconds too far.
 
+### serenity-voice-model 0.3.0
+
+ISC. [Upstream](https://github.com/serenity-rs/serenity).
+
+- Version 8 of the voice gateway instead of 4. Messages carry numbers, and after
+  a resume the server sends again those that were missed. Before, a change of
+  the DAVE group during a break was lost, and listeners could not decrypt what
+  followed until the group changed again.
+- A message is read whatever the order of its fields, and an unknown one still
+  counts as received.
+
 ### tokio-tungstenite 0.30.0
 
 MIT. [Upstream](https://github.com/snapview/tokio-tungstenite).

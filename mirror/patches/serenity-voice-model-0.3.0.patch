@@ -1,0 +1,611 @@
+diff --git a/src/binary.rs b/src/binary.rs
+index 5ddadc5..a1e54c3 100644
+--- a/src/binary.rs
++++ b/src/binary.rs
+@@ -5,6 +5,7 @@
+ //! - Server-to-client (25, 27, 29, 30): `[sequence_number: u16][opcode: u8][payload]`
+ //! - Client-to-server (26, 28): `[opcode: u8][payload]`
+ 
++use crate::event::Numbered;
+ use crate::opcode::Opcode;
+ use crate::payload::*;
+ 
+@@ -43,24 +44,17 @@ fn read_u16(data: &[u8]) -> Result<u16, BinaryError> {
+ }
+ 
+ /// Deserialize a binary message from Discord (opcodes 25, 27, 29, 30)
+-pub fn deserialize_binary_event(data: &[u8]) -> Result<crate::Event, BinaryError> {
+-    // TODO: When upgrading to voice v8, the minimum size will be 3 bytes
+-    // (sequence number: u16, opcode: u8). The length checks and indexes below
+-    // will also need to be updated accordingly.
+-    if data.len() < 1 {
+-        return Err(BinaryError::InsufficientData);
+-    }
+-
+-    let opcode = data[0];
++pub fn deserialize_binary_event(data: &[u8]) -> Result<Numbered<BinaryError>, BinaryError> {
++    let seq = read_u16(data)?;
++    Ok(Numbered {
++        seq: Some(seq.into()),
++        event: read_event(&data[2..]),
++    })
++}
+ 
+-    // Log raw binary data for debugging (first 16 bytes)
+-    #[cfg(debug_assertions)]
+-    eprintln!(
+-        "[DAVE Binary] Received {} bytes: opcode={}, data={:02X?}",
+-        data.len(),
+-        opcode,
+-        &data[..data.len().min(16)]
+-    );
++/// Reads what follows the sequence number.
++fn read_event(data: &[u8]) -> Result<crate::Event, BinaryError> {
++    let opcode = *data.first().ok_or(BinaryError::InsufficientData)?;
+ 
+     match opcode {
+         25 => {
+@@ -110,17 +104,7 @@ pub fn deserialize_binary_event(data: &[u8]) -> Result<crate::Event, BinaryError
+                 welcome,
+             }))
+         },
+-        // Unknown opcodes: Log and skip (might be new Discord protocol extensions)
+-        other => {
+-            #[cfg(debug_assertions)]
+-            eprintln!(
+-                "[DAVE Binary] Skipping unknown opcode {}: {:02X?}",
+-                other,
+-                &data[..data.len().min(32)]
+-            );
+-
+-            Err(BinaryError::InvalidOpcode(other))
+-        },
++        other => Err(BinaryError::InvalidOpcode(other)),
+     }
+ }
+ 
+@@ -159,12 +143,14 @@ mod tests {
+     #[test]
+     fn test_deserialize_external_sender() {
+         let data = vec![
++            0x01, 0x02, // sequence number
+             25,   // opcode = 25
+             0xDE, 0xAD, 0xBE, 0xEF, // external_sender data
+         ];
+ 
+-        let event = deserialize_binary_event(&data).unwrap();
+-        match event {
++        let read = deserialize_binary_event(&data).unwrap();
++        assert_eq!(read.seq, Some(0x0102));
++        match read.event.unwrap() {
+             crate::Event::DaveMlsExternalSender(payload) => {
+                 assert_eq!(payload.external_sender, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+             },
+@@ -175,13 +161,15 @@ mod tests {
+     #[test]
+     fn test_deserialize_proposals() {
+         let data = vec![
++            0, 3,    // sequence number
+             27,   // opcode = 27
+             0,    // operation_type = Append
+             0xCA, 0xFE, // proposals data
+         ];
+ 
+-        let event = deserialize_binary_event(&data).unwrap();
+-        match event {
++        let read = deserialize_binary_event(&data).unwrap();
++        assert_eq!(read.seq, Some(3));
++        match read.event.unwrap() {
+             crate::Event::DaveMlsProposals(payload) => {
+                 assert!(matches!(payload.operation_type, DaveMlsProposalsOperationType::Append));
+                 assert_eq!(payload.proposals, vec![0xCA, 0xFE]);
+@@ -190,6 +178,15 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn an_unknown_opcode_still_counts() {
++        let read = deserialize_binary_event(&[0, 4, 200, 1]).unwrap();
++        assert_eq!(read.seq, Some(4));
++        assert!(matches!(read.event, Err(BinaryError::InvalidOpcode(200))));
++        assert!(deserialize_binary_event(&[0]).is_err());
++        assert!(deserialize_binary_event(&[0, 5]).unwrap().event.is_err());
++    }
++
+     #[test]
+     fn test_serialize_key_package() {
+         let event = crate::Event::DaveMlsKeyPackage(DaveMlsKeyPackage {
+diff --git a/src/constants.rs b/src/constants.rs
+index 0a9e1da..d04f4fa 100644
+--- a/src/constants.rs
++++ b/src/constants.rs
+@@ -1,5 +1,5 @@
+ //! A set of constants used by the library.
+ 
+ /// Gateway version of the Voice API which this library encodes.
+-pub const GATEWAY_VERSION: u8 = 4;
++pub const GATEWAY_VERSION: u8 = 8;
+ pub const MAX_DAVE_PROTOCOL_VERSION: u16 = 1;
+diff --git a/src/event/mod.rs b/src/event/mod.rs
+index b25e9e9..b20fef8 100644
+--- a/src/event/mod.rs
++++ b/src/event/mod.rs
+@@ -3,7 +3,7 @@ mod from;
+ mod tests;
+ 
+ use serde::de::value::U8Deserializer;
+-use serde::de::{Deserializer, Error as DeError, IntoDeserializer, MapAccess, Unexpected, Visitor};
++use serde::de::{Deserializer, Error as DeError, IntoDeserializer, Unexpected};
+ use serde::ser::{SerializeStruct, Serializer};
+ use serde::{Deserialize, Serialize};
+ use serde_json::value::RawValue;
+@@ -163,182 +163,90 @@ impl Serialize for Event {
+     }
+ }
+ 
+-struct EventVisitor;
+-
+-impl<'de> Visitor<'de> for EventVisitor {
+-    type Value = Event;
+-
+-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+-        formatter.write_str("a map with at least two keys ('d', 'op')")
+-    }
+-
+-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+-    where
+-        A: MapAccess<'de>,
+-    {
+-        let mut d = None;
+-        let mut op = None;
++/// A message as it is on the wire.
++#[derive(Deserialize)]
++struct Frame<'a> {
++    op: u8,
++    #[serde(borrow)]
++    d: &'a RawValue,
++    seq: Option<i64>,
++}
+ 
+-        loop {
+-            match map.next_key::<&str>()? {
+-                Some("op") => {
+-                    let raw = map.next_value::<u8>()?;
+-                    let des: U8Deserializer<A::Error> = raw.into_deserializer();
+-                    let valid_op = Opcode::deserialize(des).map_err(|_| {
+-                        DeError::invalid_value(
+-                            Unexpected::Unsigned(raw.into()),
+-                            &"opcode in [0--20] + [21--31]",
+-                        )
+-                    })?;
+-                    op = Some(valid_op);
+-                },
+-                // Idea: Op comes first, but missing it is not failure.
+-                // So, if order correct then we don't need to pass the RawValue back out.
+-                Some("d") => match op {
+-                    Some(Opcode::Identify) => return Ok(map.next_value::<Identify>()?.into()),
+-                    Some(Opcode::SelectProtocol) => {
+-                        return Ok(map.next_value::<SelectProtocol>()?.into());
+-                    },
+-                    Some(Opcode::Ready) => return Ok(map.next_value::<Ready>()?.into()),
+-                    Some(Opcode::Heartbeat) => return Ok(map.next_value::<Heartbeat>()?.into()),
+-                    Some(Opcode::HeartbeatAck) => {
+-                        return Ok(map.next_value::<HeartbeatAck>()?.into());
+-                    },
+-                    Some(Opcode::SessionDescription) => {
+-                        return Ok(map.next_value::<SessionDescription>()?.into());
+-                    },
+-                    Some(Opcode::Speaking) => return Ok(map.next_value::<Speaking>()?.into()),
+-                    Some(Opcode::Resume) => return Ok(map.next_value::<Resume>()?.into()),
+-                    Some(Opcode::Hello) => return Ok(map.next_value::<Hello>()?.into()),
+-                    Some(Opcode::Resumed) => {
+-                        let _ = map.next_value::<Option<()>>()?;
+-                        return Ok(Event::Resumed);
+-                    },
+-                    Some(Opcode::Video) => {
+-                        return Ok(map.next_value::<Video>()?.into());
+-                    },
+-                    Some(Opcode::ClientsConnect) => {
+-                        return Ok(map.next_value::<ClientsConnect>()?.into());
+-                    },
+-                    Some(Opcode::ClientConnect) => {
+-                        return Ok(map.next_value::<ClientConnect>()?.into());
+-                    },
+-                    Some(Opcode::ClientDisconnect) => {
+-                        return Ok(map.next_value::<ClientDisconnect>()?.into());
+-                    },
+-                    Some(Opcode::MediaSinkWants) => {
+-                        return Ok(map.next_value::<MediaSinkWants>()?.into());
+-                    },
+-                    Some(Opcode::VoiceBackendVersion) => {
+-                        return Ok(map.next_value::<VoiceBackendVersion>()?.into());
+-                    },
+-                    Some(Opcode::ChannelOptionsUpdate) => {
+-                        return Ok(map.next_value::<ChannelOptionsUpdate>()?.into());
+-                    },
+-                    Some(Opcode::Flags) => {
+-                        return Ok(map.next_value::<Flags>()?.into());
+-                    },
+-                    Some(Opcode::Platform) => {
+-                        return Ok(map.next_value::<Platform>()?.into());
+-                    },
+-                    Some(Opcode::DaveTransitionReady) => {
+-                        return Ok(map.next_value::<DaveTransitionReady>()?.into());
+-                    },
+-                    Some(Opcode::DavePrepareEpoch) => {
+-                        return Ok(map.next_value::<DavePrepareEpoch>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsExternalSender) => {
+-                        return Ok(map.next_value::<DaveMlsExternalSender>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsKeyPackage) => {
+-                        return Ok(map.next_value::<DaveMlsKeyPackage>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsProposals) => {
+-                        return Ok(map.next_value::<DaveMlsProposals>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsCommitWelcome) => {
+-                        return Ok(map.next_value::<DaveMlsCommitWelcome>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsWelcome) => {
+-                        return Ok(map.next_value::<DaveMlsWelcome>()?.into());
+-                    },
+-                    Some(Opcode::DavePrepareTransition) => {
+-                        return Ok(map.next_value::<DavePrepareTransition>()?.into());
+-                    },
+-                    Some(Opcode::DaveExecuteTransition) => {
+-                        return Ok(map.next_value::<DaveExecuteTransition>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsAnnounceCommitTransition) => {
+-                        return Ok(map.next_value::<DaveMlsAnnounceCommitTransition>()?.into());
+-                    },
+-                    Some(Opcode::DaveMlsInvalidCommitWelcome) => {
+-                        return Ok(map.next_value::<DaveMlsInvalidCommitWelcome>()?.into());
+-                    },
+-                    None => {
+-                        d = Some(map.next_value::<&RawValue>()?);
+-                    },
+-                },
+-                Some(_) => {},
+-                None =>
+-                    if d.is_none() {
+-                        return Err(DeError::missing_field("d"));
+-                    } else if op.is_none() {
+-                        return Err(DeError::missing_field("op"));
+-                    },
+-            }
++impl Frame<'_> {
++    fn event(&self) -> Result<Event, serde_json::Error> {
++        let raw: U8Deserializer<serde_json::Error> = self.op.into_deserializer();
++        let op = Opcode::deserialize(raw).map_err(|_| {
++            DeError::invalid_value(
++                Unexpected::Unsigned(self.op.into()),
++                &"opcode in [0--20] + [21--31]",
++            )
++        })?;
++        let d = self.d.get();
+ 
+-            if d.is_some() && op.is_some() {
+-                break;
+-            }
++        match op {
++        Opcode::Identify => serde_json::from_str::<Identify>(d).map(Into::into),
++        Opcode::SelectProtocol => serde_json::from_str::<SelectProtocol>(d).map(Into::into),
++        Opcode::Ready => serde_json::from_str::<Ready>(d).map(Into::into),
++        Opcode::Heartbeat => serde_json::from_str::<Heartbeat>(d).map(Into::into),
++        Opcode::HeartbeatAck => serde_json::from_str::<HeartbeatAck>(d).map(Into::into),
++        Opcode::SessionDescription =>
++            serde_json::from_str::<SessionDescription>(d).map(Into::into),
++        Opcode::Speaking => serde_json::from_str::<Speaking>(d).map(Into::into),
++        Opcode::Resume => serde_json::from_str::<Resume>(d).map(Into::into),
++        Opcode::Hello => serde_json::from_str::<Hello>(d).map(Into::into),
++        Opcode::Resumed => Ok(Event::Resumed),
++        Opcode::Video => serde_json::from_str::<Video>(d).map(Into::into),
++        Opcode::ClientsConnect => serde_json::from_str::<ClientsConnect>(d).map(Into::into),
++        Opcode::ClientConnect => serde_json::from_str::<ClientConnect>(d).map(Into::into),
++        Opcode::ClientDisconnect => serde_json::from_str::<ClientDisconnect>(d).map(Into::into),
++        Opcode::MediaSinkWants => serde_json::from_str::<MediaSinkWants>(d).map(Into::into),
++        Opcode::VoiceBackendVersion =>
++            serde_json::from_str::<VoiceBackendVersion>(d).map(Into::into),
++        Opcode::ChannelOptionsUpdate =>
++            serde_json::from_str::<ChannelOptionsUpdate>(d).map(Into::into),
++        Opcode::Flags => serde_json::from_str::<Flags>(d).map(Into::into),
++        Opcode::Platform => serde_json::from_str::<Platform>(d).map(Into::into),
++        Opcode::DaveTransitionReady =>
++            serde_json::from_str::<DaveTransitionReady>(d).map(Into::into),
++        Opcode::DavePrepareEpoch => serde_json::from_str::<DavePrepareEpoch>(d).map(Into::into),
++        Opcode::DaveMlsExternalSender =>
++            serde_json::from_str::<DaveMlsExternalSender>(d).map(Into::into),
++        Opcode::DaveMlsKeyPackage =>
++            serde_json::from_str::<DaveMlsKeyPackage>(d).map(Into::into),
++        Opcode::DaveMlsProposals => serde_json::from_str::<DaveMlsProposals>(d).map(Into::into),
++        Opcode::DaveMlsCommitWelcome =>
++            serde_json::from_str::<DaveMlsCommitWelcome>(d).map(Into::into),
++        Opcode::DaveMlsWelcome => serde_json::from_str::<DaveMlsWelcome>(d).map(Into::into),
++        Opcode::DavePrepareTransition =>
++            serde_json::from_str::<DavePrepareTransition>(d).map(Into::into),
++        Opcode::DaveExecuteTransition =>
++            serde_json::from_str::<DaveExecuteTransition>(d).map(Into::into),
++        Opcode::DaveMlsAnnounceCommitTransition =>
++            serde_json::from_str::<DaveMlsAnnounceCommitTransition>(d).map(Into::into),
++        Opcode::DaveMlsInvalidCommitWelcome =>
++            serde_json::from_str::<DaveMlsInvalidCommitWelcome>(d).map(Into::into),
+         }
++    }
++}
+ 
+-        let d = d.expect("Struct body known to exist if loop has been escaped.").get();
+-        let op = op.expect("Struct variant known to exist if loop has been escaped.");
++/// A message from the server and the number it has, if it has one.
++///
++/// The number counts even if the message is not understood: the client reports
++/// the last one it received, and the server drops what came before.
++#[derive(Debug)]
++pub struct Numbered<E> {
++    pub seq: Option<i64>,
++    pub event: Result<Event, E>,
++}
+ 
+-        (match op {
+-            Opcode::Identify => serde_json::from_str::<Identify>(d).map(Into::into),
+-            Opcode::SelectProtocol => serde_json::from_str::<SelectProtocol>(d).map(Into::into),
+-            Opcode::Ready => serde_json::from_str::<Ready>(d).map(Into::into),
+-            Opcode::Heartbeat => serde_json::from_str::<Heartbeat>(d).map(Into::into),
+-            Opcode::HeartbeatAck => serde_json::from_str::<HeartbeatAck>(d).map(Into::into),
+-            Opcode::SessionDescription =>
+-                serde_json::from_str::<SessionDescription>(d).map(Into::into),
+-            Opcode::Speaking => serde_json::from_str::<Speaking>(d).map(Into::into),
+-            Opcode::Resume => serde_json::from_str::<Resume>(d).map(Into::into),
+-            Opcode::Hello => serde_json::from_str::<Hello>(d).map(Into::into),
+-            Opcode::Resumed => Ok(Event::Resumed),
+-            Opcode::Video => serde_json::from_str::<Video>(d).map(Into::into),
+-            Opcode::ClientsConnect => serde_json::from_str::<ClientsConnect>(d).map(Into::into),
+-            Opcode::ClientConnect => serde_json::from_str::<ClientConnect>(d).map(Into::into),
+-            Opcode::ClientDisconnect => serde_json::from_str::<ClientDisconnect>(d).map(Into::into),
+-            Opcode::MediaSinkWants => serde_json::from_str::<MediaSinkWants>(d).map(Into::into),
+-            Opcode::VoiceBackendVersion =>
+-                serde_json::from_str::<VoiceBackendVersion>(d).map(Into::into),
+-            Opcode::ChannelOptionsUpdate =>
+-                serde_json::from_str::<ChannelOptionsUpdate>(d).map(Into::into),
+-            Opcode::Flags => serde_json::from_str::<Flags>(d).map(Into::into),
+-            Opcode::Platform => serde_json::from_str::<Platform>(d).map(Into::into),
+-            Opcode::DaveTransitionReady =>
+-                serde_json::from_str::<DaveTransitionReady>(d).map(Into::into),
+-            Opcode::DavePrepareEpoch => serde_json::from_str::<DavePrepareEpoch>(d).map(Into::into),
+-            Opcode::DaveMlsExternalSender =>
+-                serde_json::from_str::<DaveMlsExternalSender>(d).map(Into::into),
+-            Opcode::DaveMlsKeyPackage =>
+-                serde_json::from_str::<DaveMlsKeyPackage>(d).map(Into::into),
+-            Opcode::DaveMlsProposals => serde_json::from_str::<DaveMlsProposals>(d).map(Into::into),
+-            Opcode::DaveMlsCommitWelcome =>
+-                serde_json::from_str::<DaveMlsCommitWelcome>(d).map(Into::into),
+-            Opcode::DaveMlsWelcome => serde_json::from_str::<DaveMlsWelcome>(d).map(Into::into),
+-            Opcode::DavePrepareTransition =>
+-                serde_json::from_str::<DavePrepareTransition>(d).map(Into::into),
+-            Opcode::DaveExecuteTransition =>
+-                serde_json::from_str::<DaveExecuteTransition>(d).map(Into::into),
+-            Opcode::DaveMlsAnnounceCommitTransition =>
+-                serde_json::from_str::<DaveMlsAnnounceCommitTransition>(d).map(Into::into),
+-            Opcode::DaveMlsInvalidCommitWelcome =>
+-                serde_json::from_str::<DaveMlsInvalidCommitWelcome>(d).map(Into::into),
++impl Numbered<serde_json::Error> {
++    /// Reads a text message. Fails if it is no message of the gateway at all.
++    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
++        let frame: Frame<'_> = serde_json::from_str(text)?;
++        Ok(Self {
++            seq: frame.seq,
++            event: frame.event(),
+         })
+-        .map_err(DeError::custom)
+     }
+ }
+ 
+@@ -347,6 +255,6 @@ impl<'de> Deserialize<'de> for Event {
+     where
+         D: Deserializer<'de>,
+     {
+-        deserializer.deserialize_map(EventVisitor)
++        Frame::deserialize(deserializer)?.event().map_err(DeError::custom)
+     }
+ }
+diff --git a/src/event/tests.rs b/src/event/tests.rs
+index 6f07fce..364c42c 100644
+--- a/src/event/tests.rs
++++ b/src/event/tests.rs
+@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
+ 
+ use serde_test::{Configure, Token};
+ 
+-use super::Event;
++use super::{Event, Numbered};
+ use crate::id::*;
+ use crate::opcode::Opcode;
+ use crate::payload::*;
+@@ -97,13 +97,14 @@ fn deserialize_ready_json() {
+ fn deserialize_heartbeat_json() {
+     let json_data = r#"{
+       "op": 3,
+-      "d": 1501184119561
++      "d": { "t": 1501184119561, "seq_ack": 10 }
+     }"#;
+ 
+     let event = serde_json::from_str(json_data);
+ 
+     let hb = Heartbeat {
+         nonce: 1501184119561,
++        seq_ack: 10,
+     };
+ 
+     assert!(matches!(event, Ok(Event::Heartbeat(i)) if i == hb));
+@@ -156,7 +157,7 @@ fn deserialize_speaking_json() {
+ fn deserialize_heartbeat_ack_json() {
+     let json_data = r#"{
+       "op": 6,
+-      "d": 1501184119561
++      "d": { "t": 1501184119561 }
+     }"#;
+ 
+     let event = serde_json::from_str(json_data);
+@@ -175,7 +176,8 @@ fn deserialize_resume_json() {
+       "d": {
+         "server_id": "41771983423143937",
+         "session_id": "my_session_id",
+-        "token": "my_token"
++        "token": "my_token",
++        "seq_ack": 10
+       }
+     }"#;
+ 
+@@ -185,6 +187,7 @@ fn deserialize_resume_json() {
+         server_id: GuildId(41771983423143937),
+         session_id: "my_session_id".into(),
+         token: "my_token".into(),
++        seq_ack: 10,
+     };
+ 
+     assert!(matches!(event, Ok(Event::Resume(i)) if i == resume));
+@@ -398,6 +401,7 @@ fn serialize_ready() {
+ fn serialize_heartbeat() {
+     let value: Event = Heartbeat {
+         nonce: 1234567890,
++        seq_ack: -1,
+     }
+     .into();
+ 
+@@ -409,7 +413,15 @@ fn serialize_heartbeat() {
+         Token::Str("op"),
+         Token::U8(Opcode::Heartbeat as u8),
+         Token::Str("d"),
++        Token::Struct {
++            name: "Heartbeat",
++            len: 2,
++        },
++        Token::Str("t"),
+         Token::U64(1234567890),
++        Token::Str("seq_ack"),
++        Token::I64(-1),
++        Token::StructEnd,
+         Token::StructEnd,
+     ]);
+ }
+@@ -505,8 +517,14 @@ fn serialize_heartbeat_ack() {
+         Token::Str("op"),
+         Token::U8(Opcode::HeartbeatAck as u8),
+         Token::Str("d"),
++        Token::Struct {
++            name: "HeartbeatAck",
++            len: 1,
++        },
++        Token::Str("t"),
+         Token::Str("1234567890"),
+         Token::StructEnd,
++        Token::StructEnd,
+     ]);
+ }
+ 
+@@ -516,6 +534,7 @@ fn serialize_resume() {
+         server_id: GuildId(1),
+         session_id: "sess_sess_sess_sess".into(),
+         token: "my_token".into(),
++        seq_ack: 7,
+     }
+     .into();
+ 
+@@ -529,7 +548,7 @@ fn serialize_resume() {
+         Token::Str("d"),
+         Token::Struct {
+             name: "Resume",
+-            len: 3,
++            len: 4,
+         },
+         Token::Str("server_id"),
+         Token::NewtypeStruct {
+@@ -540,11 +559,38 @@ fn serialize_resume() {
+         Token::Str("sess_sess_sess_sess"),
+         Token::Str("token"),
+         Token::Str("my_token"),
++        Token::Str("seq_ack"),
++        Token::I64(7),
+         Token::StructEnd,
+         Token::StructEnd,
+     ]);
+ }
+ 
++#[test]
++fn a_number_is_read_wherever_it_stands() {
++    let payload = r#""d":{"speaking":0,"delay":0,"ssrc":110}"#;
++    for text in [
++        format!(r#"{{"op":5,{payload},"seq":10}}"#),
++        format!(r#"{{"seq":10,{payload},"op":5}}"#),
++    ] {
++        let read = Numbered::from_json(&text).unwrap();
++        assert_eq!(read.seq, Some(10));
++        assert!(matches!(read.event, Ok(Event::Speaking(Speaking { ssrc: 110, .. }))));
++        assert!(matches!(serde_json::from_str(&text), Ok(Event::Speaking(_))));
++    }
++}
++
++#[test]
++fn a_message_nobody_understands_still_counts() {
++    let read = Numbered::from_json(r#"{"op":99,"d":{},"seq":11}"#).unwrap();
++    assert_eq!(read.seq, Some(11));
++    assert!(read.event.is_err());
++
++    let plain = Numbered::from_json(r#"{"op":9,"d":null}"#).unwrap();
++    assert_eq!(plain.seq, None);
++    assert!(matches!(plain.event, Ok(Event::Resumed)));
++}
++
+ #[test]
+ fn serialize_hello() {
+     let value: Event = Hello {
+diff --git a/src/lib.rs b/src/lib.rs
+index 028caee..9894abe 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -17,7 +17,7 @@ pub use num_traits::FromPrimitive;
+ 
+ pub use self::binary::{BinaryError, deserialize_binary_event, serialize_binary_event};
+ pub use self::close_code::CloseCode;
+-pub use self::event::Event;
++pub use self::event::{Event, Numbered};
+ pub use self::opcode::Opcode;
+ pub use self::protocol_data::ProtocolData;
+ pub use self::speaking_state::SpeakingState;
+diff --git a/src/payload.rs b/src/payload.rs
+index 085a46a..0ddea60 100644
+--- a/src/payload.rs
++++ b/src/payload.rs
+@@ -99,18 +99,19 @@ pub struct Platform {
+ 
+ /// Used to keep the websocket connection alive.
+ #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+-#[serde(transparent)]
+ pub struct Heartbeat {
+     /// Random number generated by the client, to be mirrored by the server.
++    #[serde(rename = "t")]
+     pub nonce: u64,
++    /// Number of the last numbered message received, or -1 if there was none.
++    pub seq_ack: i64,
+ }
+ 
+ /// Heartbeat ACK, received by the client to show the server's receipt of a heartbeat.
+ #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+-#[serde(transparent)]
+ pub struct HeartbeatAck {
+     /// Random 64-bit number previously generated by the client, mirrored by the server.
+-    #[serde(with = "json_safe_u64")]
++    #[serde(rename = "t", with = "json_safe_u64")]
+     pub nonce: u64,
+ }
+ 
+@@ -166,6 +167,9 @@ pub struct Resume {
+     /// Authentication token received from Discord's main gateway as part of a
+     /// `"VOICE_SERVER_UPDATE"` message.
+     pub token: String,
++    /// Number of the last numbered message received, or -1 if there was none.
++    /// The server sends again what came after it.
++    pub seq_ack: i64,
+ }
+ 
+ /// Used to select the voice protocol and encryption mechanism.

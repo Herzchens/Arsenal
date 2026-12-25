@@ -3,7 +3,7 @@ mod from;
 mod tests;
 
 use serde::de::value::U8Deserializer;
-use serde::de::{Deserializer, Error as DeError, IntoDeserializer, MapAccess, Unexpected, Visitor};
+use serde::de::{Deserializer, Error as DeError, IntoDeserializer, Unexpected};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -163,182 +163,90 @@ impl Serialize for Event {
     }
 }
 
-struct EventVisitor;
+/// A message as it is on the wire.
+#[derive(Deserialize)]
+struct Frame<'a> {
+    op: u8,
+    #[serde(borrow)]
+    d: &'a RawValue,
+    seq: Option<i64>,
+}
 
-impl<'de> Visitor<'de> for EventVisitor {
-    type Value = Event;
+impl Frame<'_> {
+    fn event(&self) -> Result<Event, serde_json::Error> {
+        let raw: U8Deserializer<serde_json::Error> = self.op.into_deserializer();
+        let op = Opcode::deserialize(raw).map_err(|_| {
+            DeError::invalid_value(
+                Unexpected::Unsigned(self.op.into()),
+                &"opcode in [0--20] + [21--31]",
+            )
+        })?;
+        let d = self.d.get();
 
-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a map with at least two keys ('d', 'op')")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut d = None;
-        let mut op = None;
-
-        loop {
-            match map.next_key::<&str>()? {
-                Some("op") => {
-                    let raw = map.next_value::<u8>()?;
-                    let des: U8Deserializer<A::Error> = raw.into_deserializer();
-                    let valid_op = Opcode::deserialize(des).map_err(|_| {
-                        DeError::invalid_value(
-                            Unexpected::Unsigned(raw.into()),
-                            &"opcode in [0--20] + [21--31]",
-                        )
-                    })?;
-                    op = Some(valid_op);
-                },
-                // Idea: Op comes first, but missing it is not failure.
-                // So, if order correct then we don't need to pass the RawValue back out.
-                Some("d") => match op {
-                    Some(Opcode::Identify) => return Ok(map.next_value::<Identify>()?.into()),
-                    Some(Opcode::SelectProtocol) => {
-                        return Ok(map.next_value::<SelectProtocol>()?.into());
-                    },
-                    Some(Opcode::Ready) => return Ok(map.next_value::<Ready>()?.into()),
-                    Some(Opcode::Heartbeat) => return Ok(map.next_value::<Heartbeat>()?.into()),
-                    Some(Opcode::HeartbeatAck) => {
-                        return Ok(map.next_value::<HeartbeatAck>()?.into());
-                    },
-                    Some(Opcode::SessionDescription) => {
-                        return Ok(map.next_value::<SessionDescription>()?.into());
-                    },
-                    Some(Opcode::Speaking) => return Ok(map.next_value::<Speaking>()?.into()),
-                    Some(Opcode::Resume) => return Ok(map.next_value::<Resume>()?.into()),
-                    Some(Opcode::Hello) => return Ok(map.next_value::<Hello>()?.into()),
-                    Some(Opcode::Resumed) => {
-                        let _ = map.next_value::<Option<()>>()?;
-                        return Ok(Event::Resumed);
-                    },
-                    Some(Opcode::Video) => {
-                        return Ok(map.next_value::<Video>()?.into());
-                    },
-                    Some(Opcode::ClientsConnect) => {
-                        return Ok(map.next_value::<ClientsConnect>()?.into());
-                    },
-                    Some(Opcode::ClientConnect) => {
-                        return Ok(map.next_value::<ClientConnect>()?.into());
-                    },
-                    Some(Opcode::ClientDisconnect) => {
-                        return Ok(map.next_value::<ClientDisconnect>()?.into());
-                    },
-                    Some(Opcode::MediaSinkWants) => {
-                        return Ok(map.next_value::<MediaSinkWants>()?.into());
-                    },
-                    Some(Opcode::VoiceBackendVersion) => {
-                        return Ok(map.next_value::<VoiceBackendVersion>()?.into());
-                    },
-                    Some(Opcode::ChannelOptionsUpdate) => {
-                        return Ok(map.next_value::<ChannelOptionsUpdate>()?.into());
-                    },
-                    Some(Opcode::Flags) => {
-                        return Ok(map.next_value::<Flags>()?.into());
-                    },
-                    Some(Opcode::Platform) => {
-                        return Ok(map.next_value::<Platform>()?.into());
-                    },
-                    Some(Opcode::DaveTransitionReady) => {
-                        return Ok(map.next_value::<DaveTransitionReady>()?.into());
-                    },
-                    Some(Opcode::DavePrepareEpoch) => {
-                        return Ok(map.next_value::<DavePrepareEpoch>()?.into());
-                    },
-                    Some(Opcode::DaveMlsExternalSender) => {
-                        return Ok(map.next_value::<DaveMlsExternalSender>()?.into());
-                    },
-                    Some(Opcode::DaveMlsKeyPackage) => {
-                        return Ok(map.next_value::<DaveMlsKeyPackage>()?.into());
-                    },
-                    Some(Opcode::DaveMlsProposals) => {
-                        return Ok(map.next_value::<DaveMlsProposals>()?.into());
-                    },
-                    Some(Opcode::DaveMlsCommitWelcome) => {
-                        return Ok(map.next_value::<DaveMlsCommitWelcome>()?.into());
-                    },
-                    Some(Opcode::DaveMlsWelcome) => {
-                        return Ok(map.next_value::<DaveMlsWelcome>()?.into());
-                    },
-                    Some(Opcode::DavePrepareTransition) => {
-                        return Ok(map.next_value::<DavePrepareTransition>()?.into());
-                    },
-                    Some(Opcode::DaveExecuteTransition) => {
-                        return Ok(map.next_value::<DaveExecuteTransition>()?.into());
-                    },
-                    Some(Opcode::DaveMlsAnnounceCommitTransition) => {
-                        return Ok(map.next_value::<DaveMlsAnnounceCommitTransition>()?.into());
-                    },
-                    Some(Opcode::DaveMlsInvalidCommitWelcome) => {
-                        return Ok(map.next_value::<DaveMlsInvalidCommitWelcome>()?.into());
-                    },
-                    None => {
-                        d = Some(map.next_value::<&RawValue>()?);
-                    },
-                },
-                Some(_) => {},
-                None =>
-                    if d.is_none() {
-                        return Err(DeError::missing_field("d"));
-                    } else if op.is_none() {
-                        return Err(DeError::missing_field("op"));
-                    },
-            }
-
-            if d.is_some() && op.is_some() {
-                break;
-            }
+        match op {
+        Opcode::Identify => serde_json::from_str::<Identify>(d).map(Into::into),
+        Opcode::SelectProtocol => serde_json::from_str::<SelectProtocol>(d).map(Into::into),
+        Opcode::Ready => serde_json::from_str::<Ready>(d).map(Into::into),
+        Opcode::Heartbeat => serde_json::from_str::<Heartbeat>(d).map(Into::into),
+        Opcode::HeartbeatAck => serde_json::from_str::<HeartbeatAck>(d).map(Into::into),
+        Opcode::SessionDescription =>
+            serde_json::from_str::<SessionDescription>(d).map(Into::into),
+        Opcode::Speaking => serde_json::from_str::<Speaking>(d).map(Into::into),
+        Opcode::Resume => serde_json::from_str::<Resume>(d).map(Into::into),
+        Opcode::Hello => serde_json::from_str::<Hello>(d).map(Into::into),
+        Opcode::Resumed => Ok(Event::Resumed),
+        Opcode::Video => serde_json::from_str::<Video>(d).map(Into::into),
+        Opcode::ClientsConnect => serde_json::from_str::<ClientsConnect>(d).map(Into::into),
+        Opcode::ClientConnect => serde_json::from_str::<ClientConnect>(d).map(Into::into),
+        Opcode::ClientDisconnect => serde_json::from_str::<ClientDisconnect>(d).map(Into::into),
+        Opcode::MediaSinkWants => serde_json::from_str::<MediaSinkWants>(d).map(Into::into),
+        Opcode::VoiceBackendVersion =>
+            serde_json::from_str::<VoiceBackendVersion>(d).map(Into::into),
+        Opcode::ChannelOptionsUpdate =>
+            serde_json::from_str::<ChannelOptionsUpdate>(d).map(Into::into),
+        Opcode::Flags => serde_json::from_str::<Flags>(d).map(Into::into),
+        Opcode::Platform => serde_json::from_str::<Platform>(d).map(Into::into),
+        Opcode::DaveTransitionReady =>
+            serde_json::from_str::<DaveTransitionReady>(d).map(Into::into),
+        Opcode::DavePrepareEpoch => serde_json::from_str::<DavePrepareEpoch>(d).map(Into::into),
+        Opcode::DaveMlsExternalSender =>
+            serde_json::from_str::<DaveMlsExternalSender>(d).map(Into::into),
+        Opcode::DaveMlsKeyPackage =>
+            serde_json::from_str::<DaveMlsKeyPackage>(d).map(Into::into),
+        Opcode::DaveMlsProposals => serde_json::from_str::<DaveMlsProposals>(d).map(Into::into),
+        Opcode::DaveMlsCommitWelcome =>
+            serde_json::from_str::<DaveMlsCommitWelcome>(d).map(Into::into),
+        Opcode::DaveMlsWelcome => serde_json::from_str::<DaveMlsWelcome>(d).map(Into::into),
+        Opcode::DavePrepareTransition =>
+            serde_json::from_str::<DavePrepareTransition>(d).map(Into::into),
+        Opcode::DaveExecuteTransition =>
+            serde_json::from_str::<DaveExecuteTransition>(d).map(Into::into),
+        Opcode::DaveMlsAnnounceCommitTransition =>
+            serde_json::from_str::<DaveMlsAnnounceCommitTransition>(d).map(Into::into),
+        Opcode::DaveMlsInvalidCommitWelcome =>
+            serde_json::from_str::<DaveMlsInvalidCommitWelcome>(d).map(Into::into),
         }
+    }
+}
 
-        let d = d.expect("Struct body known to exist if loop has been escaped.").get();
-        let op = op.expect("Struct variant known to exist if loop has been escaped.");
+/// A message from the server and the number it has, if it has one.
+///
+/// The number counts even if the message is not understood: the client reports
+/// the last one it received, and the server drops what came before.
+#[derive(Debug)]
+pub struct Numbered<E> {
+    pub seq: Option<i64>,
+    pub event: Result<Event, E>,
+}
 
-        (match op {
-            Opcode::Identify => serde_json::from_str::<Identify>(d).map(Into::into),
-            Opcode::SelectProtocol => serde_json::from_str::<SelectProtocol>(d).map(Into::into),
-            Opcode::Ready => serde_json::from_str::<Ready>(d).map(Into::into),
-            Opcode::Heartbeat => serde_json::from_str::<Heartbeat>(d).map(Into::into),
-            Opcode::HeartbeatAck => serde_json::from_str::<HeartbeatAck>(d).map(Into::into),
-            Opcode::SessionDescription =>
-                serde_json::from_str::<SessionDescription>(d).map(Into::into),
-            Opcode::Speaking => serde_json::from_str::<Speaking>(d).map(Into::into),
-            Opcode::Resume => serde_json::from_str::<Resume>(d).map(Into::into),
-            Opcode::Hello => serde_json::from_str::<Hello>(d).map(Into::into),
-            Opcode::Resumed => Ok(Event::Resumed),
-            Opcode::Video => serde_json::from_str::<Video>(d).map(Into::into),
-            Opcode::ClientsConnect => serde_json::from_str::<ClientsConnect>(d).map(Into::into),
-            Opcode::ClientConnect => serde_json::from_str::<ClientConnect>(d).map(Into::into),
-            Opcode::ClientDisconnect => serde_json::from_str::<ClientDisconnect>(d).map(Into::into),
-            Opcode::MediaSinkWants => serde_json::from_str::<MediaSinkWants>(d).map(Into::into),
-            Opcode::VoiceBackendVersion =>
-                serde_json::from_str::<VoiceBackendVersion>(d).map(Into::into),
-            Opcode::ChannelOptionsUpdate =>
-                serde_json::from_str::<ChannelOptionsUpdate>(d).map(Into::into),
-            Opcode::Flags => serde_json::from_str::<Flags>(d).map(Into::into),
-            Opcode::Platform => serde_json::from_str::<Platform>(d).map(Into::into),
-            Opcode::DaveTransitionReady =>
-                serde_json::from_str::<DaveTransitionReady>(d).map(Into::into),
-            Opcode::DavePrepareEpoch => serde_json::from_str::<DavePrepareEpoch>(d).map(Into::into),
-            Opcode::DaveMlsExternalSender =>
-                serde_json::from_str::<DaveMlsExternalSender>(d).map(Into::into),
-            Opcode::DaveMlsKeyPackage =>
-                serde_json::from_str::<DaveMlsKeyPackage>(d).map(Into::into),
-            Opcode::DaveMlsProposals => serde_json::from_str::<DaveMlsProposals>(d).map(Into::into),
-            Opcode::DaveMlsCommitWelcome =>
-                serde_json::from_str::<DaveMlsCommitWelcome>(d).map(Into::into),
-            Opcode::DaveMlsWelcome => serde_json::from_str::<DaveMlsWelcome>(d).map(Into::into),
-            Opcode::DavePrepareTransition =>
-                serde_json::from_str::<DavePrepareTransition>(d).map(Into::into),
-            Opcode::DaveExecuteTransition =>
-                serde_json::from_str::<DaveExecuteTransition>(d).map(Into::into),
-            Opcode::DaveMlsAnnounceCommitTransition =>
-                serde_json::from_str::<DaveMlsAnnounceCommitTransition>(d).map(Into::into),
-            Opcode::DaveMlsInvalidCommitWelcome =>
-                serde_json::from_str::<DaveMlsInvalidCommitWelcome>(d).map(Into::into),
+impl Numbered<serde_json::Error> {
+    /// Reads a text message. Fails if it is no message of the gateway at all.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        let frame: Frame<'_> = serde_json::from_str(text)?;
+        Ok(Self {
+            seq: frame.seq,
+            event: frame.event(),
         })
-        .map_err(DeError::custom)
     }
 }
 
@@ -347,6 +255,6 @@ impl<'de> Deserialize<'de> for Event {
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_map(EventVisitor)
+        Frame::deserialize(deserializer)?.event().map_err(DeError::custom)
     }
 }

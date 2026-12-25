@@ -633,7 +633,7 @@ index d4197d2..c1b7a70 100644
      /// Path to a DCA source.
      ///
 diff --git a/src/driver/connection/mod.rs b/src/driver/connection/mod.rs
-index bc06c07..5169d2d 100644
+index bc06c07..b2851fe 100644
 --- a/src/driver/connection/mod.rs
 +++ b/src/driver/connection/mod.rs
 @@ -6,7 +6,7 @@ use super::{
@@ -645,7 +645,24 @@ index bc06c07..5169d2d 100644
      },
      Config,
      CryptoMode,
-@@ -45,14 +45,12 @@ impl Connection {
+@@ -18,7 +18,7 @@ use crate::{
+         Event as GatewayEvent,
+         ProtocolData,
+     },
+-    ws::WsStream,
++    ws::{LastSeq, WsStream},
+     ConnectionInfo,
+ };
+ use discortp::discord::{IpDiscoveryPacket, IpDiscoveryType, MutableIpDiscoveryPacket};
+@@ -36,6 +36,7 @@ pub(crate) struct Connection {
+     pub(crate) info: ConnectionInfo,
+     pub(crate) ssrc: u32,
+     pub(crate) ws: Sender<WsMessage>,
++    last_seq: LastSeq,
+ }
+ 
+ impl Connection {
+@@ -45,14 +46,12 @@ impl Connection {
          config: &Config,
          idx: usize,
      ) -> Result<Connection> {
@@ -664,7 +681,17 @@ index bc06c07..5169d2d 100644
          }
      }
  
-@@ -240,38 +238,40 @@ impl Connection {
+@@ -64,7 +63,8 @@ impl Connection {
+     ) -> Result<Connection> {
+         let url = generate_url(&info.endpoint)?;
+ 
+-        let mut client = WsStream::connect(url).await?;
++        let last_seq = LastSeq::none();
++        let mut client = WsStream::connect(url, last_seq.clone()).await?;
+         let (ws_msg_tx, ws_msg_rx) = flume::unbounded();
+ 
+         let mut hello = None;
+@@ -240,53 +240,57 @@ impl Connection {
          #[cfg(feature = "receive")]
          let ssrc_tracker = Arc::new(SsrcTracker::default());
  
@@ -723,7 +750,12 @@ index bc06c07..5169d2d 100644
          ));
  
          Ok(Connection {
-@@ -283,10 +283,11 @@ impl Connection {
+             info,
+             ssrc,
+             ws: ws_msg_tx,
++            last_seq,
+         })
+     }
  
      #[instrument(skip(self))]
      pub async fn reconnect(&mut self, config: &Config) -> Result<()> {
@@ -736,6 +768,22 @@ index bc06c07..5169d2d 100644
 +            connecting.await
          }
      }
+ 
+@@ -296,13 +300,14 @@ impl Connection {
+ 
+         // Thread may have died, we want to send to prompt a clean exit
+         // (if at all possible) and then proceed as normal.
+-        let mut client = WsStream::connect(url).await?;
++        let mut client = WsStream::connect(url, self.last_seq.clone()).await?;
+ 
+         client
+             .send_json(&GatewayEvent::from(Resume {
+                 server_id: self.info.guild_id.into(),
+                 session_id: self.info.session_id.clone(),
+                 token: self.info.token.clone(),
++                seq_ack: self.last_seq.get(),
+             }))
+             .await?;
  
 diff --git a/src/driver/crypto.rs b/src/driver/crypto.rs
 index 78df425..f0a0442 100644
@@ -4053,7 +4101,7 @@ index f20b9d2..98f3840 100644
                      warn!("Issue while decoding for missed packet: {:?}.", e);
                  }
 diff --git a/src/driver/tasks/ws.rs b/src/driver/tasks/ws.rs
-index c62b871..0affdac 100644
+index c62b871..ac0cdf6 100644
 --- a/src/driver/tasks/ws.rs
 +++ b/src/driver/tasks/ws.rs
 @@ -13,7 +13,7 @@ use crate::{
@@ -4212,7 +4260,19 @@ index c62b871..0affdac 100644
                                  Err(e) => {
                                      should_reconnect = ws_error_is_not_final(&e);
                                      ws_reason = Some((&e).into());
-@@ -259,8 +305,8 @@ impl AuxNetwork {
+@@ -243,7 +289,10 @@ impl AuxNetwork {
+ 
+         if !self.dont_send {
+             self.ws_client
+-                .send_json(&GatewayEvent::from(Heartbeat { nonce }))
++                .send_json(&GatewayEvent::from(Heartbeat {
++                    nonce,
++                    seq_ack: self.ws_client.last_seq(),
++                }))
+                 .await?;
+         }
+ 
+@@ -259,8 +308,8 @@ impl AuxNetwork {
              GatewayEvent::Speaking(ev) => {
                  #[cfg(feature = "receive")]
                  if let Some(user_id) = &ev.user_id {
@@ -4223,7 +4283,7 @@ index c62b871..0affdac 100644
                  }
  
                  drop(interconnect.events.send(EventMessage::FireCoreEvent(
-@@ -273,7 +319,7 @@ impl AuxNetwork {
+@@ -273,7 +322,7 @@ impl AuxNetwork {
              GatewayEvent::ClientDisconnect(ev) => {
                  #[cfg(feature = "receive")]
                  {
@@ -4232,7 +4292,7 @@ index c62b871..0affdac 100644
                  }
  
                  self.recognized_user_ids.remove(&ev.user_id);
-@@ -304,7 +350,7 @@ impl AuxNetwork {
+@@ -304,7 +353,7 @@ impl AuxNetwork {
                  if ev.transition_id == 0 {
                      self.execute_dave_transition(ev.transition_id);
                  } else if ev.protocol_version == 0 {
@@ -4241,7 +4301,7 @@ index c62b871..0affdac 100644
                          dave_session.set_passthrough_mode(true, Some(120));
                      }
  
-@@ -331,7 +377,7 @@ impl AuxNetwork {
+@@ -331,7 +380,7 @@ impl AuxNetwork {
                  }
              },
              GatewayEvent::DaveMlsExternalSender(ev) => {
@@ -4250,7 +4310,7 @@ index c62b871..0affdac 100644
                      if let Err(e) = dave_session.set_external_sender(&ev.external_sender) {
                          warn!(error = ?e, "error setting MLS external sender");
                      }
-@@ -342,7 +388,7 @@ impl AuxNetwork {
+@@ -342,7 +391,7 @@ impl AuxNetwork {
                      DaveMlsProposalsOperationType::Append => davey::ProposalsOperationType::APPEND,
                      DaveMlsProposalsOperationType::Revoke => davey::ProposalsOperationType::REVOKE,
                  };
@@ -4259,7 +4319,7 @@ index c62b871..0affdac 100644
                  {
                      match dave_session.process_proposals(
                          operation_type,
-@@ -449,7 +495,7 @@ impl AuxNetwork {
+@@ -449,7 +498,7 @@ impl AuxNetwork {
          &mut self,
          commit_message: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessCommitError>> {
@@ -4268,7 +4328,7 @@ index c62b871..0affdac 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_commit(commit_message))
-@@ -459,7 +505,7 @@ impl AuxNetwork {
+@@ -459,7 +508,7 @@ impl AuxNetwork {
          &mut self,
          welcome: &[u8],
      ) -> Option<Result<(), davey::errors::ProcessWelcomeError>> {
@@ -4277,7 +4337,7 @@ index c62b871..0affdac 100644
          let dave_session = (*dave_session_lock).as_mut()?;
  
          Some(dave_session.process_welcome(welcome))
-@@ -473,7 +519,7 @@ impl AuxNetwork {
+@@ -473,7 +522,7 @@ impl AuxNetwork {
              let channel_id = self.info.channel_id.0.into();
  
              let key_package =
@@ -4286,7 +4346,7 @@ index c62b871..0affdac 100644
                      dave_session.reinit(dave_protocol_version, user_id, channel_id, None)?;
                      dave_session.create_key_package()?
                  } else {
-@@ -481,7 +527,7 @@ impl AuxNetwork {
+@@ -481,7 +530,7 @@ impl AuxNetwork {
                          davey::DaveSession::new(dave_protocol_version, user_id, channel_id, None)?;
                      let key_package = dave_session.create_key_package()?;
  
@@ -4295,7 +4355,7 @@ index c62b871..0affdac 100644
  
                      key_package
                  };
-@@ -491,7 +537,7 @@ impl AuxNetwork {
+@@ -491,7 +540,7 @@ impl AuxNetwork {
                      key_package,
                  }))
                  .await?;
@@ -4304,7 +4364,7 @@ index c62b871..0affdac 100644
              dave_session.reset()?;
              dave_session.set_passthrough_mode(true, Some(10));
          }
-@@ -511,7 +557,7 @@ impl AuxNetwork {
+@@ -511,7 +560,7 @@ impl AuxNetwork {
  
          // Upgraded from transport-only encryption
          if transition_id > 0 && old_version == 0 && new_version != 0 {
@@ -4313,7 +4373,7 @@ index c62b871..0affdac 100644
                  dave_session.set_passthrough_mode(true, Some(10));
              }
          }
-@@ -520,6 +566,21 @@ impl AuxNetwork {
+@@ -520,6 +569,21 @@ impl AuxNetwork {
      }
  }
  
@@ -4335,7 +4395,7 @@ index c62b871..0affdac 100644
  #[instrument(skip(interconnect, aux))]
  pub(crate) async fn runner(mut interconnect: Interconnect, mut aux: AuxNetwork) {
      trace!("WS thread started.");
-@@ -555,3 +616,18 @@ fn ws_error_is_not_final(err: &WsError) -> bool {
+@@ -555,3 +619,18 @@ fn ws_error_is_not_final(err: &WsError) -> bool {
          },
      }
  }
@@ -7186,13 +7246,31 @@ index 3f2bb65..827ad50 100644
  
          let state = t_handle
 diff --git a/src/ws.rs b/src/ws.rs
-index 3631981..a8f523c 100644
+index 3631981..62fd1ae 100644
 --- a/src/ws.rs
 +++ b/src/ws.rs
-@@ -32,6 +32,13 @@ use tokio_websockets::{
+@@ -1,11 +1,15 @@
+ use crate::{
+     error::JsonError,
+-    model::{deserialize_binary_event, Event},
++    model::{deserialize_binary_event, Event, Numbered},
+ };
+ 
+ use bytes::Bytes;
+ use futures::{SinkExt, StreamExt, TryStreamExt};
+ use serenity_voice_model::{serialize_binary_event, BinaryError};
++use std::sync::{
++    atomic::{AtomicI64, Ordering},
++    Arc,
++};
+ use tokio::{
+     net::TcpStream,
+     time::{timeout, Duration},
+@@ -32,18 +36,52 @@ use tokio_websockets::{
  use tracing::{debug, instrument};
  use url::Url;
  
+-pub struct WsStream(WebSocketStream<MaybeTlsStream<TcpStream>>);
 +/// Read buffer of the voice gateway. tungstenite keeps 128 KiB per socket for
 +/// the life of the call and zeroes it on every read, while voice messages are a
 +/// few hundred bytes; a larger frame, such as a DAVE commit, still reserves its
@@ -7200,10 +7278,41 @@ index 3631981..a8f523c 100644
 +#[cfg(feature = "tungstenite")]
 +const VOICE_WS_READ_BUFFER: usize = 1024;
 +
- pub struct WsStream(WebSocketStream<MaybeTlsStream<TcpStream>>);
++/// Number of the last numbered message of a voice session. It outlives a
++/// connection: a resume names it, and the server sends again what came after.
++#[derive(Clone, Debug)]
++pub(crate) struct LastSeq(Arc<AtomicI64>);
++
++impl LastSeq {
++    pub(crate) fn none() -> Self {
++        Self(Arc::new(AtomicI64::new(-1)))
++    }
++
++    pub(crate) fn get(&self) -> i64 {
++        self.0.load(Ordering::Relaxed)
++    }
++
++    /// Notes the number of what was read, understood or not.
++    fn note<E>(&self, read: Numbered<E>) -> std::result::Result<Event, E> {
++        if let Some(seq) = read.seq {
++            self.0.store(seq, Ordering::Relaxed);
++        }
++        read.event
++    }
++}
++
++pub struct WsStream {
++    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
++    last_seq: LastSeq,
++}
  
  impl WsStream {
-@@ -43,7 +50,8 @@ impl WsStream {
+     #[instrument]
+-    pub(crate) async fn connect(url: Url) -> Result<Self> {
++    pub(crate) async fn connect(url: Url, last_seq: LastSeq) -> Result<Self> {
+         #[cfg(feature = "tungstenite")]
+         let (stream, _) = tokio_tungstenite::connect_async_with_config::<Url>(
+             url,
              Some(
                  Config::default()
                      .max_message_size(None)
@@ -7213,8 +7322,27 @@ index 3631981..a8f523c 100644
              ),
              true,
          )
-@@ -65,14 +73,18 @@ impl WsStream {
-         let ws_message = match timeout(TIMEOUT, self.0.next()).await {
+@@ -56,36 +94,48 @@ impl WsStream {
+             .connect()
+             .await?;
+ 
+-        Ok(Self(stream))
++        Ok(Self {
++            socket: stream,
++            last_seq,
++        })
++    }
++
++    /// Number of the last numbered message, or -1 if there was none.
++    pub(crate) fn last_seq(&self) -> i64 {
++        self.last_seq.get()
+     }
+ 
+     pub(crate) async fn recv_event(&mut self) -> Result<Option<Event>> {
+         const TIMEOUT: Duration = Duration::from_millis(500);
+ 
+-        let ws_message = match timeout(TIMEOUT, self.0.next()).await {
++        let ws_message = match timeout(TIMEOUT, self.socket.next()).await {
              Ok(Some(Ok(v))) => Some(v),
              Ok(Some(Err(e))) => return Err(e.into()),
 -            Ok(None) | Err(_) => None,
@@ -7222,19 +7350,60 @@ index 3631981..a8f523c 100644
 +            Err(_) => None,
          };
  
-         convert_ws_message(ws_message)
+-        convert_ws_message(ws_message)
++        convert_ws_message(ws_message, &self.last_seq)
      }
  
      pub(crate) async fn recv_event_no_timeout(&mut self) -> Result<Option<Event>> {
 -        convert_ws_message(self.0.try_next().await?)
 +        // A stream that has ended answers at once, so that a caller who took it
 +        // for "nothing yet" would never sleep again.
-+        let message = self.0.try_next().await?.ok_or(Error::WsClosed(None))?;
-+        convert_ws_message(Some(message))
++        let message = self.socket.try_next().await?.ok_or(Error::WsClosed(None))?;
++        convert_ws_message(Some(message), &self.last_seq)
      }
  
      pub(crate) async fn send_json(&mut self, value: &Event) -> Result<()> {
-@@ -157,9 +169,7 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+         let res = crate::json::to_string(value);
+         let res = res.map(Message::text);
+-        Ok(res.map_err(Error::from).map(|m| self.0.send(m))?.await?)
++        Ok(res.map_err(Error::from).map(|m| self.socket.send(m))?.await?)
+     }
+ 
+     pub(crate) async fn send_binary(&mut self, value: &Event) -> Result<()> {
+         let res = serialize_binary_event(value);
+         let res = res.map(Message::binary);
+ 
+-        Ok(res.map_err(Error::from).map(|m| self.0.send(m))?.await?)
++        Ok(res.map_err(Error::from).map(|m| self.socket.send(m))?.await?)
+     }
+ }
+ 
+@@ -139,11 +189,15 @@ impl From<BinaryError> for Error {
+ }
+ 
+ #[inline]
+-pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Event>> {
++pub(crate) fn convert_ws_message(
++    message: Option<Message>,
++    last_seq: &LastSeq,
++) -> Result<Option<Event>> {
+     #[cfg(feature = "tungstenite")]
+     match message {
+         Some(Message::Text(ref payload)) =>
+-            return Ok(serde_json::from_str(payload)
++            return Ok(Numbered::from_json(payload)
++                .and_then(|read| last_seq.note(read))
+                 .map_err(|e| {
+                     debug!("Unexpected JSON: {e}. Payload: {payload}");
+                     e
+@@ -151,15 +205,14 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+                 .ok()),
+         Some(Message::Binary(bytes)) => {
+             return Ok(deserialize_binary_event(&bytes)
++                .and_then(|read| last_seq.note(read))
+                 .map_err(|e| {
+                     debug!("Unexpected binary: {e}");
+                     e
                  })
                  .ok());
          },
@@ -7245,16 +7414,19 @@ index 3631981..a8f523c 100644
          // Ping/Pong message behaviour is internally handled by tungstenite.
          _ => return Ok(None),
      };
-@@ -167,7 +177,7 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+@@ -167,8 +220,9 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
      #[cfg(feature = "tws")]
      match message {
          Some(ref message) if message.is_text() => {
 -            return if let Some(text) = message.as_text() {
+-                Ok(serde_json::from_str(text)
 +            if let Some(text) = message.as_text() {
-                 Ok(serde_json::from_str(text)
++                Ok(Numbered::from_json(text)
++                    .and_then(|read| last_seq.note(read))
                      .map_err(|e| {
                          debug!("Unexpected JSON: {e}. Payload: {text}");
-@@ -176,20 +186,103 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
+                         e
+@@ -176,20 +230,161 @@ pub(crate) fn convert_ws_message(message: Option<Message>) -> Result<Option<Even
                      .ok())
              } else {
                  Ok(None)
@@ -7264,6 +7436,7 @@ index 3631981..a8f523c 100644
          Some(message) if message.is_binary() => {
 -            return Ok(deserialize_binary_event(&message.into_payload())
 +            Ok(deserialize_binary_event(&message.into_payload())
++                .and_then(|read| last_seq.note(read))
                  .map_err(|e| {
                      debug!("Unexpected binary: {e}");
                      e
@@ -7288,6 +7461,25 @@ index 3631981..a8f523c 100644
 +    use tokio::net::TcpListener;
 +
 +    #[test]
++    fn strange_binary_messages_are_refused() {
++        let mut state = 1_u64;
++        let mut below = |sides: usize| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state >> 11) as usize % sides
++        };
++        for _ in 0..200_000 {
++            let mut bytes: Vec<u8> = (0..below(40)).map(|_| below(256) as u8).collect();
++            // The opcode, of those that are sent in binary.
++            if let Some(opcode) = bytes.get_mut(2) {
++                *opcode = 24 + below(8) as u8;
++            }
++            let _ = deserialize_binary_event(&bytes);
++        }
++    }
++
++    #[test]
 +    fn a_message_larger_than_the_read_buffer_arrives_whole() {
 +        let runtime = tokio::runtime::Builder::new_current_thread()
 +            .enable_all()
@@ -7306,10 +7498,10 @@ index 3631981..a8f523c 100644
 +                ws
 +            });
 +            let url = Url::parse(&format!("ws://{address}")).unwrap();
-+            let mut client = WsStream::connect(url).await.unwrap();
-+            let first = client.0.next().await.unwrap().unwrap();
++            let mut client = WsStream::connect(url, LastSeq::none()).await.unwrap();
++            let first = client.socket.next().await.unwrap().unwrap();
 +            assert_eq!(first.into_data().as_ref(), large.as_slice());
-+            let second = client.0.next().await.unwrap().unwrap();
++            let second = client.socket.next().await.unwrap().unwrap();
 +            assert_eq!(second.into_text().unwrap().as_str(), "{}");
 +            drop(server.await.unwrap());
 +        });
@@ -7330,8 +7522,8 @@ index 3631981..a8f523c 100644
 +                });
 +            }
 +        });
-+        let mut first = WsStream::connect(url.clone()).await.unwrap();
-+        let mut second = WsStream::connect(url).await.unwrap();
++        let mut first = WsStream::connect(url.clone(), LastSeq::none()).await.unwrap();
++        let mut second = WsStream::connect(url, LastSeq::none()).await.unwrap();
 +        [
 +            first.recv_event_no_timeout().await,
 +            second.recv_event().await,
@@ -7356,11 +7548,49 @@ index 3631981..a8f523c 100644
 +            ws.close(None).await.unwrap();
 +            while let Some(Ok(_)) = ws.next().await {}
 +        });
-+        let mut client = WsStream::connect(url).await.unwrap();
-+        while client.0.next().await.is_some() {}
++        let mut client = WsStream::connect(url, LastSeq::none()).await.unwrap();
++        while client.socket.next().await.is_some() {}
 +        for _ in 0..2 {
 +            assert!(client.recv_event_no_timeout().await.is_err());
 +            assert!(client.recv_event().await.is_err());
 +        }
++    }
++
++    #[tokio::test]
++    async fn the_number_of_the_last_message_outlives_its_connection() {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let url = Url::parse(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
++        tokio::spawn(async move {
++            let (socket, _) = listener.accept().await.unwrap();
++            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
++            for message in [
++                Message::text(r#"{"op":6,"d":{"t":5}}"#),
++                Message::text(r#"{"op":13,"d":{"user_id":"1"},"seq":7}"#),
++                Message::text(r#"{"op":99,"d":{},"seq":8}"#),
++                // The external sender of a DAVE group, number 9.
++                Message::binary(vec![0, 9, 25, 1, 2]),
++            ] {
++                ws.send(message).await.unwrap();
++            }
++            while let Some(Ok(_)) = ws.next().await {}
++        });
++
++        let last_seq = LastSeq::none();
++        let mut client = WsStream::connect(url, last_seq.clone()).await.unwrap();
++        let answer = client.recv_event().await.unwrap();
++        assert!(matches!(answer, Some(Event::HeartbeatAck(ack)) if ack.nonce == 5));
++        assert_eq!(client.last_seq(), -1);
++        let left = client.recv_event().await.unwrap();
++        assert!(matches!(left, Some(Event::ClientDisconnect(_))), "{left:?}");
++        assert_eq!(client.last_seq(), 7);
++        assert!(client.recv_event().await.unwrap().is_none());
++        assert_eq!(client.last_seq(), 8);
++        let sender = client.recv_event().await.unwrap();
++        assert!(
++            matches!(&sender, Some(Event::DaveMlsExternalSender(s)) if s.external_sender == [1, 2]),
++            "{sender:?}"
++        );
++        drop(client);
++        assert_eq!(last_seq.get(), 9);
 +    }
  }

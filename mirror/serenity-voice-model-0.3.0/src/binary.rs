@@ -5,6 +5,7 @@
 //! - Server-to-client (25, 27, 29, 30): `[sequence_number: u16][opcode: u8][payload]`
 //! - Client-to-server (26, 28): `[opcode: u8][payload]`
 
+use crate::event::Numbered;
 use crate::opcode::Opcode;
 use crate::payload::*;
 
@@ -43,24 +44,17 @@ fn read_u16(data: &[u8]) -> Result<u16, BinaryError> {
 }
 
 /// Deserialize a binary message from Discord (opcodes 25, 27, 29, 30)
-pub fn deserialize_binary_event(data: &[u8]) -> Result<crate::Event, BinaryError> {
-    // TODO: When upgrading to voice v8, the minimum size will be 3 bytes
-    // (sequence number: u16, opcode: u8). The length checks and indexes below
-    // will also need to be updated accordingly.
-    if data.len() < 1 {
-        return Err(BinaryError::InsufficientData);
-    }
+pub fn deserialize_binary_event(data: &[u8]) -> Result<Numbered<BinaryError>, BinaryError> {
+    let seq = read_u16(data)?;
+    Ok(Numbered {
+        seq: Some(seq.into()),
+        event: read_event(&data[2..]),
+    })
+}
 
-    let opcode = data[0];
-
-    // Log raw binary data for debugging (first 16 bytes)
-    #[cfg(debug_assertions)]
-    eprintln!(
-        "[DAVE Binary] Received {} bytes: opcode={}, data={:02X?}",
-        data.len(),
-        opcode,
-        &data[..data.len().min(16)]
-    );
+/// Reads what follows the sequence number.
+fn read_event(data: &[u8]) -> Result<crate::Event, BinaryError> {
+    let opcode = *data.first().ok_or(BinaryError::InsufficientData)?;
 
     match opcode {
         25 => {
@@ -110,17 +104,7 @@ pub fn deserialize_binary_event(data: &[u8]) -> Result<crate::Event, BinaryError
                 welcome,
             }))
         },
-        // Unknown opcodes: Log and skip (might be new Discord protocol extensions)
-        other => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[DAVE Binary] Skipping unknown opcode {}: {:02X?}",
-                other,
-                &data[..data.len().min(32)]
-            );
-
-            Err(BinaryError::InvalidOpcode(other))
-        },
+        other => Err(BinaryError::InvalidOpcode(other)),
     }
 }
 
@@ -159,12 +143,14 @@ mod tests {
     #[test]
     fn test_deserialize_external_sender() {
         let data = vec![
+            0x01, 0x02, // sequence number
             25,   // opcode = 25
             0xDE, 0xAD, 0xBE, 0xEF, // external_sender data
         ];
 
-        let event = deserialize_binary_event(&data).unwrap();
-        match event {
+        let read = deserialize_binary_event(&data).unwrap();
+        assert_eq!(read.seq, Some(0x0102));
+        match read.event.unwrap() {
             crate::Event::DaveMlsExternalSender(payload) => {
                 assert_eq!(payload.external_sender, vec![0xDE, 0xAD, 0xBE, 0xEF]);
             },
@@ -175,19 +161,30 @@ mod tests {
     #[test]
     fn test_deserialize_proposals() {
         let data = vec![
+            0, 3,    // sequence number
             27,   // opcode = 27
             0,    // operation_type = Append
             0xCA, 0xFE, // proposals data
         ];
 
-        let event = deserialize_binary_event(&data).unwrap();
-        match event {
+        let read = deserialize_binary_event(&data).unwrap();
+        assert_eq!(read.seq, Some(3));
+        match read.event.unwrap() {
             crate::Event::DaveMlsProposals(payload) => {
                 assert!(matches!(payload.operation_type, DaveMlsProposalsOperationType::Append));
                 assert_eq!(payload.proposals, vec![0xCA, 0xFE]);
             },
             _ => panic!("Wrong event type"),
         }
+    }
+
+    #[test]
+    fn an_unknown_opcode_still_counts() {
+        let read = deserialize_binary_event(&[0, 4, 200, 1]).unwrap();
+        assert_eq!(read.seq, Some(4));
+        assert!(matches!(read.event, Err(BinaryError::InvalidOpcode(200))));
+        assert!(deserialize_binary_event(&[0]).is_err());
+        assert!(deserialize_binary_event(&[0, 5]).unwrap().event.is_err());
     }
 
     #[test]

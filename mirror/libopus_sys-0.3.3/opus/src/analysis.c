@@ -112,6 +112,57 @@ static const int tbands[NB_TBANDS+1] = {
 
 #define NB_TONAL_SKIP_BANDS 9
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+#include <immintrin.h>
+#define USE_AVX2_ANALYSIS
+
+/* The three all-pass sections below side by side. */
+static float silk_resampler_down2_hp(float *S, float *out, const float *in, int inLen)
+{
+   int k;
+   const int len2 = inLen/2;
+   const float a = 0.6074371f, b = 0.15063f;
+   const __m128 c = _mm_setr_ps(a, b, b, 0), gain = _mm_setr_ps(1+a, 1+b, 1+b, 0);
+   const __m128 rest = _mm_setr_ps(1-a, 1-b, 1-b, 0), minus = _mm_setr_ps(0.f, 0.f, -0.f, 0.f);
+   __m128 s = _mm_setr_ps(S[0], S[1], S[2], 0), hp_ener = _mm_setzero_ps();
+   for (k=0;k<len2;k++)
+   {
+      /* even, odd, -odd */
+      __m128 x = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)(in+2*k)));
+      __m128 t, hp;
+      x = _mm_xor_ps(_mm_permute_ps(x, _MM_SHUFFLE(3, 1, 1, 0)), minus);
+      t = _mm_fmadd_ps(rest, s, _mm_mul_ps(c, x));
+      s = _mm_fnmadd_ps(c, s, _mm_mul_ps(gain, x));
+      hp = _mm_add_ss(t, _mm_movehl_ps(t, t));
+      hp_ener = _mm_fmadd_ss(hp, hp, hp_ener);
+      out[k] = .5f*_mm_cvtss_f32(_mm_add_ss(t, _mm_permute_ps(t, 0x55)));
+   }
+   S[0] = _mm_cvtss_f32(s);
+   S[1] = _mm_cvtss_f32(_mm_permute_ps(s, 0x55));
+   S[2] = _mm_cvtss_f32(_mm_permute_ps(s, 0xaa));
+   return _mm_cvtss_f32(hp_ener);
+}
+
+/* fast_atan2f, eight at a time */
+static OPUS_INLINE __m256 atan2_8(__m256 y, __m256 x)
+{
+   const __m256 zero = _mm256_setzero_ps(), sign = _mm256_set1_ps(-0.f);
+   const __m256 right = _mm256_set1_ps(1.570796326f);
+   const __m256 x2 = _mm256_mul_ps(x, x), y2 = _mm256_mul_ps(y, y), xy = _mm256_mul_ps(x, y);
+   const __m256 hi = _mm256_max_ps(x2, y2), lo = _mm256_min_ps(x2, y2);
+   const __m256 steep = _mm256_cmp_ps(x2, y2, _CMP_LT_OQ);
+   __m256 r, sy, sxy;
+   r = _mm256_div_ps(_mm256_mul_ps(xy, _mm256_fmadd_ps(_mm256_set1_ps(0.43157974f), lo, hi)),
+         _mm256_mul_ps(_mm256_fmadd_ps(_mm256_set1_ps(0.67848403f), lo, hi),
+         _mm256_fmadd_ps(_mm256_set1_ps(0.08595542f), lo, hi)));
+   r = _mm256_xor_ps(r, _mm256_and_ps(steep, sign));
+   sy = _mm256_xor_ps(right, _mm256_and_ps(_mm256_cmp_ps(y, zero, _CMP_LT_OQ), sign));
+   sxy = _mm256_xor_ps(right, _mm256_and_ps(_mm256_cmp_ps(xy, zero, _CMP_LT_OQ), sign));
+   r = _mm256_add_ps(r, _mm256_sub_ps(sy, _mm256_andnot_ps(steep, sxy)));
+   /* For very small values, we don't care about the answer. */
+   return _mm256_and_ps(r, _mm256_cmp_ps(_mm256_add_ps(x2, y2), _mm256_set1_ps(1e-18f), _CMP_GE_OQ));
+}
+#else
 static opus_val32 silk_resampler_down2_hp(
     opus_val32                  *S,                 /* I/O  State vector [ 2 ]                                          */
     opus_val32                  *out,               /* O    Output signal [ floor(len/2) ]                              */
@@ -159,6 +210,7 @@ static opus_val32 silk_resampler_down2_hp(
 #endif
     return (opus_val32)hp_ener;
 }
+#endif
 
 static opus_val32 downmix_and_resample(downmix_func downmix, const void *_x, opus_val32 *y, opus_val32 S[3], int subframe, int offset, int c1, int c2, int C, int Fs)
 {
@@ -568,7 +620,57 @@ static void tonality_analysis(TonalityAnalysisState *tonal, const CELTMode *celt
     }
 #endif
 
-    for (i=1;i<N2;i++)
+    i=1;
+#ifdef USE_AVX2_ANALYSIS
+    for (;i<N2-7;i+=8)
+    {
+       const __m256i backwards = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+       const __m256 turn = _mm256_set1_ps((float)(.5f/M_PI)), size = _mm256_set1_ps(-0.f);
+       const __m256 one = _mm256_set1_ps(1.f), off = _mm256_set1_ps(.015f);
+       const __m256 scale8 = _mm256_set1_ps(40.f*16.f*pi4);
+       /* The values at i and those at N-i, taken apart into r and i */
+       __m256 a0 = _mm256_loadu_ps(&out[i].r), a4 = _mm256_loadu_ps(&out[i+4].r);
+       __m256 b0 = _mm256_loadu_ps(&out[N-i-3].r), b4 = _mm256_loadu_ps(&out[N-i-7].r), mean;
+       __m256 ar, ai, br, bi, X1r, X1i, X2r, X2i;
+       __m256 angle, d_angle, d2_angle, angle2, d_angle2, d2_angle2, mod1, mod2, noise;
+#define APART(lo, hi, imm) _mm256_castpd_ps(_mm256_permute4x64_pd( \
+             _mm256_castps_pd(_mm256_shuffle_ps(lo, hi, imm)), _MM_SHUFFLE(3, 1, 2, 0)))
+       ar = APART(a0, a4, _MM_SHUFFLE(2, 0, 2, 0));
+       ai = APART(a0, a4, _MM_SHUFFLE(3, 1, 3, 1));
+       br = _mm256_permutevar8x32_ps(APART(b4, b0, _MM_SHUFFLE(2, 0, 2, 0)), backwards);
+       bi = _mm256_permutevar8x32_ps(APART(b4, b0, _MM_SHUFFLE(3, 1, 3, 1)), backwards);
+#undef APART
+       X1r = _mm256_add_ps(ar, br);
+       X1i = _mm256_sub_ps(ai, bi);
+       X2r = _mm256_add_ps(ai, bi);
+       X2i = _mm256_sub_ps(br, ar);
+
+       angle = _mm256_mul_ps(turn, atan2_8(X1i, X1r));
+       d_angle = _mm256_sub_ps(angle, _mm256_loadu_ps(A+i));
+       d2_angle = _mm256_sub_ps(d_angle, _mm256_loadu_ps(dA+i));
+       angle2 = _mm256_mul_ps(turn, atan2_8(X2i, X2r));
+       d_angle2 = _mm256_sub_ps(angle2, angle);
+       d2_angle2 = _mm256_sub_ps(d_angle2, d_angle);
+
+       mod1 = _mm256_sub_ps(d2_angle, _mm256_round_ps(d2_angle, _MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC));
+       noise = _mm256_andnot_ps(size, mod1);
+       mod1 = _mm256_mul_ps(mod1, mod1);
+       mod1 = _mm256_mul_ps(mod1, mod1);
+       mod2 = _mm256_sub_ps(d2_angle2, _mm256_round_ps(d2_angle2, _MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC));
+       _mm256_storeu_ps(noisiness+i, _mm256_add_ps(noise, _mm256_andnot_ps(size, mod2)));
+       mod2 = _mm256_mul_ps(mod2, mod2);
+       mod2 = _mm256_mul_ps(mod2, mod2);
+
+       mean = _mm256_add_ps(_mm256_add_ps(_mm256_loadu_ps(d2A+i), mod1), _mm256_add_ps(mod2, mod2));
+       mean = _mm256_mul_ps(mean, _mm256_set1_ps(.25f));
+       _mm256_storeu_ps(tonality+i, _mm256_sub_ps(_mm256_div_ps(one, _mm256_fmadd_ps(scale8, mean, one)), off));
+       _mm256_storeu_ps(tonality2+i, _mm256_sub_ps(_mm256_div_ps(one, _mm256_fmadd_ps(scale8, mod2, one)), off));
+       _mm256_storeu_ps(A+i, angle2);
+       _mm256_storeu_ps(dA+i, d_angle2);
+       _mm256_storeu_ps(d2A+i, mod2);
+    }
+#endif
+    for (;i<N2;i++)
     {
        float X1r, X2r, X1i, X2i;
        float angle, d_angle, d2_angle;

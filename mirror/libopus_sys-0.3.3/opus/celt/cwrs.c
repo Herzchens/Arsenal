@@ -449,7 +449,8 @@ static opus_uint32 icwrs(int _n,const int *_y){
     j--;
     i+=CELT_PVQ_U(_n-j,k);
     k+=abs(_y[j]);
-    if(_y[j]<0)i+=CELT_PVQ_U(_n-j,k+1);
+    /*Signs are random, so a branch would be mispredicted half of the time.*/
+    i+=CELT_PVQ_U(_n-j,k+1)&-(opus_uint32)(_y[j]<0);
   }
   while(j>0);
   return i;

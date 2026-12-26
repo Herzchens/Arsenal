@@ -802,3 +802,289 @@ extern "C" {
     #[doc = " Frees an <code>OpusMSDecoder</code> allocated by\n opus_multistream_decoder_create().\n @param st <tt>OpusMSDecoder</tt>: Multistream decoder state to be freed."]
     pub fn opus_multistream_decoder_destroy(st: *mut OpusMSDecoder);
 }
+
+/// [`opus_encode`], or the same built for newer processors.
+pub type Encode = unsafe extern "C" fn(
+    *mut OpusEncoder,
+    *const opus_int16,
+    ::std::os::raw::c_int,
+    *mut ::std::os::raw::c_uchar,
+    opus_int32,
+) -> opus_int32;
+
+/// [`opus_encode_float`], or the same built for newer processors.
+pub type EncodeFloat = unsafe extern "C" fn(
+    *mut OpusEncoder,
+    *const f32,
+    ::std::os::raw::c_int,
+    *mut ::std::os::raw::c_uchar,
+    opus_int32,
+) -> opus_int32;
+
+#[cfg(opus_newer)]
+mod newer {
+    use super::*;
+
+    extern "C" {
+        pub fn opus_encode_newer(
+            st: *mut OpusEncoder,
+            pcm: *const opus_int16,
+            frame_size: ::std::os::raw::c_int,
+            data: *mut ::std::os::raw::c_uchar,
+            max_data_bytes: opus_int32,
+        ) -> opus_int32;
+        pub fn opus_encode_float_newer(
+            st: *mut OpusEncoder,
+            pcm: *const f32,
+            frame_size: ::std::os::raw::c_int,
+            data: *mut ::std::os::raw::c_uchar,
+            max_data_bytes: opus_int32,
+        ) -> opus_int32;
+        pub fn opus_encoder_get_size_newer(
+            channels: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int;
+    }
+
+    /// Whether this processor has what the second copy was built for, and the
+    /// states of the first one are as large as its own.
+    pub fn is_usable() -> bool {
+        static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *USABLE.get_or_init(|| {
+            std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("fma")
+                && std::arch::is_x86_feature_detected!("bmi1")
+                && std::arch::is_x86_feature_detected!("bmi2")
+                && std::arch::is_x86_feature_detected!("lzcnt")
+                // SAFETY: both only add up sizes.
+                && (1..=2).all(|channels| unsafe {
+                    opus_encoder_get_size_newer(channels) == opus_encoder_get_size(channels)
+                })
+        })
+    }
+}
+
+/// Whether [`fastest_encode`] and [`fastest_encode_float`] are not the usual
+/// functions.
+pub fn is_built_for_this_processor() -> bool {
+    #[cfg(opus_newer)]
+    return newer::is_usable();
+    #[cfg(not(opus_newer))]
+    return false;
+}
+
+/// The fastest [`opus_encode`] for this processor. It takes the same states.
+pub fn fastest_encode() -> Encode {
+    #[cfg(opus_newer)]
+    if newer::is_usable() {
+        return newer::opus_encode_newer;
+    }
+    opus_encode
+}
+
+/// The fastest [`opus_encode_float`] for this processor. It takes the same
+/// states.
+pub fn fastest_encode_float() -> EncodeFloat {
+    #[cfg(opus_newer)]
+    if newer::is_usable() {
+        return newer::opus_encode_float_newer;
+    }
+    opus_encode_float
+}
+
+#[cfg(test)]
+mod encoders {
+    use super::*;
+
+    const FRAME: usize = 960;
+
+    /// Notes that change ten times a second, some noise, and nothing at all in
+    /// between: stereo, 48 kHz.
+    fn music(seconds: usize) -> Vec<f32> {
+        let mut seed = 1_u32;
+        (0..seconds * 48_000)
+            .flat_map(|n| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = seed as f32 / u32::MAX as f32 - 0.5;
+                let step = n / 4_800;
+                let pitch = 110.0 * (1.0 + (step * 7 % 12) as f32 / 4.0);
+                let turn = n as f32 / 48_000.0 * std::f32::consts::TAU;
+                let heard = if step % 10 == 9 { 0.0 } else { 1.0 };
+                [1.0, 1.5].map(|side| {
+                    heard * (0.3 * (turn * pitch * side).sin() + 0.05 * noise)
+                })
+            })
+            .collect()
+    }
+
+    /// Encodes with the function `choose` gives for each packet, all on one
+    /// state, and returns the size of the packets and what is heard.
+    fn through(pcm: &[f32], choose: impl Fn(usize) -> EncodeFloat) -> (usize, Vec<f32>) {
+        let (mut size, mut heard, mut error) = (0, Vec::new(), 0);
+        // SAFETY: the states are used by this thread only and freed once, and
+        // every length is that of the buffer it is passed with.
+        unsafe {
+            let encoder =
+                opus_encoder_create(48_000, 2, OPUS_APPLICATION_AUDIO as i32, &mut error);
+            assert_eq!(error, 0);
+            let decoder = opus_decoder_create(48_000, 2, &mut error);
+            assert_eq!(error, 0);
+            let request = OPUS_SET_BITRATE_REQUEST as i32;
+            assert_eq!(opus_encoder_ctl(encoder, request, 128_000), 0);
+            for (index, frame) in pcm.chunks_exact(FRAME * 2).enumerate() {
+                let (mut packet, mut out) = ([0; 1275], [0.0; FRAME * 2]);
+                let encode = choose(index);
+                let bytes = encode(encoder, frame.as_ptr(), 960, packet.as_mut_ptr(), 1275);
+                assert!(bytes > 0, "packet {index}: {bytes}");
+                let samples =
+                    opus_decode_float(decoder, packet.as_ptr(), bytes, out.as_mut_ptr(), 960, 0);
+                assert_eq!(samples, 960);
+                size += bytes as usize;
+                heard.extend(out);
+            }
+            opus_encoder_destroy(encoder);
+            opus_decoder_destroy(decoder);
+        }
+        (size, heard)
+    }
+
+    /// How far what is heard is from the original, in decibels below it.
+    fn distance(pcm: &[f32], heard: &[f32]) -> f64 {
+        // What the encoder delays: 6.5 ms.
+        const DELAY: usize = 312 * 2;
+        let (mut signal, mut noise) = (0.0, 0.0);
+        for (&a, &b) in pcm.iter().zip(&heard[DELAY..]) {
+            signal += f64::from(a).powi(2);
+            noise += f64::from(a - b).powi(2);
+        }
+        10.0 * (signal / noise).log10()
+    }
+
+    #[test]
+    fn both_builds_sound_the_same() {
+        let pcm = music(10);
+        let (usual_size, usual) = through(&pcm, |_| opus_encode_float);
+        let (size, heard) = through(&pcm, |_| fastest_encode_float());
+        let (usual, heard) = (distance(&pcm, &usual), distance(&pcm, &heard));
+        assert!(usual > 10.0, "{usual} dB: this does not measure anything");
+        assert!((usual - heard).abs() < 0.1, "{usual} dB became {heard} dB");
+        assert!(size.abs_diff(usual_size) * 100 < usual_size, "{usual_size} became {size}");
+    }
+
+    #[test]
+    fn a_state_may_go_from_one_build_to_the_other() {
+        let pcm = music(10);
+        let (_, usual) = through(&pcm, |_| opus_encode_float);
+        let (_, mixed) = through(&pcm, |index| match index % 3 {
+            0 => opus_encode_float,
+            _ => fastest_encode_float(),
+        });
+        let (usual, mixed) = (distance(&pcm, &usual), distance(&pcm, &mixed));
+        assert!((usual - mixed).abs() < 0.1, "{usual} dB became {mixed} dB");
+    }
+
+    #[test]
+    fn samples_that_are_no_numbers_do_not_last() {
+        let clean = music(4);
+        for broken in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            let mut pcm = clean.clone();
+            pcm[96_000..96_200].fill(broken);
+            let (_, heard) = through(&pcm, |_| fastest_encode_float());
+            // From one second after it.
+            let after = 96_000 * 2;
+            let far = distance(&clean[after..], &heard[after..]);
+            assert!(far > 10.0, "{broken}: {far} dB");
+        }
+    }
+
+    /// Each path of the encoder has its own code: how many sizes of a transform
+    /// there are, how a band is searched, and what is left out with less effort.
+    #[test]
+    fn both_builds_sound_the_same_whatever_is_asked_of_them() {
+        // Clicks, which are encoded in short blocks, over the music.
+        let mut stereo = music(3);
+        for click in stereo.chunks_mut(2 * 7_321) {
+            click[..64].fill(0.9);
+        }
+        let mono: Vec<f32> = stereo.chunks_exact(2).map(|s| (s[0] + s[1]) / 2.0).collect();
+        let mut changes = Vec::new();
+        for (channels, pcm) in [(1, &mono), (2, &stereo)] {
+            for effort in [0, 1, 4, 6, 9, 10] {
+                for bits in [24_000, 64_000, 128_000, 320_000, 510_000] {
+                    for frame in [120, 240, 480, 960, 1920, 2880] {
+                        let ask = Asked { channels, effort, bits, frame };
+                        let (usual_size, usual) = encoded(pcm, ask, opus_encode_float);
+                        let (size, heard) = encoded(pcm, ask, fastest_encode_float());
+                        let change = noise(pcm, &heard, ask) - noise(pcm, &usual, ask);
+                        // With so few bits, which kind of coding suits the music
+                        // is a close call, and rounding may turn it.
+                        assert!(bits == 24_000 || change.abs() < 0.25, "{ask:?}: {change} dB");
+                        changes.push(change);
+                        assert!(size.abs_diff(usual_size) * 50 <= usual_size, "{ask:?}: {usual_size} became {size}");
+                    }
+                }
+            }
+        }
+        changes.sort_by(f64::total_cmp);
+        let middle = changes[changes.len() / 2];
+        let off = changes.iter().filter(|change| change.abs() > 0.1).count();
+        assert!(middle.abs() < 0.01, "half of all differ by {middle} dB");
+        assert!(off * 10 < changes.len(), "{off} of {} differ", changes.len());
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct Asked {
+        channels: usize,
+        effort: i32,
+        bits: i32,
+        frame: usize,
+    }
+
+    fn encoded(pcm: &[f32], ask: Asked, encode: EncodeFloat) -> (usize, Vec<f32>) {
+        let (mut size, mut heard, mut error) = (0, Vec::new(), 0);
+        let channels = ask.channels as i32;
+        // SAFETY: every buffer has the length that is passed with it.
+        unsafe {
+            let encoder = opus_encoder_create(48_000, channels, OPUS_APPLICATION_AUDIO as i32, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_BITRATE_REQUEST as i32, ask.bits), OPUS_OK as i32);
+            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY_REQUEST as i32, ask.effort), OPUS_OK as i32);
+            let decoder = opus_decoder_create(48_000, channels, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            let (mut packet, mut out) = ([0; 4000], vec![0.0; 5760 * ask.channels]);
+            for frame in pcm.chunks_exact(ask.frame * ask.channels) {
+                let samples = ask.frame as i32;
+                let bytes = encode(encoder, frame.as_ptr(), samples, packet.as_mut_ptr(), 4000);
+                assert!(bytes > 0, "{ask:?}: {bytes}");
+                let got = opus_decode_float(decoder, packet.as_ptr(), bytes, out.as_mut_ptr(), 5760, 0);
+                assert_eq!(got, samples);
+                size += bytes as usize;
+                heard.extend_from_slice(&out[..frame.len()]);
+            }
+            opus_encoder_destroy(encoder);
+            opus_decoder_destroy(decoder);
+        }
+        (size, heard)
+    }
+
+    fn apart(a: &[f32], b: &[f32]) -> f64 {
+        let of = |x: f64, (a, b): (&f32, &f32)| x + f64::from(a - b).powi(2);
+        let signal: f64 = a.iter().map(|a| f64::from(*a).powi(2)).sum();
+        10.0 * (signal / a.iter().zip(b).fold(1e-12, of)).log10()
+    }
+
+    fn noise(pcm: &[f32], heard: &[f32], ask: Asked) -> f64 {
+        let delay = 312 * ask.channels;
+        apart(&pcm[..heard.len() - delay], &heard[delay..])
+    }
+
+    /// With this build and processor there are two, or the tests above compare
+    /// one with itself.
+    #[test]
+    #[cfg(opus_newer)]
+    fn the_second_build_is_used_where_it_can_be() {
+        let can = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("bmi2");
+        assert_eq!(is_built_for_this_processor(), can);
+    }
+}

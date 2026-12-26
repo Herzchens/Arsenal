@@ -576,7 +576,7 @@ impl Probe {
 
                 // Try to find the best matching format or metadata.
                 if let Some(probed) = self.find_best_reader(mss, false)? {
-                    warn_junk_bytes(mss.pos(), init_pos);
+                    warn_junk_bytes(mss, init_pos)?;
                     return Ok(probed);
                 }
 
@@ -751,11 +751,30 @@ fn score(
     result
 }
 
-fn warn_junk_bytes(pos: u64, init_pos: u64) {
+fn warn_junk_bytes(mss: &mut MediaSourceStream, init_pos: u64) -> Result<()> {
     // Warn if junk bytes were skipped.
-    if pos > init_pos {
-        warn!("skipped {} bytes of junk at {}", pos - init_pos, init_pos);
+    let junk = count_junk_bytes(mss, init_pos)?;
+    if junk > 0 {
+        warn!("skipped {junk} bytes of junk at {init_pos}");
     }
+    Ok(())
+}
+
+/// How many of the bytes from `init_pos` to the marker that was found, where the stream is, belong
+/// to nothing.
+fn count_junk_bytes(mss: &mut MediaSourceStream, init_pos: u64) -> Result<u64> {
+    let skipped = mss.pos() - init_pos;
+    if skipped < 4 {
+        return Ok(skipped);
+    }
+
+    // The marker of an MP4 file comes after the length of its first atom, to which the reader goes
+    // back.
+    let mut marker = [0; 4];
+    let len = mss.read_buf(&mut marker)?;
+    mss.seek_buffered_rel(-(len as isize));
+
+    Ok(if &marker == b"ftyp" { skipped - 4 } else { skipped })
 }
 
 /// Convenience macro for declaring a `ProbeData` for a `FormatReader`.
@@ -798,4 +817,31 @@ macro_rules! support_metadata {
             anchors: $anchors,
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// The junk that is found in `data` before a marker at `marker`.
+    fn junk(data: &'static [u8], marker: u64) -> u64 {
+        let mut mss = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
+        mss.ignore_bytes(marker).unwrap();
+        let junk = count_junk_bytes(&mut mss, 0).unwrap();
+        assert_eq!(mss.pos(), marker);
+        junk
+    }
+
+    #[test]
+    fn the_length_before_the_marker_of_an_mp4_file_is_no_junk() {
+        assert_eq!(junk(b"\0\0\0\x18ftypM4A ", 4), 0);
+        assert_eq!(junk(b"??\0\0\0\x18ftypM4A ", 6), 2);
+        // There is no room for one.
+        assert_eq!(junk(b"\0\x18ftypM4A ", 2), 2);
+        assert_eq!(junk(b"????OggS", 4), 4);
+        assert_eq!(junk(b"OggS", 0), 0);
+        assert_eq!(junk(b"?O", 1), 1);
+    }
 }

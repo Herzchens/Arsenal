@@ -41,10 +41,16 @@
 #include "mathops.h"
 #include "stack_alloc.h"
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT) && !defined(CUSTOM_MODES)
+#define USE_AVX2_FFT
+#include "x86/kiss_fft_avx2.h"
+#endif
+
 /* The guts header contains all the multiplication and addition macros that are defined for
    complex numbers.  It also delares the kf_ internal functions.
 */
 
+#ifndef USE_AVX2_FFT
 static void kf_bfly2(
                      kiss_fft_cpx * Fout,
                      int m,
@@ -310,6 +316,7 @@ static void kf_bfly5(
 
 
 #endif
+#endif /* USE_AVX2_FFT */
 
 
 #ifdef CUSTOM_MODES
@@ -545,6 +552,26 @@ void opus_fft_impl(const kiss_fft_state *st,kiss_fft_cpx *fout)
           m2 = st->factors[2*i-1];
        else
           m2 = 1;
+#ifdef USE_AVX2_FFT
+       switch (st->factors[2*i])
+       {
+       case 2:
+          kf_bfly2_avx2(fout, fstride[i]);
+          break;
+       case 4:
+          if (m==1)
+             kf_bfly4_first_avx2(fout, fstride[i]);
+          else
+             kf_bfly4_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
+          break;
+       case 3:
+          kf_bfly3_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
+          break;
+       case 5:
+          kf_bfly5_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
+          break;
+       }
+#else
        switch (st->factors[2*i])
        {
        case 2:
@@ -562,6 +589,7 @@ void opus_fft_impl(const kiss_fft_state *st,kiss_fft_cpx *fout)
           break;
  #endif
        }
+#endif
        m = m2;
     }
 }

@@ -59,6 +59,10 @@
 #include <stdio.h>
 #endif
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+#include <immintrin.h>
+#endif
+
 #define MAX_ENCODER_BUFFER 480
 
 #ifndef DISABLE_FLOAT_API
@@ -438,7 +442,37 @@ static void dc_reject(const opus_val16 *in, opus_int32 cutoff_Hz, opus_val16 *ou
       float m0, m2;
       m0 = hp_mem[0];
       m2 = hp_mem[2];
-      for (i=0;i<len;i++)
+      i=0;
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+      {
+         /* Four steps at once: what is left of the mean after each, and the
+            sums of the samples in between with powers of coef2. */
+         const float q = coef2;
+         const __m256 c8 = _mm256_set1_ps(coef), tiny = _mm256_set1_ps(VERY_SMALL);
+         const __m256 q1 = _mm256_set1_ps(q), q2 = _mm256_set1_ps(q*q);
+         const __m256 powers = _mm256_setr_ps(q, q*q, q*q*q, q*q*q*q, q, q*q, q*q*q, q*q*q*q);
+         __m256 m = _mm256_setr_ps(m0, m0, m0, m0, m2, m2, m2, m2);
+         for (;i<len-3;i+=4)
+         {
+            /* The channels one after the other */
+            __m256 a = _mm256_loadu_ps(in+2*i), x, p, before;
+            x = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(
+                  _mm256_permute_ps(a, _MM_SHUFFLE(3, 1, 2, 0))), _MM_SHUFFLE(3, 1, 2, 0)));
+            p = _mm256_fmadd_ps(c8, x, tiny);
+            p = _mm256_fmadd_ps(q1, _mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(p), 4)), p);
+            p = _mm256_fmadd_ps(q2, _mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(p), 8)), p);
+            p = _mm256_fmadd_ps(powers, m, p);
+            before = _mm256_blend_ps(_mm256_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), m, 0x11);
+            m = _mm256_permute_ps(p, 0xff);
+            x = _mm256_sub_ps(x, before);
+            x = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(x), _MM_SHUFFLE(3, 1, 2, 0)));
+            _mm256_storeu_ps(out+2*i, _mm256_permute_ps(x, _MM_SHUFFLE(3, 1, 2, 0)));
+         }
+         m0 = _mm256_cvtss_f32(m);
+         m2 = _mm_cvtss_f32(_mm256_extractf128_ps(m, 1));
+      }
+#endif
+      for (;i<len;i++)
       {
          opus_val32 x0, x1, out0, out1;
          x0 = in[2*i+0];

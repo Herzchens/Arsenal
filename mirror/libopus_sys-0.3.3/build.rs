@@ -1,6 +1,6 @@
 #[cfg(feature = "generate_binding")]
 use std::path::PathBuf;
-use std::{env, fmt::Display, path::Path};
+use std::{env, fmt::Display, path::Path, process::Command};
 
 /// Outputs the library-file's prefix as word usable for actual arguments on
 /// commands or paths.
@@ -32,6 +32,66 @@ fn generate_binding() {
         .expect("Could not write binding to the file at `src/lib.rs`");
 
     println!("cargo:info=Successfully generated binding.");
+}
+
+/// What the second copy of the encoder may use. `is_usable` in `src/lib.rs`
+/// looks for the same at run time, where `bmi` is called `bmi1`.
+const NEWER: [&str; 5] = ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt"];
+
+/// What is called in the second copy. It works on the encoder states of the
+/// first one: both are the same source with the same options, and none of those
+/// that differ changes a structure.
+const CALLED: [&str; 3] = ["opus_encode", "opus_encode_float", "opus_encoder_get_size"];
+
+/// Whether a second copy of the encoder is built. The two of them have all names
+/// in common, and only the tools of Linux can hide those of one.
+fn is_built_twice(is_static: bool) -> bool {
+    let target = |what: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).unwrap_or_default();
+    is_static
+        && target("ARCH") == "x86_64"
+        && target("OS") == "linux"
+        && env::var("HOST").ok() == env::var("TARGET").ok()
+}
+
+fn run(command: &mut Command) {
+    let status = command.status().unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    assert!(status.success(), "{command:?}: {status}");
+}
+
+/// Builds the library once more for processors with AVX2 and FMA, about a tenth
+/// faster, as one object that shows nothing but `CALLED`, with `_newer` behind
+/// the names.
+fn build_newer(mut cfg: cmake::Config) {
+    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("newer");
+    std::fs::create_dir_all(&out).unwrap();
+    for flag in NEWER {
+        cfg.cflag(flag);
+    }
+    // Both leave out what only matters for samples that are not finite. The
+    // encoder recovers from those all the same, as a test in `src/lib.rs` shows.
+    cfg.define("OPUS_FLOAT_APPROX", "ON").define("OPUS_FAST_MATH", "ON");
+    let library = cfg.out_dir(&out).build().join("lib").join("libopus.a");
+    let object = out.join("opus_newer.o");
+    run(Command::new("ld")
+        .args(["-r", "--whole-archive"])
+        .arg(&library)
+        .arg("-o")
+        .arg(&object));
+    let mut hide = Command::new("objcopy");
+    for name in CALLED {
+        hide.arg(format!("--keep-global-symbol={name}"));
+    }
+    run(hide.arg(&object));
+    let mut rename = Command::new("objcopy");
+    for name in CALLED {
+        rename.arg(format!("--redefine-sym={name}={name}_newer"));
+    }
+    run(rename.arg(&object));
+    let archive = out.join("libopus_newer.a");
+    run(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+    println!("cargo:rustc-link-lib=static=opus_newer");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-cfg=opus_newer");
 }
 
 fn build_opus(is_static: bool) {
@@ -107,6 +167,9 @@ fn build_opus(is_static: bool) {
         .define("OPUS_INSTALL_PKG_CONFIG_MODULE", "OFF");
 
     let opus_build_dir = cfg.build();
+    if is_built_twice(is_static) {
+        build_newer(cfg);
+    }
     link_opus(is_static, opus_build_dir.display())
 }
 
@@ -214,6 +277,7 @@ fn bundled_enabled() -> bool {
 fn main() {
     // Rebuild if vendored sources or relevant env vars change
     println!("cargo:rerun-if-changed=opus");
+    println!("cargo:rustc-check-cfg=cfg(opus_newer)");
     println!("cargo:rerun-if-env-changed=OPUS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=LIBOPUS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=OPUS_BUNDLED");

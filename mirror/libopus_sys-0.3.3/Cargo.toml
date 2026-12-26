@@ -73,8 +73,5 @@ optional = true
 [build-dependencies.cmake]
 version = "0.1"
 
-[build-dependencies.log]
-version = "0.4"
-
-[build-dependencies.pkg-config]
+[target.'cfg(any(unix, target_env = "gnu"))'.build-dependencies.pkg-config]
 version = "0.3"

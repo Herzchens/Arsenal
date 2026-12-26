@@ -1,0 +1,2574 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5debfa3..e195b27 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -11,9 +11,9 @@
+ 
+ [package]
+ edition = "2024"
+-rust-version = "1.85"
++rust-version = "1.88"
+ name = "symphonia-bundle-mp3"
+-version = "0.6.1"
++version = "0.6.1+1"
+ authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
+ build = false
+ autolib = false
+@@ -22,7 +22,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Pure Rust MP1, MP2, and MP3 demuxer and decoder (a part of project Symphonia)."
+-homepage = "https://github.com/pdeljanov/Symphonia"
+ readme = "README.md"
+ keywords = [
+     "audio",
+diff --git a/src/common.rs b/src/common.rs
+index 0a60188..e03eebf 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -99,8 +99,10 @@ pub enum Emphasis {
+ pub struct FrameHeader {
+     pub version: MpegVersion,
+     pub layer: MpegLayer,
++    #[cfg(feature = "mp2")]
+     pub bitrate: u32,
+     pub sample_rate: u32,
++    #[cfg(feature = "mp3")]
+     pub sample_rate_idx: usize,
+     pub channel_mode: ChannelMode,
+     #[allow(dead_code)]
+diff --git a/src/decoder.rs b/src/decoder.rs
+index f9f4aed..d6523fa 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -34,9 +34,9 @@ use crate::layer3;
+ 
+ enum State {
+     #[cfg(feature = "mp1")]
+-    Layer1(layer1::Layer1),
++    Layer1(Box<layer1::Layer1>),
+     #[cfg(feature = "mp2")]
+-    Layer2(layer2::Layer2),
++    Layer2(Box<layer2::Layer2>),
+     #[cfg(feature = "mp3")]
+     Layer3(Box<layer3::Layer3>),
+ }
+@@ -45,9 +45,9 @@ impl State {
+     fn new(codec: AudioCodecId) -> Self {
+         match codec {
+             #[cfg(feature = "mp1")]
+-            CODEC_ID_MP1 => State::Layer1(layer1::Layer1::new()),
++            CODEC_ID_MP1 => State::Layer1(Box::new(layer1::Layer1::new())),
+             #[cfg(feature = "mp2")]
+-            CODEC_ID_MP2 => State::Layer2(layer2::Layer2::new()),
++            CODEC_ID_MP2 => State::Layer2(Box::new(layer2::Layer2::new())),
+             #[cfg(feature = "mp3")]
+             CODEC_ID_MP3 => State::Layer3(Box::new(layer3::Layer3::new())),
+             _ => unreachable!(),
+diff --git a/src/demuxer.rs b/src/demuxer.rs
+index fc0830f..2830fdd 100644
+--- a/src/demuxer.rs
++++ b/src/demuxer.rs
+@@ -265,10 +265,10 @@ impl FormatReader for MpaReader<'_> {
+         if required_ts < min_ts {
+             return seek_error(SeekErrorKind::OutOfRange);
+         }
+-        else if let Some(max_ts) = max_ts {
+-            if required_ts > max_ts {
+-                return seek_error(SeekErrorKind::OutOfRange);
+-            }
++        else if let Some(max_ts) = max_ts
++            && required_ts > max_ts
++        {
++            return seek_error(SeekErrorKind::OutOfRange);
+         }
+ 
+         let is_seekable = self.reader.is_seekable();
+@@ -641,14 +641,13 @@ fn read_mpeg_frame_strict(reader: &mut MediaSourceStream<'_>) -> Result<(FrameHe
+ 
+ /// Check if a sync word parses to a frame header that is similar to the one provided.
+ fn is_frame_header_similar(header: &FrameHeader, sync: u32) -> bool {
+-    if let Ok(candidate) = header::parse_frame_header(sync) {
+-        if header.version == candidate.version
+-            && header.layer == candidate.layer
+-            && header.sample_rate == candidate.sample_rate
+-            && header.n_channels() == candidate.n_channels()
+-        {
+-            return true;
+-        }
++    if let Ok(candidate) = header::parse_frame_header(sync)
++        && header.version == candidate.version
++        && header.layer == candidate.layer
++        && header.sample_rate == candidate.sample_rate
++        && header.n_channels() == candidate.n_channels()
++    {
++        return true;
+     }
+ 
+     false
+@@ -1055,8 +1054,10 @@ mod tests {
+         let header = FrameHeader {
+             version: MpegVersion::Mpeg1,
+             layer: MpegLayer::Layer3,
++            #[cfg(feature = "mp2")]
+             bitrate: 128000,
+             sample_rate: 44100,
++            #[cfg(feature = "mp3")]
+             sample_rate_idx: 0,
+             channel_mode: ChannelMode::Stereo,
+             emphasis: Emphasis::None,
+@@ -1085,8 +1086,10 @@ mod tests {
+         let header = FrameHeader {
+             version: MpegVersion::Mpeg1,
+             layer: MpegLayer::Layer3,
++            #[cfg(feature = "mp2")]
+             bitrate: 128000,
+             sample_rate: 44100,
++            #[cfg(feature = "mp3")]
+             sample_rate_idx: 0,
+             channel_mode: ChannelMode::Stereo,
+             emphasis: Emphasis::None,
+diff --git a/src/header.rs b/src/header.rs
+index 4123081..1172fd3 100644
+--- a/src/header.rs
++++ b/src/header.rs
+@@ -218,11 +218,17 @@ pub fn parse_frame_header(header: u32) -> Result<FrameHeader> {
+     // Calculate the frame size in bytes, excluding the header.
+     let frame_size = (frame_size_slots * slot_size) - 4;
+ 
++    // Only Layer 3 has tables for each sample rate.
++    #[cfg(not(feature = "mp3"))]
++    let _ = sample_rate_idx;
++
+     Ok(FrameHeader {
+         version,
+         layer,
++        #[cfg(feature = "mp2")]
+         bitrate,
+         sample_rate,
++        #[cfg(feature = "mp3")]
+         sample_rate_idx,
+         channel_mode,
+         emphasis,
+diff --git a/b/src/lanes.rs b/src/lanes.rs
+new file mode 100644
+index 0000000..bda2d5d
+--- /dev/null
++++ b/src/lanes.rs
+@@ -0,0 +1,359 @@
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this
++// file, You can obtain one at https://mozilla.org/MPL/2.0/.
++
++//! Eight samples that go through the same calculation together.
++//!
++//! The calculations are written once, for any `Eight`. Processors with AVX2 do them with `Avx2`, all
++//! others with `Lanes`. Both have the same result to the last bit.
++//!
++//! All unsafe code of this crate is in this file. The compiler does not find the instructions for
++//! eight samples by itself in calculations of this size, and there is no safe way to ask for ones
++//! that not every processor has.
++
++use core::ops::{Add, Mul, Neg, Sub};
++
++/// Eight samples. An operation is done to each of them.
++pub trait Eight:
++    Copy
++    + Add<Output = Self>
++    + Sub<Output = Self>
++    + Mul<Output = Self>
++    + Mul<f32, Output = Self>
++    + Neg<Output = Self>
++{
++    /// Shows that this processor has the instructions.
++    type Proof: Copy;
++
++    fn load(proof: Self::Proof, samples: &[f32; 8]) -> Self;
++
++    fn store(self, samples: &mut [f32; 8]);
++
++    /// The last sample first.
++    #[cfg(feature = "mp3")]
++    fn reversed(self) -> Self;
++
++    /// Makes columns of rows.
++    fn transposed(rows: [Self; 8]) -> [Self; 8];
++
++    #[inline(always)]
++    fn zero(proof: Self::Proof) -> Self {
++        Self::load(proof, &[0.0; 8])
++    }
++}
++
++/// Eight samples for any processor.
++#[derive(Clone, Copy)]
++pub struct Lanes([f32; 8]);
++
++impl Lanes {
++    #[inline(always)]
++    fn with(mut self, other: Self, f: impl Fn(f32, f32) -> f32) -> Self {
++        for (a, b) in self.0.iter_mut().zip(other.0) {
++            *a = f(*a, b);
++        }
++        self
++    }
++}
++
++impl Add for Lanes {
++    type Output = Self;
++
++    #[inline(always)]
++    fn add(self, other: Self) -> Self {
++        self.with(other, |a, b| a + b)
++    }
++}
++
++impl Sub for Lanes {
++    type Output = Self;
++
++    #[inline(always)]
++    fn sub(self, other: Self) -> Self {
++        self.with(other, |a, b| a - b)
++    }
++}
++
++impl Mul for Lanes {
++    type Output = Self;
++
++    #[inline(always)]
++    fn mul(self, other: Self) -> Self {
++        self.with(other, |a, b| a * b)
++    }
++}
++
++impl Mul<f32> for Lanes {
++    type Output = Self;
++
++    #[inline(always)]
++    fn mul(self, factor: f32) -> Self {
++        self * Lanes([factor; 8])
++    }
++}
++
++impl Neg for Lanes {
++    type Output = Self;
++
++    #[inline(always)]
++    fn neg(self) -> Self {
++        Lanes(self.0.map(|a| -a))
++    }
++}
++
++impl Eight for Lanes {
++    type Proof = ();
++
++    #[inline(always)]
++    fn load((): (), samples: &[f32; 8]) -> Self {
++        Lanes(*samples)
++    }
++
++    #[inline(always)]
++    fn store(self, samples: &mut [f32; 8]) {
++        *samples = self.0;
++    }
++
++    #[inline(always)]
++    #[cfg(feature = "mp3")]
++    fn reversed(mut self) -> Self {
++        self.0.reverse();
++        self
++    }
++
++    #[inline(always)]
++    fn transposed(rows: [Self; 8]) -> [Self; 8] {
++        core::array::from_fn(|i| Lanes(core::array::from_fn(|j| rows[j].0[i])))
++    }
++}
++
++#[cfg(target_arch = "x86_64")]
++pub use avx2::{Avx2, HasAvx2};
++
++#[cfg(target_arch = "x86_64")]
++mod avx2 {
++    use super::*;
++    use core::arch::x86_64::*;
++
++    /// This processor has AVX2, and what the functions of `compiled_for_processor` are compiled for.
++    #[derive(Clone, Copy)]
++    pub struct HasAvx2(());
++
++    impl HasAvx2 {
++        #[inline(always)]
++        pub fn detect() -> Option<Self> {
++            let has_all = is_x86_feature_detected!("avx2")
++                && is_x86_feature_detected!("bmi1")
++                && is_x86_feature_detected!("bmi2")
++                && is_x86_feature_detected!("lzcnt");
++
++            has_all.then_some(HasAvx2(()))
++        }
++    }
++
++    /// Eight samples in one register. There is no other way to make the first of them than `load`,
++    /// which takes a `HasAvx2`. So whoever has a value of this type may use AVX2.
++    #[derive(Clone, Copy)]
++    pub struct Avx2(__m256);
++
++    impl Add for Avx2 {
++        type Output = Self;
++
++        #[inline(always)]
++        fn add(self, other: Self) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            Avx2(unsafe { _mm256_add_ps(self.0, other.0) })
++        }
++    }
++
++    impl Sub for Avx2 {
++        type Output = Self;
++
++        #[inline(always)]
++        fn sub(self, other: Self) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            Avx2(unsafe { _mm256_sub_ps(self.0, other.0) })
++        }
++    }
++
++    impl Mul for Avx2 {
++        type Output = Self;
++
++        #[inline(always)]
++        fn mul(self, other: Self) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            Avx2(unsafe { _mm256_mul_ps(self.0, other.0) })
++        }
++    }
++
++    impl Mul<f32> for Avx2 {
++        type Output = Self;
++
++        #[inline(always)]
++        fn mul(self, factor: f32) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            self * Avx2(unsafe { _mm256_set1_ps(factor) })
++        }
++    }
++
++    impl Neg for Avx2 {
++        type Output = Self;
++
++        #[inline(always)]
++        fn neg(self) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            Avx2(unsafe { _mm256_xor_ps(self.0, _mm256_set1_ps(-0.0)) })
++        }
++    }
++
++    impl Eight for Avx2 {
++        type Proof = HasAvx2;
++
++        #[inline(always)]
++        fn load(_: HasAvx2, samples: &[f32; 8]) -> Self {
++            // SAFETY: the processor has AVX2, and there are eight samples behind the pointer.
++            Avx2(unsafe { _mm256_loadu_ps(samples.as_ptr()) })
++        }
++
++        #[inline(always)]
++        fn store(self, samples: &mut [f32; 8]) {
++            // SAFETY: a value of this type shows that the processor has AVX2, and there is room for
++            // eight samples behind the pointer.
++            unsafe { _mm256_storeu_ps(samples.as_mut_ptr(), self.0) }
++        }
++
++        #[inline(always)]
++        #[cfg(feature = "mp3")]
++        fn reversed(self) -> Self {
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            Avx2(unsafe {
++                _mm256_permutevar8x32_ps(self.0, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0))
++            })
++        }
++
++        #[inline(always)]
++        fn transposed(rows: [Self; 8]) -> [Self; 8] {
++            let [r0, r1, r2, r3, r4, r5, r6, r7] = rows.map(|row| row.0);
++
++            // SAFETY: a value of this type shows that the processor has AVX2.
++            let columns = unsafe {
++                // Pairs of two rows, then fours of four rows, in both halves of the registers.
++                let (a0, a1) = (_mm256_unpacklo_ps(r0, r1), _mm256_unpackhi_ps(r0, r1));
++                let (a2, a3) = (_mm256_unpacklo_ps(r2, r3), _mm256_unpackhi_ps(r2, r3));
++                let (a4, a5) = (_mm256_unpacklo_ps(r4, r5), _mm256_unpackhi_ps(r4, r5));
++                let (a6, a7) = (_mm256_unpacklo_ps(r6, r7), _mm256_unpackhi_ps(r6, r7));
++
++                let (b0, b1) =
++                    (_mm256_shuffle_ps::<0x44>(a0, a2), _mm256_shuffle_ps::<0xee>(a0, a2));
++                let (b2, b3) =
++                    (_mm256_shuffle_ps::<0x44>(a1, a3), _mm256_shuffle_ps::<0xee>(a1, a3));
++                let (b4, b5) =
++                    (_mm256_shuffle_ps::<0x44>(a4, a6), _mm256_shuffle_ps::<0xee>(a4, a6));
++                let (b6, b7) =
++                    (_mm256_shuffle_ps::<0x44>(a5, a7), _mm256_shuffle_ps::<0xee>(a5, a7));
++
++                // The first halves, then the second ones.
++                [
++                    _mm256_permute2f128_ps::<0x20>(b0, b4),
++                    _mm256_permute2f128_ps::<0x20>(b1, b5),
++                    _mm256_permute2f128_ps::<0x20>(b2, b6),
++                    _mm256_permute2f128_ps::<0x20>(b3, b7),
++                    _mm256_permute2f128_ps::<0x31>(b0, b4),
++                    _mm256_permute2f128_ps::<0x31>(b1, b5),
++                    _mm256_permute2f128_ps::<0x31>(b2, b6),
++                    _mm256_permute2f128_ps::<0x31>(b3, b7),
++                ]
++            };
++
++            columns.map(Avx2)
++        }
++    }
++}
++
++/// Defines a function that calls another one, which is `#[inline(always)]`, with the `Eight` that
++/// suits the processor. For processors with AVX2 it is compiled with the instructions that these
++/// have.
++macro_rules! compiled_for_processor {
++    ($(#[$doc:meta])* $vis:vis fn $name:ident($($arg:ident: $type:ty),* $(,)?) $(-> $result:ty)? = $generic:ident;) => {
++        $(#[$doc])*
++        $vis fn $name($($arg: $type),*) $(-> $result)? {
++            #[cfg(target_arch = "x86_64")]
++            {
++                #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++                fn recent(has: $crate::lanes::HasAvx2, $($arg: $type),*) $(-> $result)? {
++                    $generic::<$crate::lanes::Avx2>(has, $($arg),*)
++                }
++
++                if let Some(has) = $crate::lanes::HasAvx2::detect() {
++                    // SAFETY: the processor has every feature that the function is compiled for.
++                    return unsafe { recent(has, $($arg),*) };
++                }
++            }
++
++            $generic::<$crate::lanes::Lanes>((), $($arg),*)
++        }
++    };
++}
++pub(crate) use compiled_for_processor;
++
++/// Checks a function with every `Eight` that this processor can use.
++#[cfg(test)]
++macro_rules! with_every_eight {
++    ($function:ident) => {
++        $function::<$crate::lanes::Lanes>(());
++
++        #[cfg(target_arch = "x86_64")]
++        if let Some(has) = $crate::lanes::HasAvx2::detect() {
++            $function::<$crate::lanes::Avx2>(has);
++        }
++    };
++}
++#[cfg(test)]
++pub(crate) use with_every_eight;
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn check<V: Eight>(proof: V::Proof) {
++        let a: [f32; 8] = [1.5, -2.0, 0.0, 4.25, -0.1, 6.0, 1e-30, 8.0];
++        let b: [f32; 8] = [0.3, 7.0, -3.0, 0.5, -0.0, 1e20, 2.0, -8.0];
++        let (x, y) = (V::load(proof, &a), V::load(proof, &b));
++
++        let check = |result: V, expected: fn(f32, f32) -> f32| {
++            let mut samples = [0.0; 8];
++            result.store(&mut samples);
++            for i in 0..8 {
++                assert_eq!(samples[i].to_bits(), expected(a[i], b[i]).to_bits(), "{i}");
++            }
++        };
++
++        check(x + y, |a, b| a + b);
++        check(x - y, |a, b| a - b);
++        check(x * y, |a, b| a * b);
++        check(x * 0.7, |a, _| a * 0.7);
++        check(-x, |a, _| -a);
++        check(V::zero(proof), |_, _| 0.0);
++
++        #[cfg(feature = "mp3")]
++        {
++            let mut reversed = [0.0; 8];
++            x.reversed().store(&mut reversed);
++            reversed.reverse();
++            assert_eq!(reversed, a);
++        }
++
++        let rows: [[f32; 8]; 8] =
++            core::array::from_fn(|i| core::array::from_fn(|j| (8 * i + j) as f32));
++        for (i, column) in V::transposed(rows.map(|row| V::load(proof, &row))).iter().enumerate() {
++            let mut samples = [0.0; 8];
++            column.store(&mut samples);
++            assert_eq!(samples, rows.map(|row| row[i]));
++        }
++    }
++
++    #[test]
++    fn every_eight_does_the_same() {
++        with_every_eight!(check);
++    }
++}
+diff --git a/src/layer1/mod.rs b/src/layer1/mod.rs
+index cda383c..a00b870 100644
+--- a/src/layer1/mod.rs
++++ b/src/layer1/mod.rs
+@@ -190,7 +190,8 @@ impl Layer for Layer1 {
+                 Some(p) => p,
+                 None => return decode_error("mp1: missing audio plane"),
+             };
+-            synthesis::synthesis(&mut self.synthesis[ch], 12, samples, plane);
++            let sub_bands = synthesis::sub_bands::<2>(12, samples);
++            synthesis::synthesis(&mut self.synthesis[ch], &sub_bands, &mut plane[..32 * 12]);
+         }
+ 
+         Ok(())
+diff --git a/src/layer2/mod.rs b/src/layer2/mod.rs
+index a3de12e..f7f470b 100644
+--- a/src/layer2/mod.rs
++++ b/src/layer2/mod.rs
+@@ -380,7 +380,8 @@ impl Layer for Layer2 {
+                 Some(p) => p,
+                 None => return decode_error("mp2: missing audio plane"),
+             };
+-            synthesis::synthesis(&mut self.synthesis[ch], 36, samples, plane);
++            let sub_bands = synthesis::sub_bands::<5>(36, samples);
++            synthesis::synthesis(&mut self.synthesis[ch], &sub_bands, &mut plane[..32 * 36]);
+         }
+ 
+         Ok(())
+diff --git a/src/layer3/bitstream.rs b/src/layer3/bitstream.rs
+index cbf3de4..1509f10 100644
+--- a/src/layer3/bitstream.rs
++++ b/src/layer3/bitstream.rs
+@@ -91,12 +91,12 @@ fn read_granule_channel_side_info<B: ReadBitsLtr>(
+ 
+         // When window switching is used, there are only two regions, therefore there are only
+         // two table selectors.
+-        for i in 0..2 {
+-            channel.table_select[i] = bs.read_bits_leq32(5)? as u8;
++        for value in &mut channel.table_select[..2] {
++            *value = bs.read_bits_leq32(5)? as u8;
+         }
+ 
+-        for i in 0..3 {
+-            channel.subblock_gain[i] = bs.read_bits_leq32(3)? as u8;
++        for value in &mut channel.subblock_gain[..3] {
++            *value = bs.read_bits_leq32(3)? as u8;
+         }
+ 
+         // When using window switching, the boundaries of region[0..3] are set implicitly according
+@@ -150,8 +150,8 @@ fn read_granule_channel_side_info<B: ReadBitsLtr>(
+         // If window switching is not used, the block type is always Long.
+         channel.block_type = BlockType::Long;
+ 
+-        for i in 0..3 {
+-            channel.table_select[i] = bs.read_bits_leq32(5)? as u8;
++        for value in &mut channel.table_select[..3] {
++            *value = bs.read_bits_leq32(5)? as u8;
+         }
+ 
+         // When window switching is not used, only LONG scale-factor bands are used for each region.
+@@ -263,8 +263,8 @@ pub(super) fn read_scale_factors_mpeg1<B: ReadBitsLtr>(
+         let n_sfb = if is_mixed { 8 + 3 * 3 } else { 6 * 3 };
+ 
+         if slen1 > 0 {
+-            for sfb in 0..n_sfb {
+-                channel.scalefacs[sfb] = bs.read_bits_leq32(slen1)? as u8;
++            for value in &mut channel.scalefacs[..n_sfb] {
++                *value = bs.read_bits_leq32(slen1)? as u8;
+             }
+             bits_read += n_sfb * slen1 as usize;
+         }
+@@ -273,8 +273,8 @@ pub(super) fn read_scale_factors_mpeg1<B: ReadBitsLtr>(
+         // 11..17 (scalefacs[17..35]) if the block is mixed, or bands 6..12 (scalefacs[18..36]) if
+         // not. Each band has a window of 3 with each scale factor being slen2 bits long.
+         if slen2 > 0 {
+-            for sfb in n_sfb..(n_sfb + (6 * 3)) {
+-                channel.scalefacs[sfb] = bs.read_bits_leq32(slen2)? as u8;
++            for value in &mut channel.scalefacs[n_sfb..(n_sfb + (6 * 3))] {
++                *value = bs.read_bits_leq32(slen2)? as u8;
+             }
+             bits_read += 6 * 3 * slen2 as usize;
+         }
+@@ -305,9 +305,8 @@ pub(super) fn read_scale_factors_mpeg1<B: ReadBitsLtr>(
+             // Otherwise, read the scale factors from the bitstream. Since scale factors are already
+             // zeroed out by default, don't do anything if slen is 0.
+             else if slen > 0 {
+-                for sfb in *start..*end {
+-                    frame_data.granules[gr].channels[ch].scalefacs[sfb] =
+-                        bs.read_bits_leq32(slen)? as u8;
++                for value in &mut frame_data.granules[gr].channels[ch].scalefacs[*start..*end] {
++                    *value = bs.read_bits_leq32(slen)? as u8;
+                 }
+                 bits_read += slen as usize * (end - start);
+             }
+@@ -414,8 +413,8 @@ pub(super) fn read_scale_factors_mpeg2<B: ReadBitsLtr>(
+         // slen == 0, but n_sfb > 0, then the those scale factors should be set to 0. Since all
+         // scalefacs are preinitialized to 0, this process may be skipped.
+         if slen > 0 {
+-            for sfb in start..(start + n_sfb) {
+-                channel.scalefacs[sfb] = bs.read_bits_leq32(slen)? as u8;
++            for value in &mut channel.scalefacs[start..(start + n_sfb)] {
++                *value = bs.read_bits_leq32(slen)? as u8;
+             }
+             bits_read += slen * n_sfb as u32;
+         }
+diff --git a/src/layer3/codebooks.rs b/src/layer3/codebooks.rs
+index 4624687..547fed8 100644
+--- a/src/layer3/codebooks.rs
++++ b/src/layer3/codebooks.rs
+@@ -5,8 +5,6 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this
+ // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+-use symphonia_core::io::vlc::*;
+-
+ use lazy_static::lazy_static;
+ 
+ #[rustfmt::skip]
+@@ -501,7 +499,6 @@ struct MpegTable {
+ struct MpegQuadsTable {
+     codes: &'static [u32],
+     lens: &'static [u8],
+-    wrap: u16,
+ }
+ 
+ static MPEG_TABLES: [MpegTable; 18] = [
+@@ -545,9 +542,9 @@ static MPEG_TABLES: [MpegTable; 18] = [
+ 
+ const MPEG_QUADS_TABLES: [MpegQuadsTable; 2] = [
+     // Table A
+-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A, wrap: 0x10 },
++    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A },
+     // Table B
+-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B, wrap: 0x10 },
++    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B },
+ ];
+ 
+ pub const CODEBOOK_LINBITS: [u32; 32] = [
+@@ -555,58 +552,200 @@ pub const CODEBOOK_LINBITS: [u32; 32] = [
+     13,
+ ];
+ 
+-fn mpeg_gen_value(i: u16, wrap: u16) -> u16 {
+-    ((i / wrap) << 4) | (i % wrap)
++/// What the next bits of the bitstream mean, by their value.
++///
++/// Codes are looked up with their first 8 bits. For longer ones, the entry that is found there says
++/// where the entries are that the bits after them choose from.
++pub struct Codebook {
++    first: [Code; 1 << 8],
++    others: Vec<Code>,
++    is_empty: bool,
+ }
+ 
+-lazy_static! {
+-    pub static ref CODEBOOK_TABLES: [Codebook<Entry16x16>; 18] = {
+-        let mut codebooks: [Codebook<Entry16x16>; 18] = Default::default();
++/// The entry of a `Codebook`.
++///
++/// For a code, bits 0..8 are its value, and bits 8..16 its length. For the first bits of longer
++/// codes, bits 8..16 are 0, bits 0..8 are how many of the bits after them choose the entry, and bits
++/// 16..32 where their entries begin.
++#[derive(Clone, Copy, Default)]
++pub struct Code(u32);
++
++impl Code {
++    /// The first sample, without its sign.
++    #[inline(always)]
++    pub fn x(self) -> usize {
++        (self.0 >> 4 & 0xf) as usize
++    }
++
++    /// The second sample, without its sign.
++    #[inline(always)]
++    pub fn y(self) -> usize {
++        (self.0 & 0xf) as usize
++    }
++
++    /// The length of the code in bits.
++    #[inline(always)]
++    pub fn len(self) -> u32 {
++        self.0 >> 8 & 0xff
++    }
++}
+ 
+-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_TABLES) {
+-            assert!(table.codes.len() == table.lens.len());
++impl Codebook {
++    fn new(codes: &[u32], lens: &[u8], wrap: u16) -> Self {
++        assert!(codes.len() == lens.len());
+ 
+-            let len = table.codes.len() as u16;
++        // How many bits follow each of the first 8 at most.
++        let mut more = [0; 1 << 8];
+ 
+-            // Generate values for the codebook.
+-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
+-                                           .collect();
++        for (&code, &len) in codes.iter().zip(lens) {
++            if len > 8 {
++                let more = &mut more[(code >> (len - 8)) as usize];
++                *more = u32::from(len - 8).max(*more);
++            }
++        }
+ 
+-            // Generate the codebook.
+-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
++        let mut first = [Code::default(); 1 << 8];
++        let mut others = Vec::new();
+ 
+-            // Decode a maximum of 8 bits per read.
+-            builder.bits_per_read(8);
++        for (first, more) in first.iter_mut().zip(more).filter(|(_, more)| *more > 0) {
++            *first = Code((others.len() as u32) << 16 | more);
++            others.resize(others.len() + (1 << more), Code::default());
++        }
+ 
+-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
++        for (i, (&code, &len)) in (0u16..).zip(codes.iter().zip(lens)) {
++            let value = ((i / wrap) << 4) | (i % wrap);
++            let entry = Code(u32::from(len) << 8 | u32::from(value));
++
++            // All values of the bits that begin with this code.
++            if len <= 8 {
++                let begin = (code as usize) << (8 - len);
++                first[begin..begin + (1 << (8 - len))].fill(entry);
++            }
++            else {
++                let rest = len - 8;
++                let Code(jump) = first[(code >> rest) as usize];
++                let free = (jump & 0xff) - u32::from(rest);
++                let begin = (jump >> 16) as usize + ((code as usize & ((1 << rest) - 1)) << free);
++                others[begin..begin + (1 << free)].fill(entry);
++            }
+         }
+ 
+-        codebooks
+-    };
++        Codebook { first, others, is_empty: codes.is_empty() }
++    }
++
++    /// Whether the table is not used, or says that all samples are zero.
++    pub fn is_empty(&self) -> bool {
++        self.is_empty
++    }
++
++    /// Finds the code that `bits` begins with, from the most significant bit.
++    #[inline(always)]
++    pub fn find(&self, bits: u64) -> Code {
++        let first = self.first[(bits >> 56) as usize];
++
++        if first.len() > 0 {
++            return first;
++        }
++
++        let rest = (bits << 8) >> (64 - (first.0 & 0xff));
++        self.others[(first.0 >> 16) as usize + rest as usize]
++    }
+ }
+ 
+ lazy_static! {
+-    pub static ref QUADS_CODEBOOK_TABLE: [Codebook<Entry16x16>; 2] = {
+-        let mut codebooks: [Codebook<Entry16x16>; 2] = Default::default();
++    pub static ref CODEBOOK_TABLES: [Codebook; 18] =
++        MPEG_TABLES.each_ref().map(|table| Codebook::new(table.codes, table.lens, table.wrap));
++}
+ 
+-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_QUADS_TABLES) {
+-            assert!(table.codes.len() == table.lens.len());
++/// Four samples of the count1 partition with their signs, by the next 10 bits of the bitstream: a
++/// code with up to 6 bits, and a sign for each sample that is not 0.
++pub struct Quads(Vec<Quad>);
+ 
+-            let len = table.codes.len() as u16;
++#[derive(Clone, Copy, Default)]
++pub struct Quad {
++    pub samples: [i8; 4],
++    /// The number of bits of the code and the signs.
++    pub len: u8,
++}
+ 
+-            // Generate values for the codebook.
+-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
+-                                           .collect();
++impl Quads {
++    fn new(table: &MpegQuadsTable) -> Self {
++        let mut quads = vec![Quad::default(); 1 << 10];
+ 
+-            // Generate the codebook.
+-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
++        for (value, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
++            let free = 10 - u32::from(len);
+ 
+-            // Decode a maximum of 8 bits per read.
+-            builder.bits_per_read(8);
++            for rest in 0..1 << free {
++                let mut quad = Quad { samples: [0; 4], len };
+ 
+-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
++                // The signs have the order of the samples.
++                for (i, sample) in quad.samples.iter_mut().enumerate() {
++                    if value & (8 >> i) != 0 {
++                        quad.len += 1;
++                        let sign = rest >> (10 - quad.len) & 1;
++                        *sample = if sign == 0 { 1 } else { -1 };
++                    }
++                }
++
++                quads[(code << free) as usize + rest as usize] = quad;
++            }
+         }
+ 
+-        codebooks
+-    };
++        Quads(quads)
++    }
++
++    /// Finds the samples that `bits` begins with, from the most significant bit.
++    #[inline(always)]
++    pub fn find(&self, bits: u64) -> Quad {
++        self.0[(bits >> 54) as usize]
++    }
++}
++
++lazy_static! {
++    pub static ref QUADS_TABLES: [Quads; 2] = MPEG_QUADS_TABLES.each_ref().map(Quads::new);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_code_is_found_whatever_follows_it() {
++        for (table, codebook) in MPEG_TABLES.iter().zip(CODEBOOK_TABLES.iter()) {
++            assert_eq!(codebook.is_empty(), table.codes.is_empty());
++
++            for (i, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
++                let bits = u64::from(code) << (64 - u32::from(len));
++
++                for rest in [0, u64::MAX >> len, 0x5555_5555_5555_5555 >> len] {
++                    let found = codebook.find(bits | rest);
++                    assert_eq!(found.len(), u32::from(len));
++                    assert_eq!(found.x() * usize::from(table.wrap) + found.y(), i);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn every_quad_is_found_with_its_signs() {
++        for (table, quads) in MPEG_QUADS_TABLES.iter().zip(QUADS_TABLES.iter()) {
++            for (value, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
++                let ones = value.count_ones();
++
++                for signs in 0..1u64 << ones {
++                    let bits = (u64::from(code) << ones | signs) << (64 - u32::from(len) - ones);
++                    let quad = quads.find(bits | (1 << 53));
++                    assert_eq!(u32::from(quad.len), u32::from(len) + ones);
++
++                    let mut left = ones;
++                    for (i, sample) in quad.samples.into_iter().enumerate() {
++                        let is_one = value & (8 >> i) != 0;
++                        left -= u32::from(is_one);
++                        let negative = signs >> left & 1 == 1;
++                        assert_eq!(sample, i8::from(is_one) * if negative { -1 } else { 1 });
++                    }
++                }
++            }
++        }
++    }
+ }
+diff --git a/src/layer3/hybrid_synthesis.rs b/src/layer3/hybrid_synthesis.rs
+index 3321bfd..6c771be 100644
+--- a/src/layer3/hybrid_synthesis.rs
++++ b/src/layer3/hybrid_synthesis.rs
+@@ -10,6 +10,9 @@
+ 
+ use crate::common::FrameHeader;
+ 
++use crate::lanes::{Eight, compiled_for_processor};
++use crate::synthesis::SubBands;
++
+ use super::{GranuleChannel, common::*};
+ 
+ use std::{convert::TryInto, f64};
+@@ -215,7 +218,8 @@ pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &
+ }
+ 
+ /// Applies the anti-aliasing filter to sub-bands that are not part of short blocks.
+-pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) {
++#[inline(always)]
++fn antialias<V: Eight>(proof: V::Proof, channel: &mut GranuleChannel, samples: &mut [f32; 576]) {
+     // The maximum number of sub-bands to anti-alias depends on block type.
+     let sb_limit = match channel.block_type {
+         // Short blocks are never anti-aliased.
+@@ -228,7 +232,8 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576])
+     };
+ 
+     // Amortize the lazy_static fetch over the entire anti-aliasing operation.
+-    let (cs, ca): &([f32; 8], [f32; 8]) = &ANTIALIAS_CS_CA;
++    let (cs, ca) = &*ANTIALIAS_CS_CA;
++    let (cs, ca) = (V::load(proof, cs), V::load(proof, ca));
+ 
+     // The sub-band that intersects the start of the rzero partition. All sub-bands after this one
+     // are zeroed and do-not need anti-aliasing.
+@@ -265,105 +270,173 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576])
+     // Note that all butterfly calculations only involve two samples, and all iterations are
+     // independant of each other. This lends itself well for SIMD processing.
+     for sb in (18..channel.rzero).step_by(18) {
+-        for i in 0..8 {
+-            let li = sb - 1 - i;
+-            let ui = sb + i;
+-            let lower = samples[li];
+-            let upper = samples[ui];
+-            samples[li] = lower * cs[i] - upper * ca[i];
+-            samples[ui] = upper * cs[i] + lower * ca[i];
+-        }
++        let (below, above) = samples[sb - 8..sb + 8].split_at_mut(8);
++        let below: &mut [f32; 8] = below.try_into().expect("slice is exactly 8 elements");
++        let above: &mut [f32; 8] = above.try_into().expect("slice is exactly 8 elements");
++
++        let lower = V::load(proof, below).reversed();
++        let upper = V::load(proof, above);
++
++        (lower * cs - upper * ca).reversed().store(below);
++        (upper * cs + lower * ca).store(above);
+     }
+ }
+ 
+-/// Performs hybrid synthesis (IMDCT and windowing).
+-pub(super) fn hybrid_synthesis(
+-    channel: &GranuleChannel,
+-    overlap: &mut [[f32; 18]; 32],
++/// The samples of the second halves of the IMDCTs, which are added to the first halves of the next
++/// granule. Each element holds the same sample of eight sub-bands.
++pub type Overlap = [[[f32; 8]; 18]; 4];
++
++/// The 18 samples of each sub-band that the synthesis makes audio of. The third element has two.
++pub type Synthesized = [SubBands; 3];
++
++compiled_for_processor! {
++    /// Applies the anti-aliasing filter, performs hybrid synthesis (IMDCT and windowing), and inverts
++    /// odd samples in odd sub-bands.
++    pub(super) fn hybrid_synthesis(
++        channel: &mut GranuleChannel,
++        overlap: &mut Overlap,
++        samples: &mut [f32; 576],
++        out: &mut Synthesized,
++    ) = synthesize;
++}
++
++#[inline(always)]
++fn synthesize<V: Eight>(
++    proof: V::Proof,
++    channel: &mut GranuleChannel,
++    overlap: &mut Overlap,
+     samples: &mut [f32; 576],
++    out: &mut Synthesized,
+ ) {
++    // Apply the anti-aliasing filter to all block types other than short.
++    antialias::<V>(proof, channel, samples);
++
+     // The first sub-band after the rzero partition boundary is the sub-band limit. All sub-bands
+     // past this are zeroed.
+     let sb_limit = channel.rzero.div_ceil(18);
+ 
+-    // Determine the split point of long and short blocks in terms of a sub-band index.
+-    //
+-    // Short blocks process 0 sub-bands as long blocks, mixed blocks process the first 2 sub-bands
+-    // as long blocks, and all other block types (long, start, end) process all 32 sub-bands as long
+-    // blocks.
+-    let sb_split = match channel.block_type {
+-        BlockType::Short { is_mixed: false } => 0,
+-        BlockType::Short { is_mixed: true } => 2,
+-        _ => 32,
+-    };
++    // Joint stereo processing may have left something there.
++    samples[18 * sb_limit..].fill(0.0);
+ 
+-    // If the split point is not 0, then some sub-bands need to be processed as long blocks using
+-    // the 36-point IMDCT.
+-    if sb_split > 0 {
+-        // Select the appropriate window given the block type.
+-        let window: &[f32; 36] = match channel.block_type {
+-            BlockType::Start => &IMDCT_WINDOWS[1],
+-            BlockType::End => &IMDCT_WINDOWS[3],
+-            _ => &IMDCT_WINDOWS[0],
+-        };
++    // Select the appropriate window for long blocks given the block type.
++    let window: &[f32; 36] = match channel.block_type {
++        BlockType::Start => &IMDCT_WINDOWS[1],
++        BlockType::End => &IMDCT_WINDOWS[3],
++        _ => &IMDCT_WINDOWS[0],
++    };
+ 
+-        let sb_long_end = sb_split.min(sb_limit);
++    let (is_short, n_long) = match channel.block_type {
++        BlockType::Short { is_mixed: false } => (true, 0),
++        // Mixed blocks process the first 2 sub-bands as long blocks.
++        BlockType::Short { is_mixed: true } => (true, 2),
++        _ => (false, 32),
++    };
+ 
+-        // For each of the sub-bands (18 samples each) in the long block...
+-        for sb in 0..sb_long_end {
+-            let start = 18 * sb;
++    // Inverts every second sub-band.
++    let inversion = V::load(proof, &[1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]);
+ 
+-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
+-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
+-                .try_into()
+-                .expect("slice is exactly 18 elements");
++    // Eight sub-bands are transformed together.
++    for (i, (samples, overlap)) in samples.as_chunks().0.iter().zip(overlap).enumerate() {
++        let mut x: [V; 18] = core::array::from_fn(|j| V::load(proof, &overlap[j]));
+ 
+-            // Perform the 36-point on the entire sub-band.
+-            imdct36::imdct36(sub_band, window, &mut overlap[sb]);
+-        }
+-    }
++        if 8 * i < sb_limit {
++            let gathered = gather(proof, samples);
++            let before = x;
++            let mut after = [V::zero(proof); 18];
+ 
+-    // If the split point is less-than 32, then some sub-bands need to be processed as short blocks
+-    // using the 12-point IMDCT on each of the three windows.
+-    if sb_split < 32 {
+-        // Select the short block window.
+-        let window: &[f32; 36] = &IMDCT_WINDOWS[2];
++            if 8 * i < n_long {
++                imdct36::imdct36(&gathered, window, &mut x, &mut after);
++            }
+ 
+-        let sb_short_begin = sb_split.min(sb_limit);
++            if is_short {
++                // Perform the 12-point IMDCT on each of the 3 short windows within the sub-bands (6
++                // samples each).
++                let mut short = before;
++                let mut short_after = [V::zero(proof); 18];
++                imdct12_win(proof, &gathered, &IMDCT_WINDOWS[2], &mut short, &mut short_after);
++
++                if 8 * i < n_long {
++                    for (long, short) in
++                        x.iter_mut().zip(short).chain(after.iter_mut().zip(short_after))
++                    {
++                        let (mut mixed, mut long_samples) = ([0f32; 8], [0f32; 8]);
++                        short.store(&mut mixed);
++                        long.store(&mut long_samples);
++                        mixed[..n_long].copy_from_slice(&long_samples[..n_long]);
++                        *long = V::load(proof, &mixed);
++                    }
++                }
++                else {
++                    (x, after) = (short, short_after);
++                }
++            }
+ 
+-        // For each of the sub-bands (18 samples each) in the short block...
+-        for sb in sb_short_begin..sb_limit {
+-            let start = 18 * sb;
++            for (overlap, after) in overlap.iter_mut().zip(after) {
++                after.store(overlap);
++            }
++        }
++        else {
++            // Every sub-band after the sub-band limit is zeroed, however, the overlap for that
++            // sub-band may be non-zero. That is what comes out.
++            *overlap = [[0f32; 8]; 18];
++        }
+ 
+-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
+-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
+-                .try_into()
+-                .expect("slice is exactly 18 elements");
++        // Invert every second sample in every second sub-band to negate the frequency inversion of
++        // the polyphase filterbank.
++        for odd in x.iter_mut().skip(1).step_by(2) {
++            *odd = *odd * inversion;
++        }
+ 
+-            // Perform the 12-point IMDCT on each of the 3 short windows within the sub-band (6
+-            // samples each).
+-            imdct12_win(sub_band, window, &mut overlap[sb]);
++        // Eight consecutive samples of each sub-band.
++        for (j, out) in out.iter_mut().enumerate() {
++            let rows =
++                core::array::from_fn(
++                    |k| {
++                        if 8 * j + k < 18 { x[8 * j + k] } else { V::zero(proof) }
++                    },
++                );
++            for (out, column) in out[8 * i..8 * (i + 1)].iter_mut().zip(V::transposed(rows)) {
++                column.store(out);
++            }
+         }
+     }
++}
+ 
+-    // Every sub-band after the the sub-band limit are zeroed, however, the overlap for that
+-    // sub-band may be non-zero. Therefore, copy it over.
+-    for sb in sb_limit..32 {
+-        let start = 18 * sb;
+-        let sub_band: &mut [f32; 18] =
+-            (&mut samples[start..(start + 18)]).try_into().expect("slice is exactly 18 elements");
++/// The first samples of eight sub-bands, then the second ones, and so on.
++#[inline(always)]
++fn gather<V: Eight>(proof: V::Proof, samples: &[f32; 144]) -> [V; 18] {
++    let mut x = [V::zero(proof); 18];
++
++    // The anti-aliasing filter has just written the first and the last eight samples of each
++    // sub-band. They are read as they were written, which is faster.
++    for at in [0, 10] {
++        let rows = core::array::from_fn(|sb| {
++            let row = &samples[18 * sb + at..18 * sb + at + 8];
++            V::load(proof, row.try_into().expect("slice is exactly 8 elements"))
++        });
++        x[at..at + 8].copy_from_slice(&V::transposed(rows));
++    }
+ 
+-        sub_band.copy_from_slice(&overlap[sb]);
+-        overlap[sb].fill(0.0);
++    for at in [8, 9] {
++        x[at] = V::load(proof, &core::array::from_fn(|sb| samples[18 * sb + at]));
+     }
++
++    x
+ }
+ 
+ /// Performs the 12-point IMDCT, and windowing for each of the 3 short windows of a short block, and
+-/// then overlap-adds the result.
+-fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
++/// then overlap-adds the result to `out`. What is left for the next granule is put into `overlap`.
++#[inline(always)]
++fn imdct12_win<V: Eight>(
++    proof: V::Proof,
++    x: &[V; 18],
++    window: &[f32; 36],
++    out: &mut [V; 18],
++    overlap: &mut [V; 18],
++) {
+     let cos12: &[[f32; 6]; 6] = &IMDCT_HALF_COS_12;
+ 
+-    let mut tmp = [0.0; 36];
++    let mut tmp = [V::zero(proof); 36];
+ 
+     for w in 0..3 {
+         for i in 0..3 {
+@@ -440,54 +513,23 @@ fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
+             // operations, and further split into left and right halves, each iteration of this loop
+             // produces 4 output samples.
+ 
+-            tmp[6 + 6 * w + 3 - i - 1] += -yl * window[3 - i - 1];
+-            tmp[6 + 6 * w + i + 3] += yl * window[i + 3];
+-            tmp[6 + 6 * w + i + 6] += yr * window[i + 6];
+-            tmp[6 + 6 * w + 12 - i - 1] += yr * window[12 - i - 1];
++            for (at, y) in [(3 - i - 1, -yl), (i + 3, yl), (i + 6, yr), (12 - i - 1, yr)] {
++                tmp[6 + 6 * w + at] = tmp[6 + 6 * w + at] + y * window[at];
++            }
+         }
+     }
+ 
+     // Overlap-add.
+     for i in 0..18 {
+-        x[i] = tmp[i] + overlap[i];
++        out[i] = tmp[i] + out[i];
+         overlap[i] = tmp[i + 18];
+     }
+ }
+ 
+-/// Inverts odd samples in odd sub-bands.
+-pub fn frequency_inversion(samples: &mut [f32; 576]) {
+-    // There are 32 sub-bands spanning 576 samples:
+-    //
+-    //        0    18    36    54    72    90   108       558    576
+-    //        +-----+-----+-----+-----+-----+-----+ . . . . +------+
+-    // s[i] = | sb0 | sb1 | sb2 | sb3 | sb4 | sb5 | . . . . | sb31 |
+-    //        +-----+-----+-----+-----+-----+-----+ . . . . +------+
+-    //
+-    // The odd sub-bands are thusly:
+-    //
+-    //      sb1  -> s[ 18.. 36]
+-    //      sb3  -> s[ 54.. 72]
+-    //      sb5  -> s[ 90..108]
+-    //      ...
+-    //      sb31 -> s[558..576]
+-    //
+-    // Each odd sample in the aforementioned sub-bands must be negated.
+-    for i in (18..576).step_by(36) {
+-        // Sample negation is unrolled into a 2x4 + 1 (9) operation to improve vectorization.
+-        for j in (i..i + 16).step_by(8) {
+-            samples[j + 1] = -samples[j + 1];
+-            samples[j + 3] = -samples[j + 3];
+-            samples[j + 5] = -samples[j + 5];
+-            samples[j + 7] = -samples[j + 7];
+-        }
+-        samples[i + 18 - 1] = -samples[i + 18 - 1];
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+-    use super::IMDCT_WINDOWS;
+-    use super::imdct12_win;
++    use super::{Eight, IMDCT_WINDOWS, gather, imdct12_win};
++    use crate::lanes::with_every_eight;
+     use std::f64;
+ 
+     fn imdct12_analytical(x: &[f32; 6]) -> [f32; 12] {
+@@ -509,6 +551,10 @@ mod tests {
+ 
+     #[test]
+     fn verify_imdct12_win() {
++        with_every_eight!(check_imdct12_win);
++    }
++
++    fn check_imdct12_win<V: Eight>(proof: V::Proof) {
+         const TEST_VECTOR: [f32; 18] = [
+             0.0976, 0.9321, 0.6138, 0.0857, 0.0433, 0.4855, 0.2144, 0.8488, //
+             0.6889, 0.2983, 0.1957, 0.7037, 0.0052, 0.0197, 0.3188, 0.5123, //
+@@ -517,9 +563,11 @@ mod tests {
+ 
+         let window = &IMDCT_WINDOWS[2];
+ 
+-        let mut actual = TEST_VECTOR;
+-        let mut overlap = [0.0; 18];
+-        imdct12_win(&mut actual, window, &mut overlap);
++        // Each lane has its own multiple of the test vector, and each output a sample before it.
++        let vector = TEST_VECTOR.map(|x| V::load(proof, &[x, -x, 0.0, x, 0.5 * x, x, x, x]));
++        let mut actual = [V::load(proof, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]); 18];
++        let mut overlap = [V::zero(proof); 18];
++        imdct12_win(proof, &vector, window, &mut actual, &mut overlap);
+ 
+         // The following block performs 3 analytical 12-point IMDCTs over the test vector, and then
+         // windows and overlaps the results to generate the final result.
+@@ -550,13 +598,95 @@ mod tests {
+         };
+ 
+         for i in 0..18 {
+-            assert!((expected[i] - actual[i]).abs() < 0.00001);
+-            assert!((expected[i + 18] - overlap[i]).abs() < 0.00001);
++            let (mut out, mut after) = ([0f32; 8], [0f32; 8]);
++            actual[i].store(&mut out);
++            overlap[i].store(&mut after);
++
++            for (lane, factor) in [1.0, -1.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0].into_iter().enumerate()
++            {
++                let before = if lane == 3 { 1.0 } else { 0.0 };
++                assert!((before + factor * expected[i] - out[lane]).abs() < 0.00001);
++                assert!((factor * expected[i + 18] - after[lane]).abs() < 0.00001);
++            }
++        }
++    }
++
++    /// Whatever the processor, the samples are the same to the last bit, from block to block.
++    #[test]
++    #[cfg(target_arch = "x86_64")]
++    fn verify_processors() {
++        use super::{BlockType, GranuleChannel, Overlap, Synthesized, synthesize};
++        use crate::lanes::{Avx2, HasAvx2, Lanes};
++        use crate::synthesis::{SynthesisState, synthesize as synthesize_audio};
++
++        let Some(has) = HasAvx2::detect()
++        else {
++            return;
++        };
++
++        const BLOCK_TYPES: [fn() -> BlockType; 5] = [
++            || BlockType::Long,
++            || BlockType::Start,
++            || BlockType::Short { is_mixed: false },
++            || BlockType::Short { is_mixed: true },
++            || BlockType::End,
++        ];
++
++        let mut random = 1u32;
++        let mut overlaps: [Overlap; 2] = [[[[0f32; 8]; 18]; 4]; 2];
++        let mut states: [SynthesisState; 2] = Default::default();
++
++        for round in 0..200 {
++            let mut samples = [0f32; 576];
++            let rzero = [576, 0, 100, 37, 18, 300][round % 6];
++
++            for sample in &mut samples[..rzero] {
++                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
++                *sample = (random >> 8) as f32 / (1 << 23) as f32 - 1.0;
++            }
++
++            let channel = || GranuleChannel {
++                block_type: BLOCK_TYPES[round % 5](),
++                rzero,
++                ..Default::default()
++            };
++
++            let mut sub_bands: [Synthesized; 2] = [[[[0f32; 8]; 32]; 3]; 2];
++            let [out, out2] = &mut sub_bands;
++            let [overlap, overlap2] = &mut overlaps;
++            let mut samples2 = samples;
++            synthesize::<Lanes>((), &mut channel(), overlap, &mut samples, out);
++            synthesize::<Avx2>(has, &mut channel(), overlap2, &mut samples2, out2);
++            assert_eq!(out, out2, "{round}");
++            assert_eq!(overlap, overlap2, "{round}");
++
++            let mut audio = [[0f32; 576]; 2];
++            let [state, state2] = &mut states;
++            synthesize_audio::<Lanes>((), state, &sub_bands[0], &mut audio[0]);
++            synthesize_audio::<Avx2>(has, state2, &sub_bands[1], &mut audio[1]);
++            assert_eq!(audio[0], audio[1], "{round}");
++        }
++    }
++
++    #[test]
++    fn verify_gather() {
++        with_every_eight!(check_gather);
++    }
++
++    fn check_gather<V: Eight>(proof: V::Proof) {
++        let samples: [f32; 144] = core::array::from_fn(|i| i as f32);
++
++        for (i, x) in gather::<V>(proof, &samples).into_iter().enumerate() {
++            let mut lanes = [0f32; 8];
++            x.store(&mut lanes);
++            assert_eq!(lanes, core::array::from_fn(|sb| (18 * sb + i) as f32));
+         }
+     }
+ }
+ 
+ mod imdct36 {
++    use crate::lanes::Eight;
++
+     /// Performs an Inverse Modified Discrete Cosine Transform (IMDCT) transforming 18
+     /// frequency-domain input samples, into 36 time-domain output samples.
+     ///
+@@ -568,8 +698,16 @@ mod imdct36 {
+     /// Signal Processing, vol. 48, no. 10, pp. 990-994, 2001.
+     ///
+     /// https://ieeexplore.ieee.org/document/974789
+-    pub fn imdct36(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
+-        let mut dct = [0f32; 18];
++    ///
++    /// The first half is added to `out`, the second one is put into `overlap`.
++    #[inline(always)]
++    pub fn imdct36<V: Eight>(
++        x: &[V; 18],
++        window: &[f32; 36],
++        out: &mut [V; 18],
++        overlap: &mut [V; 18],
++    ) {
++        let mut dct = *x;
+ 
+         dct_iv(x, &mut dct);
+ 
+@@ -584,12 +722,12 @@ mod imdct36 {
+ 
+         // First 9 IMDCT values are values 9..18 in the DCT-IV.
+         for i in 0..9 {
+-            x[i] = overlap[i] + dct[9 + i] * window[i];
++            out[i] = out[i] + dct[9 + i] * window[i];
+         }
+ 
+         // Next 18 IMDCT values are negated and /reversed/ values 0..18 in the DCT-IV.
+         for i in 9..18 {
+-            x[i] = overlap[i] - dct[27 - i - 1] * window[i];
++            out[i] = out[i] - dct[27 - i - 1] * window[i];
+         }
+ 
+         for i in 18..27 {
+@@ -605,7 +743,8 @@ mod imdct36 {
+     /// Continutation of `imdct36`.
+     ///
+     /// Step 2: Mapping N/2-point DCT-IV to N/2-point SDCT-II.
+-    fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
++    #[inline(always)]
++    fn dct_iv<V: Eight>(x: &[V; 18], y: &mut [V; 18]) {
+         // Scale factors for input samples. Computed from (16).
+         // 2 * cos(PI * (2*m + 1) / (2*36)
+         const SCALE: [f32; 18] = [
+@@ -630,39 +769,41 @@ mod imdct36 {
+         ];
+ 
+         let samples = [
+-            SCALE[0] * x[0],
+-            SCALE[1] * x[1],
+-            SCALE[2] * x[2],
+-            SCALE[3] * x[3],
+-            SCALE[4] * x[4],
+-            SCALE[5] * x[5],
+-            SCALE[6] * x[6],
+-            SCALE[7] * x[7],
+-            SCALE[8] * x[8],
+-            SCALE[9] * x[9],
+-            SCALE[10] * x[10],
+-            SCALE[11] * x[11],
+-            SCALE[12] * x[12],
+-            SCALE[13] * x[13],
+-            SCALE[14] * x[14],
+-            SCALE[15] * x[15],
+-            SCALE[16] * x[16],
+-            SCALE[17] * x[17],
++            x[0] * SCALE[0],
++            x[1] * SCALE[1],
++            x[2] * SCALE[2],
++            x[3] * SCALE[3],
++            x[4] * SCALE[4],
++            x[5] * SCALE[5],
++            x[6] * SCALE[6],
++            x[7] * SCALE[7],
++            x[8] * SCALE[8],
++            x[9] * SCALE[9],
++            x[10] * SCALE[10],
++            x[11] * SCALE[11],
++            x[12] * SCALE[12],
++            x[13] * SCALE[13],
++            x[14] * SCALE[14],
++            x[15] * SCALE[15],
++            x[16] * SCALE[16],
++            x[17] * SCALE[17],
+         ];
+ 
+         sdct_ii_18(&samples, y);
+ 
+-        y[0] /= 2.0;
+-        for i in 1..17 {
+-            y[i] = (y[i] / 2.0) - y[i - 1];
++        let mut last = y[0] * 0.5;
++        y[0] = last;
++        for y in &mut y[1..] {
++            last = *y * 0.5 - last;
++            *y = last;
+         }
+-        y[17] = (y[17] / 2.0) - y[16];
+     }
+ 
+     /// Continutation of `imdct36`.
+     ///
+     /// Step 3: Decompose N/2-point SDCT-II into two N/4-point SDCT-IIs.
+-    fn sdct_ii_18(x: &[f32; 18], y: &mut [f32; 18]) {
++    #[inline(always)]
++    fn sdct_ii_18<V: Eight>(x: &[V; 18], y: &mut [V; 18]) {
+         // Scale factors for odd input samples. Computed from (23).
+         // 2 * cos(PI * (2*m + 1) / 36)
+         const SCALE: [f32; 9] = [
+@@ -692,33 +833,34 @@ mod imdct36 {
+         sdct_ii_9(&even, y);
+ 
+         let odd = [
+-            SCALE[0] * (x[0] - x[18 - 1]),
+-            SCALE[1] * (x[1] - x[18 - 2]),
+-            SCALE[2] * (x[2] - x[18 - 3]),
+-            SCALE[3] * (x[3] - x[18 - 4]),
+-            SCALE[4] * (x[4] - x[18 - 5]),
+-            SCALE[5] * (x[5] - x[18 - 6]),
+-            SCALE[6] * (x[6] - x[18 - 7]),
+-            SCALE[7] * (x[7] - x[18 - 8]),
+-            SCALE[8] * (x[8] - x[18 - 9]),
++            (x[0] - x[18 - 1]) * SCALE[0],
++            (x[1] - x[18 - 2]) * SCALE[1],
++            (x[2] - x[18 - 3]) * SCALE[2],
++            (x[3] - x[18 - 4]) * SCALE[3],
++            (x[4] - x[18 - 5]) * SCALE[4],
++            (x[5] - x[18 - 6]) * SCALE[5],
++            (x[6] - x[18 - 7]) * SCALE[6],
++            (x[7] - x[18 - 8]) * SCALE[7],
++            (x[8] - x[18 - 9]) * SCALE[8],
+         ];
+ 
+         sdct_ii_9(&odd, &mut y[1..]);
+ 
+-        y[3] -= y[3 - 2];
+-        y[5] -= y[5 - 2];
+-        y[7] -= y[7 - 2];
+-        y[9] -= y[9 - 2];
+-        y[11] -= y[11 - 2];
+-        y[13] -= y[13 - 2];
+-        y[15] -= y[15 - 2];
+-        y[17] -= y[17 - 2];
++        y[3] = y[3] - y[3 - 2];
++        y[5] = y[5] - y[5 - 2];
++        y[7] = y[7] - y[7 - 2];
++        y[9] = y[9] - y[9 - 2];
++        y[11] = y[11] - y[11 - 2];
++        y[13] = y[13] - y[13 - 2];
++        y[15] = y[15] - y[15 - 2];
++        y[17] = y[17] - y[17 - 2];
+     }
+ 
+     /// Continutation of `imdct36`.
+     ///
+     /// Step 4: Computation of 9-point (N/4) SDCT-II.
+-    fn sdct_ii_9(x: &[f32; 9], y: &mut [f32]) {
++    #[inline(always)]
++    fn sdct_ii_9<V: Eight>(x: &[V; 9], y: &mut [V]) {
+         const D: [f32; 7] = [
+             -1.732_050_807_568_877_2, // -sqrt(3.0)
+             1.879_385_241_571_816_6,  // -2.0 * cos(8.0 * PI / 9.0)
+@@ -749,16 +891,16 @@ mod imdct36 {
+         let a17 = a04 + a08;
+         let a18 = a02 - a08;
+         let a19 = a02 + a04;
+-        let a20 = 2.0 * x[4] - a05;
++        let a20 = x[4] * 2.0 - a05;
+ 
+-        let m1 = D[0] * a06;
+-        let m2 = D[1] * a12;
+-        let m3 = D[2] * a13;
+-        let m4 = D[3] * a14;
+-        let m5 = D[0] * a16;
+-        let m6 = D[4] * a17;
+-        let m7 = D[5] * a18; // Note: the cited paper has an error, a1 should be a18.
+-        let m8 = D[6] * a19;
++        let m1 = a06 * D[0];
++        let m2 = a12 * D[1];
++        let m3 = a13 * D[2];
++        let m4 = a14 * D[3];
++        let m5 = a16 * D[0];
++        let m6 = a17 * D[4];
++        let m7 = a18 * D[5]; // Note: the cited paper has an error, a1 should be a18.
++        let m8 = a19 * D[6];
+ 
+         let a21 = a20 + m2;
+         let a22 = a20 - m2;
+@@ -773,14 +915,15 @@ mod imdct36 {
+         y[6] = m5;
+         y[8] = a22 - m3;
+         y[10] = a25 - m7;
+-        y[12] = a11 - 2.0 * a09;
++        y[12] = a11 - a09 * 2.0;
+         y[14] = a24 + m8;
+         y[16] = a23 + m4;
+     }
+ 
+     #[cfg(test)]
+     mod tests {
+-        use super::imdct36;
++        use super::{Eight, imdct36};
++        use crate::lanes::with_every_eight;
+         use std::f64;
+ 
+         fn imdct36_analytical(x: &[f32; 18]) -> [f32; 36] {
+@@ -801,6 +944,10 @@ mod imdct36 {
+ 
+         #[test]
+         fn verify_imdct36() {
++            with_every_eight!(check_imdct36);
++        }
++
++        fn check_imdct36<V: Eight>(proof: V::Proof) {
+             const TEST_VECTOR: [f32; 18] = [
+                 0.0976, 0.9321, 0.6138, 0.0857, 0.0433, 0.4855, 0.2144, 0.8488, //
+                 0.6889, 0.2983, 0.1957, 0.7037, 0.0052, 0.0197, 0.3188, 0.5123, //
+@@ -809,15 +956,27 @@ mod imdct36 {
+ 
+             const WINDOW: [f32; 36] = [1.0; 36];
+ 
+-            let mut actual = TEST_VECTOR;
+-            let mut overlap = [0.0; 18];
+-            imdct36(&mut actual, &WINDOW, &mut overlap);
++            // Each lane has its own multiple of the test vector, and each output a sample before it.
++            const FACTORS: [f32; 8] = [1.0, -1.0, 0.0, 0.5, 0.1, 2.0, 1.0, -0.3];
++            const BEFORE: [f32; 8] = [0.0, 1.0, 2.0, 0.0, 0.0, -1.0, 0.0, 0.0];
++
++            let vector = TEST_VECTOR.map(|x| V::load(proof, &FACTORS.map(|factor| factor * x)));
++            let mut actual = [V::load(proof, &BEFORE); 18];
++            let mut overlap = [V::zero(proof); 18];
++            imdct36(&vector, &WINDOW, &mut actual, &mut overlap);
+ 
+             let expected = imdct36_analytical(&TEST_VECTOR);
+ 
+             for i in 0..18 {
+-                assert!((expected[i] - actual[i]).abs() < 0.00001);
+-                assert!((expected[i + 18] - overlap[i]).abs() < 0.00001);
++                let (mut out, mut after) = ([0f32; 8], [0f32; 8]);
++                actual[i].store(&mut out);
++                overlap[i].store(&mut after);
++
++                for lane in 0..8 {
++                    let factor = FACTORS[lane];
++                    assert!((BEFORE[lane] + factor * expected[i] - out[lane]).abs() < 0.00001);
++                    assert!((factor * expected[i + 18] - after[lane]).abs() < 0.00001);
++                }
+             }
+         }
+     }
+diff --git a/src/layer3/mod.rs b/src/layer3/mod.rs
+index 26952a1..3cc811f 100644
+--- a/src/layer3/mod.rs
++++ b/src/layer3/mod.rs
+@@ -8,7 +8,7 @@
+ use std::fmt;
+ 
+ use symphonia_core::audio::{AudioBuffer, AudioMut};
+-use symphonia_core::errors::{Error, Result, decode_error};
++use symphonia_core::errors::{Result, decode_error};
+ use symphonia_core::io::{BitReaderLtr, BufReader, ReadBitsLtr, ReadBytes};
+ 
+ mod bitstream;
+@@ -253,7 +253,7 @@ impl fmt::Debug for GranuleChannel {
+ 
+ pub struct Layer3 {
+     pub samples: [[[f32; 576]; 2]; 2],
+-    pub overlap: [[[f32; 18]; 32]; 2],
++    pub overlap: [hybrid_synthesis::Overlap; 2],
+     pub synthesis: [synthesis::SynthesisState; 2],
+     pub resevoir: BitResevoir,
+ }
+@@ -262,7 +262,7 @@ impl Layer3 {
+     pub fn new() -> Self {
+         Self {
+             samples: [[[0f32; 576]; 2]; 2],
+-            overlap: [[[0f32; 18]; 32]; 2],
++            overlap: [[[[0f32; 8]; 18]; 4]; 2],
+             synthesis: Default::default(),
+             resevoir: BitResevoir::new(),
+         }
+@@ -344,23 +344,13 @@ impl Layer3 {
+ 
+                 // Decode the Huffman coded spectral samples and get the starting index of the rzero
+                 // partition.
+-                let huffman_result = requantize::read_huffman_samples(
+-                    &mut bs,
++                frame_data.granules[gr].channels[ch].rzero = requantize::read_huffman_samples(
++                    main_data,
++                    part2_3_begin + part2_len as usize,
+                     &frame_data.granules[gr].channels[ch],
+                     part3_len,
+                     &mut self.samples[gr][ch],
+-                );
+-
+-                // Huffman decoding errors are returned as an IO error by the bit reader. IO errors
+-                // are unrecoverable, which is not the case for huffman decoding errors. Convert the
+-                // IO error to a decode error.
+-                frame_data.granules[gr].channels[ch].rzero = match huffman_result {
+-                    Ok(rzero) => rzero,
+-                    Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::Other => {
+-                        return decode_error("mpa: huffman decode overrun");
+-                    }
+-                    Err(err) => return Err(err),
+-                };
++                )?;
+ 
+                 part2_3_begin += part2_3_length as usize;
+             }
+@@ -418,6 +408,8 @@ impl Layer for Layer3 {
+             }
+         }
+ 
++        let mut sub_bands: hybrid_synthesis::Synthesized = [[[0f32; 8]; 32]; 3];
++
+         for gr in 0..header.n_granules() {
+             let granule = &mut frame_data.granules[gr];
+ 
+@@ -446,21 +438,15 @@ impl Layer for Layer3 {
+                     &mut self.samples[gr][ch],
+                 );
+ 
+-                // Apply the anti-aliasing filter to all block types other than short.
+-                hybrid_synthesis::antialias(&mut granule.channels[ch], &mut self.samples[gr][ch]);
+-
+-                // Perform hybrid-synthesis (IMDCT and windowing). After this step, rzero is invalid
+-                // due to the overlap-add operation.
++                // Perform hybrid-synthesis (anti-aliasing, IMDCT and windowing). After this step, rzero
++                // is invalid due to the overlap-add operation.
+                 hybrid_synthesis::hybrid_synthesis(
+-                    &granule.channels[ch],
++                    &mut granule.channels[ch],
+                     &mut self.overlap[ch],
+                     &mut self.samples[gr][ch],
++                    &mut sub_bands,
+                 );
+ 
+-                // Invert every second sample in every second sub-band to negate the frequency
+-                // inversion of the polyphase filterbank.
+-                hybrid_synthesis::frequency_inversion(&mut self.samples[gr][ch]);
+-
+                 // Perform polyphase synthesis and generate PCM samples.
+                 let out_ch_samples = match out.plane_mut(ch) {
+                     Some(p) => p,
+@@ -469,8 +455,7 @@ impl Layer for Layer3 {
+ 
+                 synthesis::synthesis(
+                     &mut self.synthesis[ch],
+-                    18,
+-                    &self.samples[gr][ch],
++                    &sub_bands,
+                     &mut out_ch_samples[(gr * 576)..((gr + 1) * 576)],
+                 );
+             }
+diff --git a/src/layer3/requantize.rs b/src/layer3/requantize.rs
+index 8a0aa00..e07fdbd 100644
+--- a/src/layer3/requantize.rs
++++ b/src/layer3/requantize.rs
+@@ -5,10 +5,10 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this
+ // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+-use symphonia_core::errors::Result;
+-use symphonia_core::io::ReadBitsLtr;
++use symphonia_core::errors::{Result, decode_error};
+ 
+ use crate::common::FrameHeader;
++use crate::lanes::{Eight, compiled_for_processor};
+ 
+ use super::{GranuleChannel, codebooks, common::*};
+ 
+@@ -31,21 +31,79 @@ lazy_static! {
+     };
+ }
+ 
++/// The least exponent in `POW2_QUARTERS`: the least global gain, the largest subblock gain, and the
++/// largest scale factor (31, and 3 for the pre-emphasis) with the larger multiplier.
++const POW2_QUARTERS_MIN: i32 = -210 - 8 * 7 - 4 * (31 + 3);
++
++lazy_static! {
++    /// Lookup table for 2^(0.25*i), from `POW2_QUARTERS_MIN` to the largest global gain.
++    static ref POW2_QUARTERS: Vec<f32> = (POW2_QUARTERS_MIN..=255 - 210)
++        .map(|i| f64::powf(2.0, 0.25 * f64::from(i)) as f32)
++        .collect();
++}
++
++/// Calculates 2^(0.25*i).
++#[inline(always)]
++fn pow2_quarters(i: i32) -> f32 {
++    POW2_QUARTERS[(i - POW2_QUARTERS_MIN) as usize]
++}
++
++/// The bits of a buffer from a position on.
++struct Bits<'a> {
++    buf: &'a [u8],
++    /// The position of the next bit. It may be after the end of the buffer.
++    pos: usize,
++}
++
++impl Bits<'_> {
++    /// The next 57 bits or more, from the most significant bit. After the end of the buffer there
++    /// are zeros.
++    #[inline(always)]
++    fn peek(&self) -> u64 {
++        let at = self.pos >> 3;
++
++        let bits = if let Some(bytes) = self.buf.get(at..at + 8) {
++            u64::from_be_bytes(bytes.try_into().expect("slice is exactly 8 elements"))
++        }
++        else {
++            let rest = self.buf.get(at..).unwrap_or_default();
++            let mut bytes = [0; 8];
++            bytes[..rest.len()].copy_from_slice(rest);
++            u64::from_be_bytes(bytes)
++        };
++
++        bits << (self.pos & 7)
++    }
++}
++
+ /// Zero a sample buffer.
+ #[inline(always)]
+ pub(super) fn zero(buf: &mut [f32; 576]) {
+     buf.fill(0.0);
+ }
+ 
+-/// Reads the Huffman coded spectral samples for a given channel in a granule from a `BitStream`
+-/// into a provided sample buffer. Returns the number of decoded samples (the starting index of the
+-/// rzero partition).
+-///
+-/// Note, each spectral sample is raised to the (4/3)-rd power. This is not actually part of the
+-/// Huffman decoding process, but, by converting the integer sample to floating point here we don't
+-/// need to do pointless casting or use an extra buffer.
+-pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
+-    bs: &mut B,
++compiled_for_processor! {
++    /// Reads the Huffman coded spectral samples for a given channel in a granule from the bit `begin`
++    /// of the main data into a provided sample buffer. Returns the number of decoded samples (the
++    /// starting index of the rzero partition).
++    ///
++    /// Note, each spectral sample is raised to the (4/3)-rd power. This is not actually part of the
++    /// Huffman decoding process, but, by converting the integer sample to floating point here we
++    /// don't need to do pointless casting or use an extra buffer.
++    pub(super) fn read_huffman_samples(
++        main_data: &[u8],
++        begin: usize,
++        channel: &GranuleChannel,
++        part3_bits: u32,
++        buf: &mut [f32; 576],
++    ) -> Result<usize> = read_samples;
++}
++
++#[inline(always)]
++fn read_samples<V: Eight>(
++    _: V::Proof,
++    main_data: &[u8],
++    begin: usize,
+     channel: &GranuleChannel,
+     part3_bits: u32,
+     buf: &mut [f32; 576],
+@@ -60,7 +118,8 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
+     // lazy_static is dereferenced that should be amortized over as many samples as possible.
+     let pow43: &[f32; POW43_LEN] = &POW43;
+ 
+-    let mut bits_read = 0;
++    let mut bs = Bits { buf: main_data, pos: begin };
++    let end = begin + part3_bits as usize;
+     let mut i = 0;
+ 
+     // There are two samples per big_value, therefore multiply big_values by 2 to get number of
+@@ -104,126 +163,106 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
+         }
+ 
+         // Otherwise, read the big_values.
+-        while i < *region_end && bits_read < part3_bits {
+-            // Decode the next Huffman code.
+-            let (value, code_len) = bs.read_codebook(codebook)?;
+-            bits_read += code_len;
+-
+-            // In the big_values partition, each Huffman code decodes to two sample, x and y. Each
+-            // sample being 4-bits long.
+-            let mut x = (value >> 4) as usize;
+-            let mut y = (value & 0xf) as usize;
+-
+-            // If the first sample, x, is not 0, further process it.
+-            if x > 0 {
+-                // If x is saturated (it is at the maximum possible value), and the table specifies
+-                // linbits, then read linbits more bits and add it to the sample.
+-                if x == 15 && linbits > 0 {
+-                    x += bs.read_bits_leq32(linbits)? as usize;
+-                    bits_read += linbits;
++        if linbits == 0 {
++            // Two Huffman codes with up to 19 bits and their signs are in what is read at once.
++            while i + 4 <= *region_end && bs.pos + 21 < end {
++                let mut bits = bs.peek();
++
++                for pair in buf[i..i + 4].as_chunks_mut().0 {
++                    let len = read_pair(codebook, bits, pow43, pair);
++                    bits <<= len;
++                    bs.pos += len as usize;
+                 }
+ 
+-                // The next bit is the sign bit. If the sign bit is 1, then the sample should be
+-                // negative. The value of the sample is raised to the (4/3) power.
+-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[x];
+-                bits_read += 1;
++                i += 4;
+             }
+-            else {
+-                buf[i] = 0.0;
++        }
++
++        while i < *region_end && bs.pos < end {
++            // Decode the next Huffman code.
++            let mut bits = bs.peek();
++
++            if linbits == 0 {
++                let mut pair = [0f32; 2];
++                bs.pos += read_pair(codebook, bits, pow43, &mut pair) as usize;
++                buf[i..i + 2].copy_from_slice(&pair);
++                i += 2;
++                continue;
+             }
+ 
+-            i += 1;
++            let code = codebook.find(bits);
++            bits <<= code.len();
++            bs.pos += code.len() as usize;
+ 
+-            // Likewise, repeat the previous two steps for the second sample, y.
+-            if y > 0 {
+-                if y == 15 && linbits > 0 {
+-                    y += bs.read_bits_leq32(linbits)? as usize;
+-                    bits_read += linbits;
++            // In the big_values partition, each Huffman code decodes to two sample, x and y. Each
++            // sample being 4-bits long.
++            for mut x in [code.x(), code.y()] {
++                // If x is saturated (it is at the maximum possible value), then read linbits more
++                // bits and add it to the sample.
++                if x == 15 {
++                    x += (bits >> (64 - linbits)) as usize;
++                    bits <<= linbits;
++                    bs.pos += linbits as usize;
+                 }
+ 
+-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[y];
+-                bits_read += 1;
+-            }
+-            else {
+-                buf[i] = 0.0;
++                // If the sample is not 0, the next bit is the sign bit. If the sign bit is 1, then
++                // the sample should be negative. The value of the sample is raised to the (4/3)
++                // power.
++                buf[i] = with_sign(pow43[x], x, bits);
++                bits <<= u32::from(x > 0);
++                bs.pos += usize::from(x > 0);
++                i += 1;
+             }
+-
+-            i += 1;
+         }
+     }
+ 
+-    let count1_codebook = &codebooks::QUADS_CODEBOOK_TABLE[usize::from(channel.count1table_select)];
++    let quads = &codebooks::QUADS_TABLES[usize::from(channel.count1table_select)];
+ 
+     // Read the count1 partition.
+-    while i <= 572 && bits_read < part3_bits {
++    while i <= 572 && bs.pos < end {
+         // In the count1 partition, each Huffman code decodes to 4 samples: v, w, x, and y.
+         // Each sample is 1-bit long (1 or 0).
+         //
+         // For each 1-bit sample, if it is 0, then the dequantized sample value is 0 as well. If
+         // the 1-bit sample is 1, then a sign bit is read. The dequantized sample is then either
+         // +/-1.0 depending on the sign bit.
++        let mut bits = bs.peek();
+ 
+-        // Decode the next Huffman code.
+-        let (value, code_len) = bs.read_codebook(count1_codebook)?;
+-        bits_read += code_len;
++        // As many as are in what is read at once.
++        for _ in 0..5 {
++            let quad = quads.find(bits);
+ 
+-        // The first 4 bits indicate if a sample if 0 or 1. Count the number of samples with a
+-        // non-zero value.
+-        let num_ones = (value & 0xf).count_ones();
+-
+-        // Read the sign bits for each non-zero sample in a single read.
+-        let mut signs = bs.read_bits_leq32(num_ones)?;
+-        bits_read += num_ones;
+-
+-        // Unpack the samples.
+-        if value & 0x1 != 0 {
+-            buf[i + 3] = 1.0 - 2.0 * (signs & 1) as f32;
+-            signs >>= 1;
+-        }
+-        else {
+-            buf[i + 3] = 0.0;
+-        }
++            for (out, sample) in buf[i..i + 4].iter_mut().zip(quad.samples) {
++                *out = f32::from(sample);
++            }
+ 
+-        if value & 0x2 != 0 {
+-            buf[i + 2] = 1.0 - 2.0 * (signs & 1) as f32;
+-            signs >>= 1;
+-        }
+-        else {
+-            buf[i + 2] = 0.0;
+-        }
++            bits <<= quad.len;
++            bs.pos += usize::from(quad.len);
++            i += 4;
+ 
+-        if value & 0x4 != 0 {
+-            buf[i + 1] = 1.0 - 2.0 * (signs & 1) as f32;
+-            signs >>= 1;
+-        }
+-        else {
+-            buf[i + 1] = 0.0;
+-        }
+-
+-        if value & 0x8 != 0 {
+-            buf[i + 0] = 1.0 - 2.0 * (signs & 1) as f32;
+-        }
+-        else {
+-            buf[i + 0] = 0.0;
++            if i > 572 || bs.pos >= end {
++                break;
++            }
+         }
+-
+-        i += 4;
+     }
+ 
+-    // Ignore any extra "stuffing" bits.
+-    if bits_read < part3_bits {
+-        bs.ignore_bits(part3_bits - bits_read)?;
++    // The bits after the end of the main data are not there.
++    if bs.pos.max(end) > 8 * main_data.len() {
++        return decode_error("mpa: huffman decode overrun");
+     }
++
++    // Any extra "stuffing" bits are ignored: the caller knows where the next granule begins.
++
+     // Word on the street is that some encoders are poor at "stuffing" bits, resulting in part3_len
+     // being ever so slightly too large. This causes the Huffman decode loop to decode the next few
+     // bits as spectral samples. However, these bits are actually random data and are not real
+     // samples, therefore, undo them! The caller will be reponsible for re-aligning the bitstream
+     // reader. Candy Pop confirms this.
+-    else if bits_read > part3_bits && i > big_values_len {
++    if bs.pos > end && i > big_values_len {
+         info!("count1 overrun, malformed bitstream");
+         i -= 4;
+     }
+-    else if bits_read > part3_bits {
++    else if bs.pos > end {
+         // It seems that most other decoders don't undo overruns of the big values. We'll just print
+         // a message for now.
+         info!("big_values overrun, malformed bitstream");
+@@ -236,6 +275,35 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
+     Ok(i)
+ }
+ 
++/// Reads the two samples of a Huffman code that has no linbits, and their signs, from the most
++/// significant bit of `bits` on. Returns the number of bits.
++#[inline(always)]
++fn read_pair(
++    codebook: &codebooks::Codebook,
++    bits: u64,
++    pow43: &[f32; POW43_LEN],
++    pair: &mut [f32; 2],
++) -> u32 {
++    let code = codebook.find(bits);
++    let (x, y) = (code.x(), code.y());
++
++    let bits = bits << code.len();
++    pair[0] = with_sign(pow43[x], x, bits);
++
++    let bits = bits << u32::from(x > 0);
++    pair[1] = with_sign(pow43[y], y, bits);
++
++    code.len() + u32::from(x > 0) + u32::from(y > 0)
++}
++
++/// Negates `value` if the most significant bit of `bits` is set, unless the sample `x` is 0: then
++/// that bit is no sign.
++#[inline(always)]
++fn with_sign(value: f32, x: usize, bits: u64) -> f32 {
++    let sign = (bits >> 63) as u32 & u32::from(x > 0);
++    f32::from_bits(value.to_bits() | sign << 31)
++}
++
+ /// Requantize long block samples in `buf`.
+ fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 576]) {
+     // For long blocks dequantization and scaling is governed by the following equation:
+@@ -277,7 +345,7 @@ fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 57
+         // Calculate 2^(0.25*A) * 2^(-B). This can be rewritten as 2^{ 0.25 * (A - 4 * B) }.
+         // Since scalefac_shift was multiplies by 4 above, the final equation becomes
+         // 2^{ 0.25 * (A - B) }.
+-        let pow2ab = f64::powf(2.0, 0.25 * f64::from(a - b)) as f32;
++        let pow2ab = pow2_quarters(a - b);
+ 
+         // Calculate the ending sample index for the scale-factor band, clamping it to the length of
+         // the sample buffer.
+@@ -340,7 +408,7 @@ fn requantize_short(
+         // Calculate 2^(0.25*A) * 2^(-B). This can be rewritten as 2^{ 0.25 * (A - 4 * B) }.
+         // Since scalefac_shift multiplies by 4 above, the final equation becomes
+         // 2^{ 0.25 * (A - B) }.
+-        let pow2ab = f64::powf(2.0, 0.25 * f64::from(a[i % 3] - b)) as f32;
++        let pow2ab = pow2_quarters(a[i % 3] - b);
+ 
+         // Clamp the ending sample index to the rzero sample index. Since samples starting from
+         // rzero are 0, there is no point in requantizing them.
+diff --git a/src/lib.rs b/src/lib.rs
+index b2e475d..5e2be6a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,6 @@
+ // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+ #![warn(rust_2018_idioms)]
+-#![forbid(unsafe_code)]
+ // The following lints are allowed in all Symphonia crates. Please see clippy.toml for their
+ // justification.
+ #![allow(clippy::comparison_chain)]
+@@ -25,6 +24,8 @@ mod demuxer;
+ #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+ mod decoder;
+ #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
++mod lanes;
++#[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+ mod synthesis;
+ 
+ // Shared layer 1 & 2 decoder support module.
+diff --git a/src/synthesis.rs b/src/synthesis.rs
+index 20491e9..dedbe1b 100644
+--- a/src/synthesis.rs
++++ b/src/synthesis.rs
+@@ -7,10 +7,22 @@
+ 
+ //! The `synthesis` module implements the polyphase synthesis filterbank of the MPEG audio standard.
+ 
+-/// Synthesis window D[i], defined in Table B.3 of ISO/IEC 11172-3.
++use crate::lanes::{Eight, compiled_for_processor};
++
++/// Synthesis window D[i], defined in Table B.3 of ISO/IEC 11172-3, eight elements together.
++static SYNTHESIS_D: [[f32; 8]; 64] = {
++    let mut eights = [[0.0; 8]; 64];
++    let mut i = 0;
++    while i < 512 {
++        eights[i / 8][i % 8] = WINDOW[i];
++        i += 1;
++    }
++    eights
++};
++
+ #[allow(clippy::unreadable_literal)]
+ #[rustfmt::skip]
+-static SYNTHESIS_D: [f32; 512] = [
++const WINDOW: [f32; 512] = [
+      0.000000000, -0.000015259, -0.000015259, -0.000015259,
+     -0.000015259, -0.000015259, -0.000015259, -0.000030518,
+     -0.000030518, -0.000030518, -0.000030518, -0.000045776,
+@@ -143,194 +155,230 @@ static SYNTHESIS_D: [f32; 512] = [
+ 
+ /// `SynthesisState` maintains the persistant state of sub-band synthesis.
+ pub struct SynthesisState {
+-    v_vec: [[f32; 64]; 16],
++    /// 16 slots with 64 samples, eight of them together.
++    v_vec: [[[f32; 8]; 8]; 16],
+     v_front: usize,
+ }
+ 
+ impl Default for SynthesisState {
+     fn default() -> Self {
+-        SynthesisState { v_vec: [[0f32; 64]; 16], v_front: 0 }
++        SynthesisState { v_vec: [[[0f32; 8]; 8]; 16], v_front: 0 }
+     }
+ }
+ 
+-/// Sub-band synthesis transforms 32 sub-band blocks containing 18 time-domain samples each into
+-/// 18 blocks of 32 PCM audio samples.
+-pub fn synthesis(state: &mut SynthesisState, n_frames: usize, in_samples: &[f32], out: &mut [f32]) {
+-    let mut s_vec = [0f32; 32];
+-    let mut d_vec = [0f32; 32];
++/// Eight consecutive time-domain samples of each of the 32 sub-bands.
++pub type SubBands = [[f32; 8]; 32];
+ 
+-    assert!(in_samples.len() == 32 * n_frames);
++/// Takes the `n_frames` consecutive samples of each sub-band, one sub-band after the other, apart.
++#[cfg(any(feature = "mp1", feature = "mp2"))]
++pub fn sub_bands<const N: usize>(n_frames: usize, samples: &[f32]) -> [SubBands; N] {
++    let mut sub_bands = [[[0f32; 8]; 32]; N];
+ 
+-    // There are 18 synthesized PCM sample blocks.
+-    for b in 0..n_frames {
+-        // First, select the b-th sample from each of the 32 sub-bands, and place them in the s
+-        // vector, s_vec.
+-        for i in 0..32 {
+-            s_vec[i] = in_samples[n_frames * i + b];
++    for (sb, samples) in samples.chunks_exact(n_frames).enumerate() {
++        for (sub_bands, samples) in sub_bands.iter_mut().zip(samples.chunks(8)) {
++            sub_bands[sb][..samples.len()].copy_from_slice(samples);
+         }
++    }
+ 
+-        // Get the front slot of the v_vec FIFO.
+-        let v_vec = &mut state.v_vec[state.v_front];
+-
+-        // Matrixing is performed next. As per the standard, matrixing would require 2048
+-        // multiplications per sub-band! However, following the method by Konstantinides
+-        // published in [1], it is possible to achieve the same result through the use of a 32-point
+-        // DCT followed by some reconstruction.
+-        //
+-        // It should be noted that this is a deceptively simple solution. It is instructive to
+-        // derive the algorithm before getting to the implementation to better understand what is
+-        // happening, and where the edge-cases are.
+-        //
+-        // First, there are a few key observations to this approach:
+-        //
+-        //     1) The "matrixing" operation as per the standard is simply a 32-point MDCT. Note that
+-        //        an N-point MDCT produces a 2N-point output.
+-        //
+-        //     2) The output of the MDCT contains repeated blocks of samples. If the result of a
+-        //        MDCT defined as is X[0..64), then:
+-        //
+-        //          1) X(16.. 0] =  X(48..32]
+-        //          2) X[48..64) = -X[16..32)
+-        //
+-        //        Corollary: Only points [16..48) of the MDCT are actually required! All other
+-        //                   points are redundant.
+-        //
+-        //      3) Points [16..48) of the MDCT can be mapped from a 32-point DCT of the input
+-        //         vector thus allowing the use of an efficient DCT algorithm.
+-        //
+-        // The mappings above can be found graphically by plotting each row of the cosine
+-        // coefficient matricies of both the DCT and MDCT side-by side. The mapping becomes readily
+-        // apparent, and so too do the exceptions.
+-        //
+-        // Using the observations above, if we apply a 32-point DCT transform to the input vector,
+-        // s_vec, and place the output in the DCT output vector, d_vec, we obtain the plot labelled
+-        // d_vec below.
+-        //
+-        // Next, assuming the 32-point MDCT output vector is denoted v_vec. Map the samples from the
+-        // 32-point DCT, d_vec[0..32], to points v_vec[0..16], v_vec[16..32], v_vec[32..48], and
+-        // v_vec[48..64] of the 32-point MDCT. The result is depicted graphically in the plot
+-        // labelled v_vec below.
+-        //
+-        // d_vec        0              16             32
+-        //              .               .              .
+-        //              .     +---------+   +----------+
+-        //              +-----+    A    | /     B      |
+-        //              +---------------+--------------+
+-        //
+-        // v_vec        0              16             32             48              64
+-        //              .               .              .              .               .
+-        //              .   +-----------+              .              .               .
+-        //              . /      B      |              .              .               .
+-        //              +---------------+--------------+--------------+---------------+
+-        //              .               |     -B     / |   -A   +-----+-----+   -A    |
+-        //              .               +----------+   +--------+     .     +---------+
+-        //
+-        // Note however that the mappings in the previous step have exceptions for boundary samples.
+-        // These exceptions can be seen when plotting the coefficient matricies as mentioned above.
+-        // The mapping for boundary samples are as follows:
+-        //
+-        //     1) v_vec[ 0] =  d_vec[16]
+-        //     2) v_vec[32] = -d_vec[16]
+-        //     3) v_vec[48] = -d_vec[ 0]
+-        //     4) v_vec[16] =  0.0
+-        //
+-        // The final algorithm written below performs the copy and flip operations of each 16 sample
+-        // quadrant in seperate loops to assist auto-vectorization. The boundary samples are
+-        // excluded from these loops and handled manually afterwards.
+-        //
+-        // [1] K. Konstantinides, "Fast subband filtering in MPEG audio coding", Signal Processing
+-        // Letters IEEE, vol. 1, no. 2, pp. 26-28, 1994.
+-        //
+-        // https://ieeexplore.ieee.org/abstract/document/300309
+-        dct32(&s_vec, &mut d_vec);
+-
+-        for (d, s) in v_vec[48 - 15..48 + 0].iter_mut().rev().zip(&d_vec[1..16]) {
+-            *d = -s;
+-        }
+-        for (d, s) in v_vec[48 + 1..48 + 16].iter_mut().zip(&d_vec[1..16]) {
+-            *d = -s;
+-        }
+-        for (d, s) in v_vec[16 + 1..16 + 16].iter_mut().rev().zip(&d_vec[17..32]) {
+-            *d = -s;
+-        }
+-        for (d, s) in v_vec[1..16].iter_mut().zip(&d_vec[17..32]) {
+-            *d = *s;
++    sub_bands
++}
++
++compiled_for_processor! {
++    /// Sub-band synthesis transforms 32 sub-band blocks of time-domain samples into as many blocks of
++    /// 32 PCM audio samples as `out` holds. For every eight of them there is an element in `samples`.
++    pub fn synthesis(state: &mut SynthesisState, samples: &[SubBands], out: &mut [f32]) = synthesize;
++}
++
++#[inline(always)]
++pub(crate) fn synthesize<V: Eight>(
++    proof: V::Proof,
++    state: &mut SynthesisState,
++    samples: &[SubBands],
++    out: &mut [f32],
++) {
++    assert!(out.len() <= 32 * 8 * samples.len());
++
++    // The transforms of eight PCM sample blocks are done together.
++    for (s_vec, out) in samples.iter().zip(out.chunks_mut(32 * 8)) {
++        synthesize_blocks::<V>(proof, state, s_vec, out);
++    }
++}
++
++/// Synthesizes up to eight blocks of 32 PCM audio samples.
++#[inline(always)]
++fn synthesize_blocks<V: Eight>(
++    proof: V::Proof,
++    state: &mut SynthesisState,
++    s_vec: &SubBands,
++    out: &mut [f32],
++) {
++    let s_vec = core::array::from_fn(|i| V::load(proof, &s_vec[i]));
++    let mut d_vec = [V::zero(proof); 32];
++
++    // Matrixing is performed next. As per the standard, matrixing would require 2048
++    // multiplications per sub-band! However, following the method by Konstantinides
++    // published in [1], it is possible to achieve the same result through the use of a 32-point
++    // DCT followed by some reconstruction.
++    //
++    // It should be noted that this is a deceptively simple solution. It is instructive to
++    // derive the algorithm before getting to the implementation to better understand what is
++    // happening, and where the edge-cases are.
++    //
++    // First, there are a few key observations to this approach:
++    //
++    //     1) The "matrixing" operation as per the standard is simply a 32-point MDCT. Note that
++    //        an N-point MDCT produces a 2N-point output.
++    //
++    //     2) The output of the MDCT contains repeated blocks of samples. If the result of a
++    //        MDCT defined as is X[0..64), then:
++    //
++    //          1) X(16.. 0] =  X(48..32]
++    //          2) X[48..64) = -X[16..32)
++    //
++    //        Corollary: Only points [16..48) of the MDCT are actually required! All other
++    //                   points are redundant.
++    //
++    //      3) Points [16..48) of the MDCT can be mapped from a 32-point DCT of the input
++    //         vector thus allowing the use of an efficient DCT algorithm.
++    //
++    // The mappings above can be found graphically by plotting each row of the cosine
++    // coefficient matricies of both the DCT and MDCT side-by side. The mapping becomes readily
++    // apparent, and so too do the exceptions.
++    //
++    // Using the observations above, if we apply a 32-point DCT transform to the input vector,
++    // s_vec, and place the output in the DCT output vector, d_vec, we obtain the plot labelled
++    // d_vec below.
++    //
++    // Next, assuming the 32-point MDCT output vector is denoted v_vec. Map the samples from the
++    // 32-point DCT, d_vec[0..32], to points v_vec[0..16], v_vec[16..32], v_vec[32..48], and
++    // v_vec[48..64] of the 32-point MDCT. The result is depicted graphically in the plot
++    // labelled v_vec below.
++    //
++    // d_vec        0              16             32
++    //              .               .              .
++    //              .     +---------+   +----------+
++    //              +-----+    A    | /     B      |
++    //              +---------------+--------------+
++    //
++    // v_vec        0              16             32             48              64
++    //              .               .              .              .               .
++    //              .   +-----------+              .              .               .
++    //              . /      B      |              .              .               .
++    //              +---------------+--------------+--------------+---------------+
++    //              .               |     -B     / |   -A   +-----+-----+   -A    |
++    //              .               +----------+   +--------+     .     +---------+
++    //
++    // Note however that the mappings in the previous step have exceptions for boundary samples.
++    // These exceptions can be seen when plotting the coefficient matricies as mentioned above.
++    // The mapping for boundary samples are as follows:
++    //
++    //     1) v_vec[ 0] =  d_vec[16]
++    //     2) v_vec[32] = -d_vec[16]
++    //     3) v_vec[48] = -d_vec[ 0]
++    //     4) v_vec[16] =  0.0
++    //
++    // The final algorithm written below performs the copy and flip operations of each 16 sample
++    // quadrant in seperate loops to assist auto-vectorization. The boundary samples are
++    // excluded from these loops and handled manually afterwards.
++    //
++    // [1] K. Konstantinides, "Fast subband filtering in MPEG audio coding", Signal Processing
++    // Letters IEEE, vol. 1, no. 2, pp. 26-28, 1994.
++    //
++    // https://ieeexplore.ieee.org/abstract/document/300309
++    dct32(&s_vec, &mut d_vec);
++
++    let mut v_vec = [V::zero(proof); 64];
++
++    for i in 1..16 {
++        v_vec[48 - i] = -d_vec[i];
++        v_vec[48 + i] = -d_vec[i];
++        v_vec[32 - i] = -d_vec[16 + i];
++        v_vec[i] = d_vec[16 + i];
++    }
++
++    v_vec[0] = d_vec[16];
++    v_vec[32] = -d_vec[16];
++    v_vec[48] = -d_vec[0];
++
++    // The vectors of the blocks one by one.
++    let mut blocks = [[[0f32; 8]; 8]; 8];
++
++    for (k, rows) in v_vec.as_chunks().0.iter().enumerate() {
++        for (block, row) in blocks.iter_mut().zip(V::transposed(*rows)) {
++            row.store(&mut block[k]);
+         }
++    }
+ 
+-        v_vec[0] = d_vec[16];
+-        v_vec[32] = -d_vec[16];
+-        v_vec[48] = -d_vec[0];
+-        v_vec[16] = 0.0;
+-
+-        // Next, as per the specification, build a vector, u_vec, by iterating over the 16 slots in
+-        // v_vec, and copying the first 32 samples of EVEN numbered v_vec slots, and the last 32
+-        // samples of ODD numbered v_vec slots sequentially into u_vec.
+-        //
+-        // For example, given:
+-        //
+-        //        0   32   64   96  128  160  192  224  256           896  928   960  992 1024
+-        //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
+-        // v_vec  | a  : b  | c  : d  | e  : f  | g  | h  | . . . . . . | w  : x   | y  : z  |
+-        //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
+-        //        [ Slot 0 ][ Slot 1 ][ Slot 2 ][ Slot 3 ]  . . . . . . [ Slot 14 ][ Slot 15 ]
+-        //
+-        // Assuming v_front, the front of the FIFO, is slot 0, then u_vec is filled as follows:
+-        //
+-        //        0   32   64   96  128       448  480  512
+-        //        +----+----+----+----+ . . . . +----+----+
+-        // u_vec  | a  | d  | e  | h  | . . . . | w  | z  |
+-        //        +----+----+----+----+ . . . . +----+----+
+-        //
+-        // Finally, generate the 32 sample PCM blocks. Assuming s[i] is sample i of a PCM sample
+-        // block, the following equation governs sample generation:
+-        //
+-        //         16
+-        // s[i] = SUM { u_vec[32*j + i] * D[32*j + i] }    for i=0..32
+-        //        j=0
+-        //
+-        // where:
+-        //     D[0..512] is the synthesis window provided in table B.3 of ISO/IEC 11172-3.
+-        //
+-        // In words, u_vec is logically partitioned into 16 slots of 32 samples each (i.e.,
+-        // slot 0 spans u_vec[0..32], slot 1 spans u_vec[32..64], and so on). Then, the i-th
+-        // sample in the PCM block is the summation of the i-th sample in each of the 16 u_vec
+-        // slots after being multiplied by the synthesis window.
+-        //
+-        // But wait! This is VERY inefficient!
+-        //
+-        // If PCM sample generation is reframed such that instead of iterating j for every i, i is
+-        // iterated through for every j, then it is possible to iterate straight-through
+-        // v_vec[j][0..32] and D[32*j..(32*j) + 32] while multiplying and accumulating the
+-        // intermediary calculations in a zeroed output vector, o_vec. After iterating over every j,
+-        // o_vec can be copied to the output sample buffer, out, in one block.
+-        //
+-        // Using this method, there is no reason to build u_vec and cache locality is greatly
+-        // improved.
+-        let mut o_vec = [0f32; 32];
+-
+-        for j in 0..8 {
+-            let v_start = state.v_front + (j << 1);
+-
+-            let v0 = &state.v_vec[(v_start + 0) & 0xf][0..32];
+-            let v1 = &state.v_vec[(v_start + 1) & 0xf][32..64];
+-
+-            let k = j << 6;
+-
+-            for i in 0..32 {
+-                o_vec[i] += v0[i] * SYNTHESIS_D[k + i + 0];
+-                o_vec[i] += v1[i] * SYNTHESIS_D[k + i + 32];
++    // Next, as per the specification, build a vector, u_vec, by iterating over the 16 slots in
++    // v_vec, and copying the first 32 samples of EVEN numbered v_vec slots, and the last 32
++    // samples of ODD numbered v_vec slots sequentially into u_vec.
++    //
++    // For example, given:
++    //
++    //        0   32   64   96  128  160  192  224  256           896  928   960  992 1024
++    //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
++    // v_vec  | a  : b  | c  : d  | e  : f  | g  | h  | . . . . . . | w  : x   | y  : z  |
++    //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
++    //        [ Slot 0 ][ Slot 1 ][ Slot 2 ][ Slot 3 ]  . . . . . . [ Slot 14 ][ Slot 15 ]
++    //
++    // Assuming v_front, the front of the FIFO, is slot 0, then u_vec is filled as follows:
++    //
++    //        0   32   64   96  128       448  480  512
++    //        +----+----+----+----+ . . . . +----+----+
++    // u_vec  | a  | d  | e  | h  | . . . . | w  | z  |
++    //        +----+----+----+----+ . . . . +----+----+
++    //
++    // Finally, generate the 32 sample PCM blocks. Assuming s[i] is sample i of a PCM sample
++    // block, the following equation governs sample generation:
++    //
++    //         16
++    // s[i] = SUM { u_vec[32*j + i] * D[32*j + i] }    for i=0..32
++    //        j=0
++    //
++    // where:
++    //     D[0..512] is the synthesis window provided in table B.3 of ISO/IEC 11172-3.
++    //
++    // In words, u_vec is logically partitioned into 16 slots of 32 samples each (i.e.,
++    // slot 0 spans u_vec[0..32], slot 1 spans u_vec[32..64], and so on). Then, the i-th
++    // sample in the PCM block is the summation of the i-th sample in each of the 16 u_vec
++    // slots after being multiplied by the synthesis window.
++    //
++    // But wait! This is VERY inefficient!
++    //
++    // If PCM sample generation is reframed such that instead of iterating j for every i, i is
++    // iterated through for every j, then it is possible to iterate straight-through
++    // v_vec[j][0..32] and D[32*j..(32*j) + 32] while multiplying and accumulating the
++    // intermediary calculations in a zeroed output vector, o_vec. After iterating over every j,
++    // o_vec can be copied to the output sample buffer, out, in one block.
++    //
++    // Using this method, there is no reason to build u_vec and cache locality is greatly
++    // improved.
++    for (out, block) in out.as_chunks_mut::<32>().0.iter_mut().zip(&blocks) {
++        // The front slot of the v_vec FIFO.
++        state.v_vec[state.v_front] = *block;
++
++        let slots: [&[[f32; 8]; 8]; 16] =
++            core::array::from_fn(|j| &state.v_vec[(state.v_front + j) & 0xf]);
++
++        // Eight samples at a time, which stay in one register until they are complete.
++        for (c, out) in out.as_chunks_mut().0.iter_mut().enumerate() {
++            let mut o_vec = V::zero(proof);
++
++            for j in 0..8 {
++                let (v0, v1) = (&slots[2 * j][c], &slots[2 * j + 1][4 + c]);
++                let (d0, d1) = (&SYNTHESIS_D[8 * j + c], &SYNTHESIS_D[8 * j + 4 + c]);
++                o_vec = o_vec + V::load(proof, v0) * V::load(proof, d0);
++                o_vec = o_vec + V::load(proof, v1) * V::load(proof, d1);
+             }
+-        }
+ 
+-        // Copy the PCM samples from o_vec to the output buffer.
+-        let offset = b << 5;
+-        out[offset..offset + 32].copy_from_slice(&o_vec);
++            o_vec.store(out);
++        }
+ 
+         // Shift the v_vec FIFO. The value v_front is the index of the 64 sample slot in v_vec
+-        // that will be overwritten next iteration. Conversely, that makes it the front of the
+-        // FIFO for the purpose of building u_vec. We would like to overwrite the oldest slot,
+-        // so we subtract 1 via a wrapping addition to move the front backwards by 1 slot,
+-        // effectively overwriting the oldest slot with the soon-to-be newest.
++        // that will be overwritten next. Conversely, that makes it the front of the FIFO for the
++        // purpose of building u_vec. We would like to overwrite the oldest slot, so we subtract 1
++        // via a wrapping addition to move the front backwards by 1 slot, effectively overwriting
++        // the oldest slot with the soon-to-be newest.
+         state.v_front = (state.v_front + 15) & 0xf;
+     }
+ }
+@@ -345,7 +393,8 @@ pub fn synthesis(state: &mut SynthesisState, n_frames: usize, in_samples: &[f32]
+ /// on Acoustics, Speech, and Signal Processing, vol. 32, no. 6, pp. 1243-1245, 1984.
+ ///
+ /// https://ieeexplore.ieee.org/document/1164443
+-fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
++#[inline(always)]
++fn dct32<V: Eight>(x: &[V; 32], y: &mut [V; 32]) {
+     // The following tables are pre-computed values of the the following equation:
+     //
+     // c[i] = 1.0 / [2.0 * cos((PI / N) * (2*i + 1))]    for i = 0..N/2
+@@ -845,7 +894,8 @@ fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::dct32;
++    use super::*;
++    use crate::lanes::with_every_eight;
+     use std::f64;
+ 
+     fn dct32_analytical(x: &[f32; 32]) -> [f32; 32] {
+@@ -865,6 +915,10 @@ mod tests {
+ 
+     #[test]
+     fn verify_dct32() {
++        with_every_eight!(check_dct32);
++    }
++
++    fn check_dct32<V: Eight>(proof: V::Proof) {
+         const TEST_VECTOR: [f32; 32] = [
+             0.1710, 0.1705, 0.3476, 0.1866, 0.4784, 0.6525, 0.2690, 0.9996, //
+             0.1864, 0.7277, 0.1163, 0.6620, 0.0911, 0.3225, 0.1126, 0.5344, //
+@@ -872,12 +926,21 @@ mod tests {
+             0.7101, 0.7376, 0.1924, 0.0351, 0.8044, 0.2409, 0.9347, 0.9417, //
+         ];
+ 
+-        let mut test_result = [0f32; 32];
+-        dct32(&TEST_VECTOR, &mut test_result);
++        // Each lane has its own multiple of the test vector.
++        const FACTORS: [f32; 8] = [1.0, -1.0, 0.0, 0.5, 0.1, 2.0, 1.0, -0.3];
++
++        let vector = TEST_VECTOR.map(|x| V::load(proof, &FACTORS.map(|factor| factor * x)));
++        let mut results = [V::zero(proof); 32];
++        dct32(&vector, &mut results);
+ 
+         let actual_result = dct32_analytical(&TEST_VECTOR);
+         for i in 0..32 {
+-            assert!((actual_result[i] - test_result[i]).abs() < 0.00001);
++            let mut result = [0f32; 8];
++            results[i].store(&mut result);
++
++            for (result, factor) in result.iter().zip(FACTORS) {
++                assert!((factor * actual_result[i] - result).abs() < 0.00001);
++            }
+         }
+     }
+ }

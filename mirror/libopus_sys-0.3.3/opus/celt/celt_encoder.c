@@ -224,13 +224,73 @@ void opus_custom_encoder_destroy(CELTEncoder *st)
 #endif /* CUSTOM_MODES */
 
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+#include <immintrin.h>
+#define USE_AVX2_TRANSIENTS
+
+/* The passes of transient_analysis over each channel, for both at a time: every
+   value depends on the one before, but none on the other channel. */
+static void transient_passes(const float *in, int len, int C, float forward_decay,
+      float *tmp, float mean[2], float maxE[2])
+{
+   int i;
+   const int len2 = len/2;
+   const float *in2 = in + (C-1)*len;
+   const __m128 half = _mm_set1_ps(.5f), decay = _mm_set1_ps(forward_decay);
+   const __m128 kept = _mm_set1_ps(1.f-forward_decay);
+   const __m128 kept_back = _mm_set1_ps(.875f), decay_back = _mm_set1_ps(.125f);
+   __m128 mem0, mem1, energy, sum, most;
+   mem0 = mem1 = energy = sum = most = _mm_setzero_ps();
+   for (i=0;i<len2;i++)
+   {
+      __m128 a = _mm_unpacklo_ps(_mm_load_ss(in+2*i), _mm_load_ss(in2+2*i));
+      __m128 b = _mm_unpacklo_ps(_mm_load_ss(in+2*i+1), _mm_load_ss(in2+2*i+1));
+      __m128 y0 = _mm_add_ps(mem0, a), next, y1;
+      next = _mm_add_ps(mem0, _mm_fmsub_ps(half, mem1, a));
+      mem1 = _mm_sub_ps(a, mem0);
+      y1 = _mm_add_ps(next, b);
+      mem0 = _mm_add_ps(next, _mm_fmsub_ps(half, mem1, b));
+      mem1 = _mm_sub_ps(b, next);
+      /* First few samples are bad because we don't propagate the memory */
+      if (i >= 6)
+      {
+         __m128 x2 = _mm_fmadd_ps(y0, y0, _mm_mul_ps(y1, y1));
+         sum = _mm_add_ps(sum, x2);
+         energy = _mm_fmadd_ps(kept, energy, x2);
+      }
+      _mm_storel_pi((__m64*)(void*)(tmp+2*i), _mm_mul_ps(decay, energy));
+   }
+   energy = _mm_setzero_ps();
+   for (i=len2-1;i>=0;i--)
+   {
+      __m128 now = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)(tmp+2*i)));
+      energy = _mm_fmadd_ps(kept_back, energy, now);
+      now = _mm_mul_ps(decay_back, energy);
+      most = _mm_max_ps(most, now);
+      _mm_storel_pi((__m64*)(void*)(tmp+2*i), now);
+   }
+   _mm_storel_pi((__m64*)(void*)mean, sum);
+   _mm_storel_pi((__m64*)(void*)maxE, most);
+}
+#endif
+
+#ifdef USE_AVX2_TRANSIENTS
+#define MASKED(i) tmp[2*(i)+c]
+#else
+#define MASKED(i) tmp[i]
+#endif
+
 static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int C,
                               opus_val16 *tf_estimate, int *tf_chan, int allow_weak_transients,
                               int *weak_transient)
 {
    int i;
    VARDECL(opus_val16, tmp);
+#ifdef USE_AVX2_TRANSIENTS
+   float means[2], maxEs[2];
+#else
    opus_val32 mem0,mem1;
+#endif
    int is_transient = 0;
    opus_int32 mask_metric = 0;
    int c;
@@ -254,6 +314,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int 
            3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  2,
    };
    SAVE_STACK;
+   /* One value for each two samples and channel, or one for each sample. */
    ALLOC(tmp, len, opus_val16);
 
    *weak_transient = 0;
@@ -270,12 +331,20 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int 
 #endif
    }
    len2=len/2;
+#ifdef USE_AVX2_TRANSIENTS
+   celt_assert(C==1 || C==2);
+   transient_passes(in, len, C, forward_decay, tmp, means, maxEs);
+#endif
    for (c=0;c<C;c++)
    {
       opus_val32 mean;
       opus_int32 unmask=0;
       opus_val32 norm;
       opus_val16 maxE;
+#ifdef USE_AVX2_TRANSIENTS
+      mean = means[c];
+      maxE = maxEs[c];
+#else
       mem0=0;
       mem1=0;
       /* High-pass filter: (1 - 2*z^-1 + z^-2) / (1 - z^-1 + .5*z^-2) */
@@ -354,6 +423,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int 
          maxE = MAX16(maxE, 0.125f*mem0);
 #endif
       }
+#endif
       /*for (i=0;i<len2;i++)printf("%f ", tmp[i]/mean);printf("\n");*/
 
       /* Compute the ratio of the "frame energy" over the harmonic mean of the energy.
@@ -385,7 +455,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int 
 #ifdef FIXED_POINT
          id = MAX32(0,MIN32(127,MULT16_32_Q15(tmp[i]+EPSILON,norm))); /* Do not round to nearest */
 #else
-         id = (int)MAX32(0,MIN32(127,floor(64*norm*(tmp[i]+EPSILON)))); /* Do not round to nearest */
+         id = (int)MAX32(0,MIN32(127,floor(64*norm*(MASKED(i)+EPSILON)))); /* Do not round to nearest */
 #endif
          unmask += inv_table[id];
       }

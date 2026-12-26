@@ -346,6 +346,25 @@ ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
 - A reply to IP discovery with a length that does not fit is read as empty.
   It used to panic.
 
+### libopus_sys 0.3.3, opus2 0.4.0
+
+MIT; MIT OR Apache-2.0. [Upstream](https://github.com/cijiugechu/libopus_sys),
+[upstream](https://github.com/cijiugechu/opus2).
+
+- On x86-64 Linux, a static build holds the encoder a second time, compiled for
+  AVX2 and FMA and with the library's own `OPUS_FLOAT_APPROX` and
+  `OPUS_FAST_MATH`. Processors that have both encode with that one. Tests hold
+  the two against each other: they sound the same, and one may go on with a
+  state of the other.
+- In that second encoder, what took the most time handles four or eight values at
+  once: the search for the pulses of a band, the rotation around it, the
+  transform, the pitch products, the search for transients and the analysis of
+  the music. With these it needs two fifths less time than the usual one. What it
+  chooses and how it sounds stay the same, and the usual build is unchanged but
+  for one branch that was mispredicted half of the time.
+- Its build no longer asks for `log`, which it did not use, nor for `pkg-config`
+  where there is none.
+
 ### serde-saphyr 3.1.0
 
 MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).
@@ -372,6 +391,20 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   first `meta` is read. A `sidx` is read for up to 1024 tracks. An atom could
   claim any length, and was kept in memory as far as the stream went.
 
+### symphonia-bundle-mp3 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- Decoding takes less than half the time on processors with AVX2, and as long as
+  before on others. What is decoded is the same to the last bit, and what is
+  refused is refused for the same reason.
+- Huffman codes are looked up in 57 bits that are read at once, two pairs or five
+  quads for each read. The transform of eight sub-bands, and the synthesis of
+  eight blocks, are done together.
+- `src/lanes.rs` has the only unsafe code, for the instructions of AVX2. A test
+  holds it against the code for every processor.
+- It needs Rust 1.88, for functions with target features that are safe to define.
+
 ### symphonia-core 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
@@ -383,6 +416,8 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   The probe does not grow such a ring either; it looks less far instead.
 - A single read of more than 32 MiB is refused. The length comes from the file,
   and the memory was reserved before the first byte arrived.
+- The probe no longer reports the first four bytes of every MP4 file as junk. They
+  are the length of its first atom, which the reader goes back to.
 - Test code drops the legacy `std::i16`-style imports.
 
 ### symphonia-format-mkv 0.6.1+1

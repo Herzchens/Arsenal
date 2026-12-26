@@ -391,6 +391,20 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   first `meta` is read. A `sidx` is read for up to 1024 tracks. An atom could
   claim any length, and was kept in memory as far as the stream went.
 
+### symphonia-bundle-mp3 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- Decoding takes less than half the time on processors with AVX2, and as long as
+  before on others. What is decoded is the same to the last bit, and what is
+  refused is refused for the same reason.
+- Huffman codes are looked up in 57 bits that are read at once, two pairs or five
+  quads for each read. The transform of eight sub-bands, and the synthesis of
+  eight blocks, are done together.
+- `src/lanes.rs` has the only unsafe code, for the instructions of AVX2. A test
+  holds it against the code for every processor.
+- It needs Rust 1.88, for functions with target features that are safe to define.
+
 ### symphonia-core 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).

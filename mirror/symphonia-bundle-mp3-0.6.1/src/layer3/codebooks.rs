@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::io::vlc::*;
-
 use lazy_static::lazy_static;
 
 #[rustfmt::skip]
@@ -501,7 +499,6 @@ struct MpegTable {
 struct MpegQuadsTable {
     codes: &'static [u32],
     lens: &'static [u8],
-    wrap: u16,
 }
 
 static MPEG_TABLES: [MpegTable; 18] = [
@@ -545,9 +542,9 @@ static MPEG_TABLES: [MpegTable; 18] = [
 
 const MPEG_QUADS_TABLES: [MpegQuadsTable; 2] = [
     // Table A
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A, wrap: 0x10 },
+    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A },
     // Table B
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B, wrap: 0x10 },
+    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B },
 ];
 
 pub const CODEBOOK_LINBITS: [u32; 32] = [
@@ -555,58 +552,200 @@ pub const CODEBOOK_LINBITS: [u32; 32] = [
     13,
 ];
 
-fn mpeg_gen_value(i: u16, wrap: u16) -> u16 {
-    ((i / wrap) << 4) | (i % wrap)
+/// What the next bits of the bitstream mean, by their value.
+///
+/// Codes are looked up with their first 8 bits. For longer ones, the entry that is found there says
+/// where the entries are that the bits after them choose from.
+pub struct Codebook {
+    first: [Code; 1 << 8],
+    others: Vec<Code>,
+    is_empty: bool,
+}
+
+/// The entry of a `Codebook`.
+///
+/// For a code, bits 0..8 are its value, and bits 8..16 its length. For the first bits of longer
+/// codes, bits 8..16 are 0, bits 0..8 are how many of the bits after them choose the entry, and bits
+/// 16..32 where their entries begin.
+#[derive(Clone, Copy, Default)]
+pub struct Code(u32);
+
+impl Code {
+    /// The first sample, without its sign.
+    #[inline(always)]
+    pub fn x(self) -> usize {
+        (self.0 >> 4 & 0xf) as usize
+    }
+
+    /// The second sample, without its sign.
+    #[inline(always)]
+    pub fn y(self) -> usize {
+        (self.0 & 0xf) as usize
+    }
+
+    /// The length of the code in bits.
+    #[inline(always)]
+    pub fn len(self) -> u32 {
+        self.0 >> 8 & 0xff
+    }
+}
+
+impl Codebook {
+    fn new(codes: &[u32], lens: &[u8], wrap: u16) -> Self {
+        assert!(codes.len() == lens.len());
+
+        // How many bits follow each of the first 8 at most.
+        let mut more = [0; 1 << 8];
+
+        for (&code, &len) in codes.iter().zip(lens) {
+            if len > 8 {
+                let more = &mut more[(code >> (len - 8)) as usize];
+                *more = u32::from(len - 8).max(*more);
+            }
+        }
+
+        let mut first = [Code::default(); 1 << 8];
+        let mut others = Vec::new();
+
+        for (first, more) in first.iter_mut().zip(more).filter(|(_, more)| *more > 0) {
+            *first = Code((others.len() as u32) << 16 | more);
+            others.resize(others.len() + (1 << more), Code::default());
+        }
+
+        for (i, (&code, &len)) in (0u16..).zip(codes.iter().zip(lens)) {
+            let value = ((i / wrap) << 4) | (i % wrap);
+            let entry = Code(u32::from(len) << 8 | u32::from(value));
+
+            // All values of the bits that begin with this code.
+            if len <= 8 {
+                let begin = (code as usize) << (8 - len);
+                first[begin..begin + (1 << (8 - len))].fill(entry);
+            }
+            else {
+                let rest = len - 8;
+                let Code(jump) = first[(code >> rest) as usize];
+                let free = (jump & 0xff) - u32::from(rest);
+                let begin = (jump >> 16) as usize + ((code as usize & ((1 << rest) - 1)) << free);
+                others[begin..begin + (1 << free)].fill(entry);
+            }
+        }
+
+        Codebook { first, others, is_empty: codes.is_empty() }
+    }
+
+    /// Whether the table is not used, or says that all samples are zero.
+    pub fn is_empty(&self) -> bool {
+        self.is_empty
+    }
+
+    /// Finds the code that `bits` begins with, from the most significant bit.
+    #[inline(always)]
+    pub fn find(&self, bits: u64) -> Code {
+        let first = self.first[(bits >> 56) as usize];
+
+        if first.len() > 0 {
+            return first;
+        }
+
+        let rest = (bits << 8) >> (64 - (first.0 & 0xff));
+        self.others[(first.0 >> 16) as usize + rest as usize]
+    }
 }
 
 lazy_static! {
-    pub static ref CODEBOOK_TABLES: [Codebook<Entry16x16>; 18] = {
-        let mut codebooks: [Codebook<Entry16x16>; 18] = Default::default();
+    pub static ref CODEBOOK_TABLES: [Codebook; 18] =
+        MPEG_TABLES.each_ref().map(|table| Codebook::new(table.codes, table.lens, table.wrap));
+}
 
-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_TABLES) {
-            assert!(table.codes.len() == table.lens.len());
+/// Four samples of the count1 partition with their signs, by the next 10 bits of the bitstream: a
+/// code with up to 6 bits, and a sign for each sample that is not 0.
+pub struct Quads(Vec<Quad>);
 
-            let len = table.codes.len() as u16;
+#[derive(Clone, Copy, Default)]
+pub struct Quad {
+    pub samples: [i8; 4],
+    /// The number of bits of the code and the signs.
+    pub len: u8,
+}
 
-            // Generate values for the codebook.
-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
-                                           .collect();
+impl Quads {
+    fn new(table: &MpegQuadsTable) -> Self {
+        let mut quads = vec![Quad::default(); 1 << 10];
 
-            // Generate the codebook.
-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
+        for (value, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
+            let free = 10 - u32::from(len);
 
-            // Decode a maximum of 8 bits per read.
-            builder.bits_per_read(8);
+            for rest in 0..1 << free {
+                let mut quad = Quad { samples: [0; 4], len };
 
-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
+                // The signs have the order of the samples.
+                for (i, sample) in quad.samples.iter_mut().enumerate() {
+                    if value & (8 >> i) != 0 {
+                        quad.len += 1;
+                        let sign = rest >> (10 - quad.len) & 1;
+                        *sample = if sign == 0 { 1 } else { -1 };
+                    }
+                }
+
+                quads[(code << free) as usize + rest as usize] = quad;
+            }
         }
 
-        codebooks
-    };
+        Quads(quads)
+    }
+
+    /// Finds the samples that `bits` begins with, from the most significant bit.
+    #[inline(always)]
+    pub fn find(&self, bits: u64) -> Quad {
+        self.0[(bits >> 54) as usize]
+    }
 }
 
 lazy_static! {
-    pub static ref QUADS_CODEBOOK_TABLE: [Codebook<Entry16x16>; 2] = {
-        let mut codebooks: [Codebook<Entry16x16>; 2] = Default::default();
+    pub static ref QUADS_TABLES: [Quads; 2] = MPEG_QUADS_TABLES.each_ref().map(Quads::new);
+}
 
-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_QUADS_TABLES) {
-            assert!(table.codes.len() == table.lens.len());
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-            let len = table.codes.len() as u16;
+    #[test]
+    fn every_code_is_found_whatever_follows_it() {
+        for (table, codebook) in MPEG_TABLES.iter().zip(CODEBOOK_TABLES.iter()) {
+            assert_eq!(codebook.is_empty(), table.codes.is_empty());
 
-            // Generate values for the codebook.
-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
-                                           .collect();
+            for (i, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
+                let bits = u64::from(code) << (64 - u32::from(len));
 
-            // Generate the codebook.
-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-            // Decode a maximum of 8 bits per read.
-            builder.bits_per_read(8);
-
-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
+                for rest in [0, u64::MAX >> len, 0x5555_5555_5555_5555 >> len] {
+                    let found = codebook.find(bits | rest);
+                    assert_eq!(found.len(), u32::from(len));
+                    assert_eq!(found.x() * usize::from(table.wrap) + found.y(), i);
+                }
+            }
         }
+    }
 
-        codebooks
-    };
+    #[test]
+    fn every_quad_is_found_with_its_signs() {
+        for (table, quads) in MPEG_QUADS_TABLES.iter().zip(QUADS_TABLES.iter()) {
+            for (value, (&code, &len)) in table.codes.iter().zip(table.lens).enumerate() {
+                let ones = value.count_ones();
+
+                for signs in 0..1u64 << ones {
+                    let bits = (u64::from(code) << ones | signs) << (64 - u32::from(len) - ones);
+                    let quad = quads.find(bits | (1 << 53));
+                    assert_eq!(u32::from(quad.len), u32::from(len) + ones);
+
+                    let mut left = ones;
+                    for (i, sample) in quad.samples.into_iter().enumerate() {
+                        let is_one = value & (8 >> i) != 0;
+                        left -= u32::from(is_one);
+                        let negative = signs >> left & 1 == 1;
+                        assert_eq!(sample, i8::from(is_one) * if negative { -1 } else { 1 });
+                    }
+                }
+            }
+        }
+    }
 }

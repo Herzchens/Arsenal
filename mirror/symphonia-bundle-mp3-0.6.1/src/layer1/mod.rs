@@ -190,7 +190,8 @@ impl Layer for Layer1 {
                 Some(p) => p,
                 None => return decode_error("mp1: missing audio plane"),
             };
-            synthesis::synthesis(&mut self.synthesis[ch], 12, samples, plane);
+            let sub_bands = synthesis::sub_bands::<2>(12, samples);
+            synthesis::synthesis(&mut self.synthesis[ch], &sub_bands, &mut plane[..32 * 12]);
         }
 
         Ok(())

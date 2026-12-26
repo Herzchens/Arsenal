@@ -99,8 +99,10 @@ pub enum Emphasis {
 pub struct FrameHeader {
     pub version: MpegVersion,
     pub layer: MpegLayer,
+    #[cfg(feature = "mp2")]
     pub bitrate: u32,
     pub sample_rate: u32,
+    #[cfg(feature = "mp3")]
     pub sample_rate_idx: usize,
     pub channel_mode: ChannelMode,
     #[allow(dead_code)]

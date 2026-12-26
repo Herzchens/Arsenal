@@ -34,9 +34,9 @@ use crate::layer3;
 
 enum State {
     #[cfg(feature = "mp1")]
-    Layer1(layer1::Layer1),
+    Layer1(Box<layer1::Layer1>),
     #[cfg(feature = "mp2")]
-    Layer2(layer2::Layer2),
+    Layer2(Box<layer2::Layer2>),
     #[cfg(feature = "mp3")]
     Layer3(Box<layer3::Layer3>),
 }
@@ -45,9 +45,9 @@ impl State {
     fn new(codec: AudioCodecId) -> Self {
         match codec {
             #[cfg(feature = "mp1")]
-            CODEC_ID_MP1 => State::Layer1(layer1::Layer1::new()),
+            CODEC_ID_MP1 => State::Layer1(Box::new(layer1::Layer1::new())),
             #[cfg(feature = "mp2")]
-            CODEC_ID_MP2 => State::Layer2(layer2::Layer2::new()),
+            CODEC_ID_MP2 => State::Layer2(Box::new(layer2::Layer2::new())),
             #[cfg(feature = "mp3")]
             CODEC_ID_MP3 => State::Layer3(Box::new(layer3::Layer3::new())),
             _ => unreachable!(),

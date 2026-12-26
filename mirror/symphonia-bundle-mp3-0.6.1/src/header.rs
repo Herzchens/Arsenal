@@ -218,11 +218,17 @@ pub fn parse_frame_header(header: u32) -> Result<FrameHeader> {
     // Calculate the frame size in bytes, excluding the header.
     let frame_size = (frame_size_slots * slot_size) - 4;
 
+    // Only Layer 3 has tables for each sample rate.
+    #[cfg(not(feature = "mp3"))]
+    let _ = sample_rate_idx;
+
     Ok(FrameHeader {
         version,
         layer,
+        #[cfg(feature = "mp2")]
         bitrate,
         sample_rate,
+        #[cfg(feature = "mp3")]
         sample_rate_idx,
         channel_mode,
         emphasis,

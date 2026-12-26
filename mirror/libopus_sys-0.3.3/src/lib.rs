@@ -996,6 +996,87 @@ mod encoders {
         }
     }
 
+    /// Each path of the encoder has its own code: how many sizes of a transform
+    /// there are, how a band is searched, and what is left out with less effort.
+    #[test]
+    fn both_builds_sound_the_same_whatever_is_asked_of_them() {
+        // Clicks, which are encoded in short blocks, over the music.
+        let mut stereo = music(3);
+        for click in stereo.chunks_mut(2 * 7_321) {
+            click[..64].fill(0.9);
+        }
+        let mono: Vec<f32> = stereo.chunks_exact(2).map(|s| (s[0] + s[1]) / 2.0).collect();
+        let mut changes = Vec::new();
+        for (channels, pcm) in [(1, &mono), (2, &stereo)] {
+            for effort in [0, 1, 4, 6, 9, 10] {
+                for bits in [24_000, 64_000, 128_000, 320_000, 510_000] {
+                    for frame in [120, 240, 480, 960, 1920, 2880] {
+                        let ask = Asked { channels, effort, bits, frame };
+                        let (usual_size, usual) = encoded(pcm, ask, opus_encode_float);
+                        let (size, heard) = encoded(pcm, ask, fastest_encode_float());
+                        let change = noise(pcm, &heard, ask) - noise(pcm, &usual, ask);
+                        // With so few bits, which kind of coding suits the music
+                        // is a close call, and rounding may turn it.
+                        assert!(bits == 24_000 || change.abs() < 0.25, "{ask:?}: {change} dB");
+                        changes.push(change);
+                        assert!(size.abs_diff(usual_size) * 50 <= usual_size, "{ask:?}: {usual_size} became {size}");
+                    }
+                }
+            }
+        }
+        changes.sort_by(f64::total_cmp);
+        let middle = changes[changes.len() / 2];
+        let off = changes.iter().filter(|change| change.abs() > 0.1).count();
+        assert!(middle.abs() < 0.01, "half of all differ by {middle} dB");
+        assert!(off * 10 < changes.len(), "{off} of {} differ", changes.len());
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct Asked {
+        channels: usize,
+        effort: i32,
+        bits: i32,
+        frame: usize,
+    }
+
+    fn encoded(pcm: &[f32], ask: Asked, encode: EncodeFloat) -> (usize, Vec<f32>) {
+        let (mut size, mut heard, mut error) = (0, Vec::new(), 0);
+        let channels = ask.channels as i32;
+        // SAFETY: every buffer has the length that is passed with it.
+        unsafe {
+            let encoder = opus_encoder_create(48_000, channels, OPUS_APPLICATION_AUDIO as i32, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_BITRATE_REQUEST as i32, ask.bits), OPUS_OK as i32);
+            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY_REQUEST as i32, ask.effort), OPUS_OK as i32);
+            let decoder = opus_decoder_create(48_000, channels, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            let (mut packet, mut out) = ([0; 4000], vec![0.0; 5760 * ask.channels]);
+            for frame in pcm.chunks_exact(ask.frame * ask.channels) {
+                let samples = ask.frame as i32;
+                let bytes = encode(encoder, frame.as_ptr(), samples, packet.as_mut_ptr(), 4000);
+                assert!(bytes > 0, "{ask:?}: {bytes}");
+                let got = opus_decode_float(decoder, packet.as_ptr(), bytes, out.as_mut_ptr(), 5760, 0);
+                assert_eq!(got, samples);
+                size += bytes as usize;
+                heard.extend_from_slice(&out[..frame.len()]);
+            }
+            opus_encoder_destroy(encoder);
+            opus_decoder_destroy(decoder);
+        }
+        (size, heard)
+    }
+
+    fn apart(a: &[f32], b: &[f32]) -> f64 {
+        let of = |x: f64, (a, b): (&f32, &f32)| x + f64::from(a - b).powi(2);
+        let signal: f64 = a.iter().map(|a| f64::from(*a).powi(2)).sum();
+        10.0 * (signal / a.iter().zip(b).fold(1e-12, of)).log10()
+    }
+
+    fn noise(pcm: &[f32], heard: &[f32], ask: Asked) -> f64 {
+        let delay = 312 * ask.channels;
+        apart(&pcm[..heard.len() - delay], &heard[delay..])
+    }
+
     /// With this build and processor there are two, or the tests above compare
     /// one with itself.
     #[test]

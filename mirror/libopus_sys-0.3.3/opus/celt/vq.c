@@ -39,6 +39,10 @@
 #include "rate.h"
 #include "pitch.h"
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+#include <immintrin.h>
+#endif
+
 #if defined(MIPSr1_ASM)
 #include "mips/vq_mipsr1.h"
 #endif
@@ -51,6 +55,91 @@ static void exp_rotation1(celt_norm *X, int len, int stride, opus_val16 c, opus_
    celt_norm *Xptr;
    Xptr = X;
    ms = NEG16(s);
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+   if (stride == 1)
+   {
+      /* What is handed on is c*x + s*(what came before). Four steps of that at
+         once are sums of the four x with powers of s. */
+      const __m128 c4 = _mm_set1_ps(c), s4 = _mm_set1_ps(s);
+      const __m128 q1 = _mm_set1_ps(s), q2 = _mm_set1_ps(s*s);
+      const __m128 up = _mm_setr_ps(s, s*s, s*s*s, s*s*s*s);
+      const __m128 down = _mm_setr_ps(-s, s*s, -s*s*s, s*s*s*s);
+      __m128 carry = _mm_set1_ps(X[0]), x, p, before;
+      float last;
+      for (i=0;i<len-4;i+=4)
+      {
+         x = _mm_loadu_ps(X+i+1);
+         p = _mm_mul_ps(c4, x);
+         p = _mm_fmadd_ps(q1, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 4)), p);
+         p = _mm_fmadd_ps(q2, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 8)), p);
+         p = _mm_fmadd_ps(up, carry, p);
+         before = _mm_move_ss(_mm_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), carry);
+         carry = _mm_permute_ps(p, 0xff);
+         _mm_storeu_ps(X+i, _mm_fmsub_ps(c4, before, _mm_mul_ps(s4, x)));
+      }
+      last = _mm_cvtss_f32(carry);
+      for (;i<len-1;i++)
+      {
+         float x2 = X[i+1];
+         X[i] = c*last - s*x2;
+         last = c*x2 + s*last;
+      }
+      X[len-1] = last;
+      if (len < 3) return;
+      carry = _mm_set1_ps(X[len-2]);
+      for (i=len-3;i>=3;i-=4)
+      {
+         x = _mm_permute_ps(_mm_loadu_ps(X+i-3), _MM_SHUFFLE(0, 1, 2, 3));
+         p = _mm_mul_ps(c4, x);
+         p = _mm_fnmadd_ps(q1, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 4)), p);
+         p = _mm_fmadd_ps(q2, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 8)), p);
+         p = _mm_fmadd_ps(down, carry, p);
+         before = _mm_move_ss(_mm_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), carry);
+         carry = _mm_permute_ps(p, 0xff);
+         x = _mm_fmadd_ps(c4, before, _mm_mul_ps(s4, x));
+         _mm_storeu_ps(X+i-2, _mm_permute_ps(x, _MM_SHUFFLE(0, 1, 2, 3)));
+      }
+      last = _mm_cvtss_f32(carry);
+      for (;i>=0;i--)
+      {
+         float x1 = X[i];
+         X[i+1] = c*last + s*x1;
+         last = c*x1 - s*last;
+      }
+      X[0] = last;
+      return;
+   }
+   /* No value depends on one of the three before it. */
+   if (stride >= 4)
+   {
+      const __m128 c4 = _mm_set1_ps(c), s4 = _mm_set1_ps(s);
+      for (i=0;i<len-stride-3;i+=4)
+      {
+         __m128 x1 = _mm_loadu_ps(X+i), x2 = _mm_loadu_ps(X+i+stride);
+         _mm_storeu_ps(X+i+stride, _mm_fmadd_ps(c4, x2, _mm_mul_ps(s4, x1)));
+         _mm_storeu_ps(X+i, _mm_fmsub_ps(c4, x1, _mm_mul_ps(s4, x2)));
+      }
+      for (;i<len-stride;i++)
+      {
+         float x1 = X[i], x2 = X[i+stride];
+         X[i+stride] = c*x2 + s*x1;
+         X[i] = c*x1 - s*x2;
+      }
+      for (i=len-2*stride-1;i>=3;i-=4)
+      {
+         __m128 x1 = _mm_loadu_ps(X+i-3), x2 = _mm_loadu_ps(X+i-3+stride);
+         _mm_storeu_ps(X+i-3+stride, _mm_fmadd_ps(c4, x2, _mm_mul_ps(s4, x1)));
+         _mm_storeu_ps(X+i-3, _mm_fmsub_ps(c4, x1, _mm_mul_ps(s4, x2)));
+      }
+      for (;i>=0;i--)
+      {
+         float x1 = X[i], x2 = X[i+stride];
+         X[i+stride] = c*x2 + s*x1;
+         X[i] = c*x1 - s*x2;
+      }
+      return;
+   }
+#endif
    for (i=0;i<len-stride;i++)
    {
       celt_norm x1, x2;
@@ -417,7 +506,28 @@ int stereo_itheta(const celt_norm *X, const celt_norm *Y, int stereo, int N, int
    Emid = Eside = EPSILON;
    if (stereo)
    {
-      for (i=0;i<N;i++)
+      i=0;
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+      {
+         const __m256 half = _mm256_set1_ps(.5f);
+         __m256 m2 = _mm256_setzero_ps(), s2 = m2;
+         __m128 e;
+         for (;i<N-7;i+=8)
+         {
+            __m256 x8 = _mm256_mul_ps(_mm256_loadu_ps(X+i), half);
+            __m256 y8 = _mm256_mul_ps(_mm256_loadu_ps(Y+i), half);
+            __m256 m8 = _mm256_add_ps(x8, y8), s8 = _mm256_sub_ps(x8, y8);
+            m2 = _mm256_fmadd_ps(m8, m8, m2);
+            s2 = _mm256_fmadd_ps(s8, s8, s2);
+         }
+         m2 = _mm256_hadd_ps(m2, s2);
+         e = _mm_add_ps(_mm256_castps256_ps128(m2), _mm256_extractf128_ps(m2, 1));
+         e = _mm_hadd_ps(e, e);
+         Emid += _mm_cvtss_f32(e);
+         Eside += _mm_cvtss_f32(_mm_permute_ps(e, 0x55));
+      }
+#endif
+      for (;i<N;i++)
       {
          celt_norm m, s;
          m = ADD16(SHR16(X[i],1),SHR16(Y[i],1));

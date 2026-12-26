@@ -109,11 +109,1198 @@ index 19c8ae6..f6f4932 100644
      println!("cargo:rerun-if-env-changed=OPUS_LIB_DIR");
      println!("cargo:rerun-if-env-changed=LIBOPUS_LIB_DIR");
      println!("cargo:rerun-if-env-changed=OPUS_BUNDLED");
+diff --git a/opus/celt/celt_encoder.c b/opus/celt/celt_encoder.c
+index 7f32a80..2919be3 100644
+--- a/opus/celt/celt_encoder.c
++++ b/opus/celt/celt_encoder.c
+@@ -224,13 +224,73 @@ void opus_custom_encoder_destroy(CELTEncoder *st)
+ #endif /* CUSTOM_MODES */
+ 
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++#include <immintrin.h>
++#define USE_AVX2_TRANSIENTS
++
++/* The passes of transient_analysis over each channel, for both at a time: every
++   value depends on the one before, but none on the other channel. */
++static void transient_passes(const float *in, int len, int C, float forward_decay,
++      float *tmp, float mean[2], float maxE[2])
++{
++   int i;
++   const int len2 = len/2;
++   const float *in2 = in + (C-1)*len;
++   const __m128 half = _mm_set1_ps(.5f), decay = _mm_set1_ps(forward_decay);
++   const __m128 kept = _mm_set1_ps(1.f-forward_decay);
++   const __m128 kept_back = _mm_set1_ps(.875f), decay_back = _mm_set1_ps(.125f);
++   __m128 mem0, mem1, energy, sum, most;
++   mem0 = mem1 = energy = sum = most = _mm_setzero_ps();
++   for (i=0;i<len2;i++)
++   {
++      __m128 a = _mm_unpacklo_ps(_mm_load_ss(in+2*i), _mm_load_ss(in2+2*i));
++      __m128 b = _mm_unpacklo_ps(_mm_load_ss(in+2*i+1), _mm_load_ss(in2+2*i+1));
++      __m128 y0 = _mm_add_ps(mem0, a), next, y1;
++      next = _mm_add_ps(mem0, _mm_fmsub_ps(half, mem1, a));
++      mem1 = _mm_sub_ps(a, mem0);
++      y1 = _mm_add_ps(next, b);
++      mem0 = _mm_add_ps(next, _mm_fmsub_ps(half, mem1, b));
++      mem1 = _mm_sub_ps(b, next);
++      /* First few samples are bad because we don't propagate the memory */
++      if (i >= 6)
++      {
++         __m128 x2 = _mm_fmadd_ps(y0, y0, _mm_mul_ps(y1, y1));
++         sum = _mm_add_ps(sum, x2);
++         energy = _mm_fmadd_ps(kept, energy, x2);
++      }
++      _mm_storel_pi((__m64*)(void*)(tmp+2*i), _mm_mul_ps(decay, energy));
++   }
++   energy = _mm_setzero_ps();
++   for (i=len2-1;i>=0;i--)
++   {
++      __m128 now = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)(tmp+2*i)));
++      energy = _mm_fmadd_ps(kept_back, energy, now);
++      now = _mm_mul_ps(decay_back, energy);
++      most = _mm_max_ps(most, now);
++      _mm_storel_pi((__m64*)(void*)(tmp+2*i), now);
++   }
++   _mm_storel_pi((__m64*)(void*)mean, sum);
++   _mm_storel_pi((__m64*)(void*)maxE, most);
++}
++#endif
++
++#ifdef USE_AVX2_TRANSIENTS
++#define MASKED(i) tmp[2*(i)+c]
++#else
++#define MASKED(i) tmp[i]
++#endif
++
+ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int C,
+                               opus_val16 *tf_estimate, int *tf_chan, int allow_weak_transients,
+                               int *weak_transient)
+ {
+    int i;
+    VARDECL(opus_val16, tmp);
++#ifdef USE_AVX2_TRANSIENTS
++   float means[2], maxEs[2];
++#else
+    opus_val32 mem0,mem1;
++#endif
+    int is_transient = 0;
+    opus_int32 mask_metric = 0;
+    int c;
+@@ -254,6 +314,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int
+            3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  2,
+    };
+    SAVE_STACK;
++   /* One value for each two samples and channel, or one for each sample. */
+    ALLOC(tmp, len, opus_val16);
+ 
+    *weak_transient = 0;
+@@ -270,12 +331,20 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int
+ #endif
+    }
+    len2=len/2;
++#ifdef USE_AVX2_TRANSIENTS
++   celt_assert(C==1 || C==2);
++   transient_passes(in, len, C, forward_decay, tmp, means, maxEs);
++#endif
+    for (c=0;c<C;c++)
+    {
+       opus_val32 mean;
+       opus_int32 unmask=0;
+       opus_val32 norm;
+       opus_val16 maxE;
++#ifdef USE_AVX2_TRANSIENTS
++      mean = means[c];
++      maxE = maxEs[c];
++#else
+       mem0=0;
+       mem1=0;
+       /* High-pass filter: (1 - 2*z^-1 + z^-2) / (1 - z^-1 + .5*z^-2) */
+@@ -354,6 +423,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int
+          maxE = MAX16(maxE, 0.125f*mem0);
+ #endif
+       }
++#endif
+       /*for (i=0;i<len2;i++)printf("%f ", tmp[i]/mean);printf("\n");*/
+ 
+       /* Compute the ratio of the "frame energy" over the harmonic mean of the energy.
+@@ -385,7 +455,7 @@ static int transient_analysis(const opus_val32 * OPUS_RESTRICT in, int len, int
+ #ifdef FIXED_POINT
+          id = MAX32(0,MIN32(127,MULT16_32_Q15(tmp[i]+EPSILON,norm))); /* Do not round to nearest */
+ #else
+-         id = (int)MAX32(0,MIN32(127,floor(64*norm*(tmp[i]+EPSILON)))); /* Do not round to nearest */
++         id = (int)MAX32(0,MIN32(127,floor(64*norm*(MASKED(i)+EPSILON)))); /* Do not round to nearest */
+ #endif
+          unmask += inv_table[id];
+       }
+diff --git a/opus/celt/cwrs.c b/opus/celt/cwrs.c
+index a552e4f..41aa6f2 100644
+--- a/opus/celt/cwrs.c
++++ b/opus/celt/cwrs.c
+@@ -449,7 +449,8 @@ static opus_uint32 icwrs(int _n,const int *_y){
+     j--;
+     i+=CELT_PVQ_U(_n-j,k);
+     k+=abs(_y[j]);
+-    if(_y[j]<0)i+=CELT_PVQ_U(_n-j,k+1);
++    /*Signs are random, so a branch would be mispredicted half of the time.*/
++    i+=CELT_PVQ_U(_n-j,k+1)&-(opus_uint32)(_y[j]<0);
+   }
+   while(j>0);
+   return i;
+diff --git a/opus/celt/kiss_fft.c b/opus/celt/kiss_fft.c
+index 8377516..603ff94 100644
+--- a/opus/celt/kiss_fft.c
++++ b/opus/celt/kiss_fft.c
+@@ -41,10 +41,16 @@
+ #include "mathops.h"
+ #include "stack_alloc.h"
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT) && !defined(CUSTOM_MODES)
++#define USE_AVX2_FFT
++#include "x86/kiss_fft_avx2.h"
++#endif
++
+ /* The guts header contains all the multiplication and addition macros that are defined for
+    complex numbers.  It also delares the kf_ internal functions.
+ */
+ 
++#ifndef USE_AVX2_FFT
+ static void kf_bfly2(
+                      kiss_fft_cpx * Fout,
+                      int m,
+@@ -310,6 +316,7 @@ static void kf_bfly5(
+ 
+ 
+ #endif
++#endif /* USE_AVX2_FFT */
+ 
+ 
+ #ifdef CUSTOM_MODES
+@@ -545,6 +552,26 @@ void opus_fft_impl(const kiss_fft_state *st,kiss_fft_cpx *fout)
+           m2 = st->factors[2*i-1];
+        else
+           m2 = 1;
++#ifdef USE_AVX2_FFT
++       switch (st->factors[2*i])
++       {
++       case 2:
++          kf_bfly2_avx2(fout, fstride[i]);
++          break;
++       case 4:
++          if (m==1)
++             kf_bfly4_first_avx2(fout, fstride[i]);
++          else
++             kf_bfly4_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
++          break;
++       case 3:
++          kf_bfly3_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
++          break;
++       case 5:
++          kf_bfly5_avx2(fout,fstride[i]<<shift,st,m, fstride[i], m2);
++          break;
++       }
++#else
+        switch (st->factors[2*i])
+        {
+        case 2:
+@@ -562,6 +589,7 @@ void opus_fft_impl(const kiss_fft_state *st,kiss_fft_cpx *fout)
+           break;
+  #endif
+        }
++#endif
+        m = m2;
+     }
+ }
+diff --git a/opus/celt/mdct.c b/opus/celt/mdct.c
+index 5c6dab5..9e9936a 100644
+--- a/opus/celt/mdct.c
++++ b/opus/celt/mdct.c
+@@ -53,6 +53,11 @@
+ #include "mathops.h"
+ #include "stack_alloc.h"
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++#include <immintrin.h>
++#define USE_AVX2_MDCT
++#endif
++
+ #if defined(MIPSr1_ASM)
+ #include "mips/mdct_mipsr1.h"
+ #endif
+@@ -169,6 +174,17 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
+       }
+       wp1 = window;
+       wp2 = window+overlap-1;
++#ifdef USE_AVX2_MDCT
++      for(;i<N4-((overlap+3)>>2)-3;i+=4)
++      {
++         __m256d back = _mm256_permute4x64_pd(_mm256_castps_pd(_mm256_loadu_ps(xp2-6)), 0x1b);
++         __m256 there = _mm256_moveldup_ps(_mm256_loadu_ps(xp1));
++         _mm256_storeu_ps(yp, _mm256_blend_ps(_mm256_castpd_ps(back), there, 0xaa));
++         yp += 8;
++         xp1 += 8;
++         xp2 -= 8;
++      }
++#endif
+       for(;i<N4-((overlap+3)>>2);i++)
+       {
+          /* Real part arranged as a-bR, Imag part arranged as -c-dR */
+@@ -192,7 +208,27 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
+    {
+       kiss_fft_scalar * OPUS_RESTRICT yp = f;
+       const kiss_twiddle_scalar *t = &trig[0];
+-      for(i=0;i<N4;i++)
++      i=0;
++#ifdef USE_AVX2_MDCT
++      for(;i<N4-3;i+=4)
++      {
++         const __m256i twice = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
++         __m256 v = _mm256_loadu_ps(yp);
++         __m256 t0 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+i)), twice);
++         __m256 t1 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+N4+i)), twice);
++         __m128 lo, hi;
++         v = _mm256_fmaddsub_ps(v, t0, _mm256_mul_ps(_mm256_permute_ps(v, 0xb1), t1));
++         v = _mm256_mul_ps(v, _mm256_set1_ps(scale));
++         lo = _mm256_castps256_ps128(v);
++         hi = _mm256_extractf128_ps(v, 1);
++         _mm_storel_pi((__m64*)(void*)&f2[st->bitrev[i]], lo);
++         _mm_storeh_pi((__m64*)(void*)&f2[st->bitrev[i+1]], lo);
++         _mm_storel_pi((__m64*)(void*)&f2[st->bitrev[i+2]], hi);
++         _mm_storeh_pi((__m64*)(void*)&f2[st->bitrev[i+3]], hi);
++         yp += 8;
++      }
++#endif
++      for(;i<N4;i++)
+       {
+          kiss_fft_cpx yc;
+          kiss_twiddle_scalar t0, t1;
+@@ -215,6 +251,28 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
+    opus_fft_impl(st, f2);
+ 
+    /* Post-rotate */
++#ifdef USE_AVX2_MDCT
++   if (stride == 1 && (N4&3) == 0)
++   {
++      const kiss_twiddle_scalar *t = &trig[0];
++      for(i=0;i<N4;i+=4)
++      {
++         const __m256i twice = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
++         __m256 v = _mm256_loadu_ps(&f2[i].r);
++         __m256 t0 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+i)), twice);
++         __m256 t1 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+N4+i)), twice);
++         v = _mm256_fmaddsub_ps(_mm256_permute_ps(v, 0xb1), t1, _mm256_mul_ps(v, t0));
++         _mm256_storeu_ps(&f2[i].r, v);
++      }
++      /* One half goes to every other place from the front, the other from the back. */
++      for(i=0;i<N4;i+=4)
++      {
++         __m256 front = _mm256_loadu_ps(&f2[i].r);
++         __m256d back = _mm256_permute4x64_pd(_mm256_castps_pd(_mm256_loadu_ps(&f2[N4-4-i].r)), 0x1b);
++         _mm256_storeu_ps(out+2*i, _mm256_blend_ps(front, _mm256_castpd_ps(back), 0xaa));
++      }
++   } else
++#endif
+    {
+       /* Temp pointers to make it really clear to the compiler what we're doing */
+       const kiss_fft_cpx * OPUS_RESTRICT fp = f2;
+diff --git a/opus/celt/rate.h b/opus/celt/rate.h
+index fad5e41..3a3392f 100644
+--- a/opus/celt/rate.h
++++ b/opus/celt/rate.h
+@@ -42,6 +42,9 @@
+ 
+ #include "cwrs.h"
+ #include "modes.h"
++#if defined(__AVX2__)
++#include <immintrin.h>
++#endif
+ 
+ void compute_pulse_cache(CELTMode *m, int LM);
+ 
+@@ -59,17 +62,36 @@ static OPUS_INLINE int bits2pulses(const CELTMode *m, int band, int LM, int bits
+    LM++;
+    cache = m->cache.bits + m->cache.index[LM*m->nbEBands+band];
+ 
+-   lo = 0;
+-   hi = cache[0];
+-   bits--;
+-   for (i=0;i<LOG_MAX_PSEUDO;i++)
++#if defined(__AVX2__)
++   if (cache+1+64 <= m->cache.bits+m->cache.size)
++   {
++      /* The entries grow, so as many as are smaller come before the place. */
++      const __m256i want = _mm256_set1_epi8((char)IMAX(0, IMIN(255, bits-1)));
++      const __m256i a = _mm256_loadu_si256((const __m256i*)(const void*)(cache+1));
++      const __m256i b = _mm256_loadu_si256((const __m256i*)(const void*)(cache+33));
++      unsigned long long smaller, all = ~0ULL>>(64-cache[0]);
++      smaller = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(a, want), a));
++      smaller |= (unsigned long long)(unsigned)_mm256_movemask_epi8(
++            _mm256_cmpeq_epi8(_mm256_max_epu8(b, want), b))<<32;
++      smaller = ~smaller&all;
++      bits--;
++      lo = bits > 255 ? cache[0] : __builtin_popcountll(smaller);
++      hi = IMIN(lo+1, cache[0]);
++   } else
++#endif
+    {
+-      int mid = (lo+hi+1)>>1;
+-      /* OPT: Make sure this is implemented with a conditional move */
+-      if ((int)cache[mid] >= bits)
+-         hi = mid;
+-      else
+-         lo = mid;
++      lo = 0;
++      hi = cache[0];
++      bits--;
++      for (i=0;i<LOG_MAX_PSEUDO;i++)
++      {
++         int mid = (lo+hi+1)>>1;
++         /* OPT: Make sure this is implemented with a conditional move */
++         if ((int)cache[mid] >= bits)
++            hi = mid;
++         else
++            lo = mid;
++      }
+    }
+    if (bits- (lo == 0 ? -1 : (int)cache[lo]) <= (int)cache[hi]-bits)
+       return lo;
+diff --git a/opus/celt/vq.c b/opus/celt/vq.c
+index 8011e22..101fd65 100644
+--- a/opus/celt/vq.c
++++ b/opus/celt/vq.c
+@@ -39,6 +39,10 @@
+ #include "rate.h"
+ #include "pitch.h"
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++#include <immintrin.h>
++#endif
++
+ #if defined(MIPSr1_ASM)
+ #include "mips/vq_mipsr1.h"
+ #endif
+@@ -51,6 +55,91 @@ static void exp_rotation1(celt_norm *X, int len, int stride, opus_val16 c, opus_
+    celt_norm *Xptr;
+    Xptr = X;
+    ms = NEG16(s);
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++   if (stride == 1)
++   {
++      /* What is handed on is c*x + s*(what came before). Four steps of that at
++         once are sums of the four x with powers of s. */
++      const __m128 c4 = _mm_set1_ps(c), s4 = _mm_set1_ps(s);
++      const __m128 q1 = _mm_set1_ps(s), q2 = _mm_set1_ps(s*s);
++      const __m128 up = _mm_setr_ps(s, s*s, s*s*s, s*s*s*s);
++      const __m128 down = _mm_setr_ps(-s, s*s, -s*s*s, s*s*s*s);
++      __m128 carry = _mm_set1_ps(X[0]), x, p, before;
++      float last;
++      for (i=0;i<len-4;i+=4)
++      {
++         x = _mm_loadu_ps(X+i+1);
++         p = _mm_mul_ps(c4, x);
++         p = _mm_fmadd_ps(q1, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 4)), p);
++         p = _mm_fmadd_ps(q2, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 8)), p);
++         p = _mm_fmadd_ps(up, carry, p);
++         before = _mm_move_ss(_mm_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), carry);
++         carry = _mm_permute_ps(p, 0xff);
++         _mm_storeu_ps(X+i, _mm_fmsub_ps(c4, before, _mm_mul_ps(s4, x)));
++      }
++      last = _mm_cvtss_f32(carry);
++      for (;i<len-1;i++)
++      {
++         float x2 = X[i+1];
++         X[i] = c*last - s*x2;
++         last = c*x2 + s*last;
++      }
++      X[len-1] = last;
++      if (len < 3) return;
++      carry = _mm_set1_ps(X[len-2]);
++      for (i=len-3;i>=3;i-=4)
++      {
++         x = _mm_permute_ps(_mm_loadu_ps(X+i-3), _MM_SHUFFLE(0, 1, 2, 3));
++         p = _mm_mul_ps(c4, x);
++         p = _mm_fnmadd_ps(q1, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 4)), p);
++         p = _mm_fmadd_ps(q2, _mm_castsi128_ps(_mm_slli_si128(_mm_castps_si128(p), 8)), p);
++         p = _mm_fmadd_ps(down, carry, p);
++         before = _mm_move_ss(_mm_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), carry);
++         carry = _mm_permute_ps(p, 0xff);
++         x = _mm_fmadd_ps(c4, before, _mm_mul_ps(s4, x));
++         _mm_storeu_ps(X+i-2, _mm_permute_ps(x, _MM_SHUFFLE(0, 1, 2, 3)));
++      }
++      last = _mm_cvtss_f32(carry);
++      for (;i>=0;i--)
++      {
++         float x1 = X[i];
++         X[i+1] = c*last + s*x1;
++         last = c*x1 - s*last;
++      }
++      X[0] = last;
++      return;
++   }
++   /* No value depends on one of the three before it. */
++   if (stride >= 4)
++   {
++      const __m128 c4 = _mm_set1_ps(c), s4 = _mm_set1_ps(s);
++      for (i=0;i<len-stride-3;i+=4)
++      {
++         __m128 x1 = _mm_loadu_ps(X+i), x2 = _mm_loadu_ps(X+i+stride);
++         _mm_storeu_ps(X+i+stride, _mm_fmadd_ps(c4, x2, _mm_mul_ps(s4, x1)));
++         _mm_storeu_ps(X+i, _mm_fmsub_ps(c4, x1, _mm_mul_ps(s4, x2)));
++      }
++      for (;i<len-stride;i++)
++      {
++         float x1 = X[i], x2 = X[i+stride];
++         X[i+stride] = c*x2 + s*x1;
++         X[i] = c*x1 - s*x2;
++      }
++      for (i=len-2*stride-1;i>=3;i-=4)
++      {
++         __m128 x1 = _mm_loadu_ps(X+i-3), x2 = _mm_loadu_ps(X+i-3+stride);
++         _mm_storeu_ps(X+i-3+stride, _mm_fmadd_ps(c4, x2, _mm_mul_ps(s4, x1)));
++         _mm_storeu_ps(X+i-3, _mm_fmsub_ps(c4, x1, _mm_mul_ps(s4, x2)));
++      }
++      for (;i>=0;i--)
++      {
++         float x1 = X[i], x2 = X[i+stride];
++         X[i+stride] = c*x2 + s*x1;
++         X[i] = c*x1 - s*x2;
++      }
++      return;
++   }
++#endif
+    for (i=0;i<len-stride;i++)
+    {
+       celt_norm x1, x2;
+@@ -417,7 +506,28 @@ int stereo_itheta(const celt_norm *X, const celt_norm *Y, int stereo, int N, int
+    Emid = Eside = EPSILON;
+    if (stereo)
+    {
+-      for (i=0;i<N;i++)
++      i=0;
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++      {
++         const __m256 half = _mm256_set1_ps(.5f);
++         __m256 m2 = _mm256_setzero_ps(), s2 = m2;
++         __m128 e;
++         for (;i<N-7;i+=8)
++         {
++            __m256 x8 = _mm256_mul_ps(_mm256_loadu_ps(X+i), half);
++            __m256 y8 = _mm256_mul_ps(_mm256_loadu_ps(Y+i), half);
++            __m256 m8 = _mm256_add_ps(x8, y8), s8 = _mm256_sub_ps(x8, y8);
++            m2 = _mm256_fmadd_ps(m8, m8, m2);
++            s2 = _mm256_fmadd_ps(s8, s8, s2);
++         }
++         m2 = _mm256_hadd_ps(m2, s2);
++         e = _mm_add_ps(_mm256_castps256_ps128(m2), _mm256_extractf128_ps(m2, 1));
++         e = _mm_hadd_ps(e, e);
++         Emid += _mm_cvtss_f32(e);
++         Eside += _mm_cvtss_f32(_mm_permute_ps(e, 0x55));
++      }
++#endif
++      for (;i<N;i++)
+       {
+          celt_norm m, s;
+          m = ADD16(SHR16(X[i],1),SHR16(Y[i],1));
+diff --git a/b/opus/celt/x86/kiss_fft_avx2.h b/opus/celt/x86/kiss_fft_avx2.h
+new file mode 100644
+index 0000000..a1ca1e9
+--- /dev/null
++++ b/opus/celt/x86/kiss_fft_avx2.h
+@@ -0,0 +1,181 @@
++/* The butterflies of kiss_fft.c, four complex values at a time. For a build in
++   which the compiler may use AVX2 and FMA everywhere. They take the same steps
++   as the scalar ones, so results differ by rounding only. All stages but the
++   first have an m that is a multiple of 4, as kiss_fft.c already relies on. */
++
++#ifndef KISS_FFT_AVX2_H
++#define KISS_FFT_AVX2_H
++
++#include <immintrin.h>
++
++static OPUS_INLINE __m256 load4(const kiss_fft_cpx *p) { return _mm256_loadu_ps(&p->r); }
++static OPUS_INLINE void store4(kiss_fft_cpx *p, __m256 v) { _mm256_storeu_ps(&p->r, v); }
++
++/* Every stride-th twiddle. */
++static OPUS_INLINE __m256 twiddles4(const kiss_twiddle_cpx *t, size_t stride)
++{
++   __m128 lo, hi;
++   if (stride == 1) return _mm256_loadu_ps(&t->r);
++   lo = _mm_loadh_pi(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)t)),
++         (const __m64*)(const void*)(t+stride));
++   hi = _mm_loadh_pi(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)(t+2*stride))),
++         (const __m64*)(const void*)(t+3*stride));
++   return _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
++}
++
++static OPUS_INLINE __m256 swap_ri(__m256 a) { return _mm256_permute_ps(a, 0xb1); }
++
++static OPUS_INLINE __m256 cmul4(__m256 a, __m256 t)
++{
++   return _mm256_fmaddsub_ps(a, _mm256_moveldup_ps(t),
++         _mm256_mul_ps(swap_ri(a), _mm256_movehdup_ps(t)));
++}
++
++/* a - i*b and a + i*b */
++static OPUS_INLINE __m256 sub_i(__m256 a, __m256 b)
++{
++   const __m256 odd = _mm256_castsi256_ps(_mm256_set1_epi64x((long long)0x8000000000000000ULL));
++   return _mm256_add_ps(a, _mm256_xor_ps(swap_ri(b), odd));
++}
++static OPUS_INLINE __m256 add_i(__m256 a, __m256 b)
++{
++   return _mm256_addsub_ps(a, swap_ri(b));
++}
++
++static void kf_bfly2_avx2(kiss_fft_cpx *Fout, int N)
++{
++   int i;
++   const float h = 0.7071067812f;
++   const __m256 tw = _mm256_setr_ps(1, 0, h, -h, 0, -1, -h, -h);
++   for (i=0;i<N;i++)
++   {
++      __m256 a = load4(Fout), b = cmul4(load4(Fout+4), tw);
++      store4(Fout, _mm256_add_ps(a, b));
++      store4(Fout+4, _mm256_sub_ps(a, b));
++      Fout += 8;
++   }
++}
++
++/* Each four values are one transform, whose twiddles are all 1. */
++static void kf_bfly4_first_avx2(kiss_fft_cpx *Fout, int N)
++{
++   int i;
++   const __m256 minus = _mm256_setr_ps(0.f, 0.f, 0.f, -0.f, 0.f, 0.f, 0.f, -0.f);
++   for (i=0;i+1<N;i+=2)
++   {
++      __m256 v0 = load4(Fout), v1 = load4(Fout+4);
++      __m256 ab = _mm256_permute2f128_ps(v0, v1, 0x20);
++      __m256 cd = _mm256_permute2f128_ps(v0, v1, 0x31);
++      __m256 sum = _mm256_add_ps(ab, cd), dif = _mm256_sub_ps(ab, cd);
++      /* [a+c, a-c] and [b+d, -i*(b-d)] */
++      __m256 even = _mm256_shuffle_ps(sum, dif, _MM_SHUFFLE(1, 0, 1, 0));
++      __m256 odd = _mm256_xor_ps(_mm256_shuffle_ps(sum, dif, _MM_SHUFFLE(2, 3, 3, 2)), minus);
++      __m256 p = _mm256_add_ps(even, odd), q = _mm256_sub_ps(even, odd);
++      store4(Fout, _mm256_permute2f128_ps(p, q, 0x20));
++      store4(Fout+4, _mm256_permute2f128_ps(p, q, 0x31));
++      Fout += 8;
++   }
++   if (i<N)
++   {
++      __m256 v = load4(Fout);
++      __m256 ab = _mm256_permute2f128_ps(v, v, 0x00);
++      __m256 cd = _mm256_permute2f128_ps(v, v, 0x11);
++      __m256 sum = _mm256_add_ps(ab, cd), dif = _mm256_sub_ps(ab, cd);
++      __m256 even = _mm256_shuffle_ps(sum, dif, _MM_SHUFFLE(1, 0, 1, 0));
++      __m256 odd = _mm256_xor_ps(_mm256_shuffle_ps(sum, dif, _MM_SHUFFLE(2, 3, 3, 2)), minus);
++      store4(Fout, _mm256_permute2f128_ps(_mm256_add_ps(even, odd), _mm256_sub_ps(even, odd), 0x20));
++   }
++}
++
++static void kf_bfly4_avx2(kiss_fft_cpx *Fout_beg, size_t fstride,
++      const kiss_fft_state *st, int m, int N, int mm)
++{
++   int i, j;
++   for (j=0;j<m;j+=4)
++   {
++      const __m256 tw1 = twiddles4(st->twiddles+j*fstride, fstride);
++      const __m256 tw2 = twiddles4(st->twiddles+j*fstride*2, fstride*2);
++      const __m256 tw3 = twiddles4(st->twiddles+j*fstride*3, fstride*3);
++      kiss_fft_cpx *Fout = Fout_beg+j;
++      for (i=0;i<N;i++)
++      {
++         __m256 a = load4(Fout);
++         __m256 b = cmul4(load4(Fout+m), tw1);
++         __m256 c = cmul4(load4(Fout+2*m), tw2);
++         __m256 d = cmul4(load4(Fout+3*m), tw3);
++         __m256 s5 = _mm256_sub_ps(a, c), s0 = _mm256_add_ps(a, c);
++         __m256 s3 = _mm256_add_ps(b, d), s4 = _mm256_sub_ps(b, d);
++         store4(Fout, _mm256_add_ps(s0, s3));
++         store4(Fout+m, sub_i(s5, s4));
++         store4(Fout+2*m, _mm256_sub_ps(s0, s3));
++         store4(Fout+3*m, add_i(s5, s4));
++         Fout += mm;
++      }
++   }
++}
++
++static void kf_bfly3_avx2(kiss_fft_cpx *Fout_beg, size_t fstride,
++      const kiss_fft_state *st, int m, int N, int mm)
++{
++   int i, j;
++   const __m256 half = _mm256_set1_ps(.5f);
++   const __m256 e = _mm256_set1_ps(st->twiddles[fstride*m].i);
++   for (j=0;j<m;j+=4)
++   {
++      const __m256 tw1 = twiddles4(st->twiddles+j*fstride, fstride);
++      const __m256 tw2 = twiddles4(st->twiddles+j*fstride*2, fstride*2);
++      kiss_fft_cpx *Fout = Fout_beg+j;
++      for (i=0;i<N;i++)
++      {
++         __m256 a = load4(Fout);
++         __m256 b = cmul4(load4(Fout+m), tw1);
++         __m256 c = cmul4(load4(Fout+2*m), tw2);
++         __m256 s3 = _mm256_add_ps(b, c);
++         __m256 s0 = _mm256_mul_ps(_mm256_sub_ps(b, c), e);
++         __m256 mid = _mm256_fnmadd_ps(s3, half, a);
++         store4(Fout, _mm256_add_ps(a, s3));
++         store4(Fout+m, add_i(mid, s0));
++         store4(Fout+2*m, sub_i(mid, s0));
++         Fout += mm;
++      }
++   }
++}
++
++static void kf_bfly5_avx2(kiss_fft_cpx *Fout_beg, size_t fstride,
++      const kiss_fft_state *st, int m, int N, int mm)
++{
++   int i, u;
++   const kiss_twiddle_cpx ya = st->twiddles[fstride*m], yb = st->twiddles[fstride*2*m];
++   const __m256 yar = _mm256_set1_ps(ya.r), yai = _mm256_set1_ps(ya.i);
++   const __m256 ybr = _mm256_set1_ps(yb.r), ybi = _mm256_set1_ps(yb.i);
++   for (u=0;u<m;u+=4)
++   {
++      const __m256 tw1 = twiddles4(st->twiddles+u*fstride, fstride);
++      const __m256 tw2 = twiddles4(st->twiddles+u*fstride*2, fstride*2);
++      const __m256 tw3 = twiddles4(st->twiddles+u*fstride*3, fstride*3);
++      const __m256 tw4 = twiddles4(st->twiddles+u*fstride*4, fstride*4);
++      kiss_fft_cpx *Fout = Fout_beg+u;
++      for (i=0;i<N;i++)
++      {
++         __m256 a = load4(Fout);
++         __m256 b = cmul4(load4(Fout+m), tw1);
++         __m256 c = cmul4(load4(Fout+2*m), tw2);
++         __m256 d = cmul4(load4(Fout+3*m), tw3);
++         __m256 e = cmul4(load4(Fout+4*m), tw4);
++         __m256 s7 = _mm256_add_ps(b, e), s10 = _mm256_sub_ps(b, e);
++         __m256 s8 = _mm256_add_ps(c, d), s9 = _mm256_sub_ps(c, d);
++         __m256 s5 = _mm256_add_ps(a, _mm256_fmadd_ps(s7, yar, _mm256_mul_ps(s8, ybr)));
++         __m256 s6 = _mm256_fmadd_ps(s10, yai, _mm256_mul_ps(s9, ybi));
++         __m256 s11 = _mm256_add_ps(a, _mm256_fmadd_ps(s7, ybr, _mm256_mul_ps(s8, yar)));
++         __m256 s12 = _mm256_fmsub_ps(s9, yai, _mm256_mul_ps(s10, ybi));
++         store4(Fout, _mm256_add_ps(a, _mm256_add_ps(s7, s8)));
++         store4(Fout+m, add_i(s5, s6));
++         store4(Fout+4*m, sub_i(s5, s6));
++         store4(Fout+2*m, sub_i(s11, s12));
++         store4(Fout+3*m, add_i(s11, s12));
++         Fout += mm;
++      }
++   }
++}
++
++#endif
+diff --git a/opus/celt/x86/pitch_sse.c b/opus/celt/x86/pitch_sse.c
+index 20e7312..66e8dae 100644
+--- a/opus/celt/x86/pitch_sse.c
++++ b/opus/celt/x86/pitch_sse.c
+@@ -40,6 +40,26 @@
+ #include <xmmintrin.h>
+ #include "arch.h"
+ 
++#if defined(__AVX2__) && defined(__FMA__)
++#include <immintrin.h>
++#define USE_AVX2_PITCH
++
++static OPUS_INLINE float sum8(__m256 v)
++{
++   __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
++   s = _mm_add_ps(s, _mm_movehl_ps(s, s));
++   s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 0x55));
++   return _mm_cvtss_f32(s);
++}
++
++/* The first n < 8 of what p points at, and zeros. */
++static OPUS_INLINE __m256 load_first(const float *p, int n)
++{
++   static const int mask[16] = {-1, -1, -1, -1, -1, -1, -1, -1};
++   return _mm256_maskload_ps(p, _mm256_loadu_si256((const __m256i*)(const void*)(mask+8-n)));
++}
++#endif
++
+ void xcorr_kernel_sse(const opus_val16 *x, const opus_val16 *y, opus_val32 sum[4], int len)
+ {
+    int j;
+@@ -76,6 +96,59 @@ void xcorr_kernel_sse(const opus_val16 *x, const opus_val16 *y, opus_val32 sum[4
+ }
+ 
+ 
++#ifdef USE_AVX2_PITCH
++void dual_inner_prod_sse(const opus_val16 *x, const opus_val16 *y01, const opus_val16 *y02,
++      int N, opus_val32 *xy1, opus_val32 *xy2)
++{
++   int i;
++   __m256 a1, a2, b1, b2;
++   a1 = a2 = b1 = b2 = _mm256_setzero_ps();
++   for (i=0;i<N-15;i+=16)
++   {
++      __m256 x1 = _mm256_loadu_ps(x+i), x2 = _mm256_loadu_ps(x+i+8);
++      a1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y01+i), a1);
++      b1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y02+i), b1);
++      a2 = _mm256_fmadd_ps(x2, _mm256_loadu_ps(y01+i+8), a2);
++      b2 = _mm256_fmadd_ps(x2, _mm256_loadu_ps(y02+i+8), b2);
++   }
++   if (i<N-7)
++   {
++      __m256 x1 = _mm256_loadu_ps(x+i);
++      a1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y01+i), a1);
++      b1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y02+i), b1);
++      i += 8;
++   }
++   if (i<N)
++   {
++      __m256 x1 = load_first(x+i, N-i);
++      a2 = _mm256_fmadd_ps(x1, load_first(y01+i, N-i), a2);
++      b2 = _mm256_fmadd_ps(x1, load_first(y02+i, N-i), b2);
++   }
++   *xy1 = sum8(_mm256_add_ps(a1, a2));
++   *xy2 = sum8(_mm256_add_ps(b1, b2));
++}
++
++opus_val32 celt_inner_prod_sse(const opus_val16 *x, const opus_val16 *y,
++      int N)
++{
++   int i;
++   __m256 s1, s2;
++   s1 = s2 = _mm256_setzero_ps();
++   for (i=0;i<N-15;i+=16)
++   {
++      s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i), _mm256_loadu_ps(y+i), s1);
++      s2 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i+8), _mm256_loadu_ps(y+i+8), s2);
++   }
++   if (i<N-7)
++   {
++      s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i), _mm256_loadu_ps(y+i), s1);
++      i += 8;
++   }
++   if (i<N)
++      s2 = _mm256_fmadd_ps(load_first(x+i, N-i), load_first(y+i, N-i), s2);
++   return sum8(_mm256_add_ps(s1, s2));
++}
++#else
+ void dual_inner_prod_sse(const opus_val16 *x, const opus_val16 *y01, const opus_val16 *y02,
+       int N, opus_val32 *xy1, opus_val32 *xy2)
+ {
+@@ -130,6 +203,8 @@ opus_val32 celt_inner_prod_sse(const opus_val16 *x, const opus_val16 *y,
+    return xy;
+ }
+ 
++#endif /* USE_AVX2_PITCH */
++
+ void comb_filter_const_sse(opus_val32 *y, opus_val32 *x, int T, int N,
+       opus_val16 g10, opus_val16 g11, opus_val16 g12)
+ {
+diff --git a/opus/celt/x86/vq_sse2.c b/opus/celt/x86/vq_sse2.c
+index 4c4ebf8..6840bc0 100644
+--- a/opus/celt/x86/vq_sse2.c
++++ b/opus/celt/x86/vq_sse2.c
+@@ -41,6 +41,166 @@
+ 
+ #ifndef FIXED_POINT
+ 
++#if defined(__AVX2__) && defined(__FMA__)
++#include <immintrin.h>
++
++/* The search below with eight positions at a time. */
++opus_val16 op_pvq_search_sse2(celt_norm *_X, int *iy, int K, int N, int arch)
++{
++   int i, j;
++   int pulsesLeft;
++   float xy, yy, sum;
++   VARDECL(celt_norm, y);
++   VARDECL(celt_norm, X);
++   VARDECL(int, iy8);
++   const __m256 signmask = _mm256_set1_ps(-0.f);
++   const __m256i eights = _mm256_set1_epi32(8);
++   const __m256i low = _mm256_set1_epi32(0xff);
++   const __m256i firsts = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
++   __m256 sums;
++   SAVE_STACK;
++
++   (void)arch;
++   /* A position has eight bits. No band of any mode is as long. */
++   celt_assert(N<=248);
++   ALLOC(y, N+7, celt_norm);
++   ALLOC(X, N+7, celt_norm);
++   ALLOC(iy8, N+7, int);
++
++   OPUS_COPY(X, _X, N);
++   for (j=N;j<N+7;j++) X[j] = 0;
++   sums = _mm256_setzero_ps();
++   for (j=0;j<N;j+=8)
++   {
++      __m256 x8 = _mm256_andnot_ps(signmask, _mm256_loadu_ps(&X[j]));
++      sums = _mm256_add_ps(sums, x8);
++      _mm256_storeu_ps(&X[j], x8);
++      _mm256_storeu_ps(&y[j], _mm256_setzero_ps());
++      _mm256_storeu_si256((__m256i*)(void*)&iy8[j], _mm256_setzero_si256());
++   }
++   xy = yy = 0;
++   pulsesLeft = K;
++
++   /* Do a pre-search by projecting on the pyramid */
++   if (K > (N>>1))
++   {
++      __m256i pulses = _mm256_setzero_si256();
++      __m256 yy8 = _mm256_setzero_ps(), xy8 = _mm256_setzero_ps(), rcp;
++      __m128i p4;
++      __m128 s4 = _mm_add_ps(_mm256_castps256_ps128(sums), _mm256_extractf128_ps(sums, 1));
++      s4 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
++      s4 = _mm_add_ss(s4, _mm_shuffle_ps(s4, s4, 0x55));
++      sum = _mm_cvtss_f32(s4);
++      /* If X is too small, just replace it with a pulse at 0 */
++      /* Prevents infinities and NaNs from causing too many pulses
++         to be allocated. 64 is an approximation of infinity here. */
++      if (!(sum > EPSILON && sum < 64))
++      {
++         X[0] = QCONST16(1.f,14);
++         for (j=1;j<N;j++) X[j] = 0;
++         sum = 1.f;
++      }
++      /* Using K+e with e < 1 guarantees we cannot get more than K pulses. */
++      rcp = _mm256_set1_ps((float)(K+.8)/sum);
++      for (j=0;j<N;j+=8)
++      {
++         __m256 x8 = _mm256_loadu_ps(&X[j]);
++         __m256i i8 = _mm256_cvttps_epi32(_mm256_mul_ps(x8, rcp));
++         __m256 y8 = _mm256_cvtepi32_ps(i8);
++         pulses = _mm256_add_epi32(pulses, i8);
++         _mm256_storeu_si256((__m256i*)(void*)&iy8[j], i8);
++         xy8 = _mm256_fmadd_ps(x8, y8, xy8);
++         yy8 = _mm256_fmadd_ps(y8, y8, yy8);
++         /* double the y[] vector so we don't have to do it in the search loop. */
++         _mm256_storeu_ps(&y[j], _mm256_add_ps(y8, y8));
++      }
++      p4 = _mm_add_epi32(_mm256_castsi256_si128(pulses), _mm256_extracti128_si256(pulses, 1));
++      p4 = _mm_add_epi32(p4, _mm_shuffle_epi32(p4, _MM_SHUFFLE(1, 0, 3, 2)));
++      p4 = _mm_add_epi32(p4, _mm_shuffle_epi32(p4, _MM_SHUFFLE(2, 3, 0, 1)));
++      pulsesLeft -= _mm_cvtsi128_si32(p4);
++      /* [xy, yy, xy, yy] */
++      xy8 = _mm256_hadd_ps(xy8, yy8);
++      s4 = _mm_add_ps(_mm256_castps256_ps128(xy8), _mm256_extractf128_ps(xy8, 1));
++      s4 = _mm_hadd_ps(s4, s4);
++      xy = _mm_cvtss_f32(s4);
++      yy = _mm_cvtss_f32(_mm_shuffle_ps(s4, s4, 0x55));
++   }
++   for (j=N;j<N+7;j++) { X[j] = -100; y[j] = 100; }
++   celt_sig_assert(pulsesLeft>=0);
++
++   /* This should never happen, but just in case it does (e.g. on silence)
++      we fill the first bin with pulses. */
++   if (pulsesLeft > N+3)
++   {
++      opus_val16 tmp = (opus_val16)pulsesLeft;
++      yy = MAC16_16(yy, tmp, tmp);
++      yy = MAC16_16(yy, tmp, y[0]);
++      iy8[0] += pulsesLeft;
++      pulsesLeft=0;
++   }
++
++   for (i=0;i<pulsesLeft;i++)
++   {
++      int best_id;
++      __m256 xy8, yy8;
++      __m256i most, count;
++      __m128i m4;
++      /* The squared magnitude term gets added anyway, so we might as well
++         add it outside the loop */
++      yy = ADD16(yy, 1);
++      xy8 = _mm256_set1_ps(xy);
++      yy8 = _mm256_set1_ps(yy);
++      most = _mm256_setzero_si256();
++      count = firsts;
++      for (j=0;j<N;j+=8)
++      {
++         __m256 r8 = _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(&X[j]), xy8),
++               _mm256_rsqrt_ps(_mm256_add_ps(_mm256_loadu_ps(&y[j]), yy8)));
++         /* Positive numbers have the order of their bits. The lowest eight mean
++            nothing after an estimate that is good for twelve, so the position
++            takes their place and comes along with the largest value. */
++         most = _mm256_max_epi32(most, _mm256_or_si256(count,
++               _mm256_andnot_si256(low, _mm256_castps_si256(r8))));
++         count = _mm256_add_epi32(count, eights);
++      }
++      m4 = _mm_max_epi32(_mm256_castsi256_si128(most), _mm256_extracti128_si256(most, 1));
++      m4 = _mm_max_epi32(m4, _mm_shuffle_epi32(m4, _MM_SHUFFLE(1, 0, 3, 2)));
++      m4 = _mm_max_epi32(m4, _mm_shuffle_epi32(m4, _MM_SHUFFLE(2, 3, 0, 1)));
++      best_id = _mm_cvtsi128_si32(m4)&0xff;
++
++      /* Updating the sums of the new pulse(s) */
++      xy = ADD32(xy, EXTEND32(X[best_id]));
++      /* We're multiplying y[j] by two so we don't have to do it here */
++      yy = ADD16(yy, y[best_id]);
++
++      /* Only now that we've made the final choice, update y/iy */
++      /* Multiplying y[j] by 2 so we don't have to do it everywhere else */
++      {
++         /* Written the way it is read next: the processor cannot hand a part
++            of a vector over before it is in the cache. */
++         static const float two[16] = {0, 0, 0, 0, 0, 0, 0, 2};
++         float *y8 = &y[best_id&~7];
++         _mm256_storeu_ps(y8, _mm256_add_ps(_mm256_loadu_ps(y8),
++               _mm256_loadu_ps(two+7-(best_id&7))));
++      }
++      iy8[best_id]++;
++   }
++
++   /* Put the original sign back */
++   for (j=0;j<N-7;j+=8)
++   {
++      __m256i s8 = _mm256_srai_epi32(_mm256_castps_si256(_mm256_loadu_ps(&_X[j])), 31);
++      __m256i i8 = _mm256_loadu_si256((const __m256i*)(const void*)&iy8[j]);
++      _mm256_storeu_si256((__m256i*)(void*)&iy[j], _mm256_xor_si256(_mm256_add_epi32(i8, s8), s8));
++   }
++   for (;j<N;j++)
++      iy[j] = _X[j] < 0 ? -iy8[j] : iy8[j];
++   RESTORE_STACK;
++   return yy;
++}
++
++#else
++
+ opus_val16 op_pvq_search_sse2(celt_norm *_X, int *iy, int K, int N, int arch)
+ {
+    int i, j;
+@@ -214,4 +374,6 @@ opus_val16 op_pvq_search_sse2(celt_norm *_X, int *iy, int K, int N, int arch)
+    return yy;
+ }
+ 
++#endif /* AVX2 and FMA */
++
+ #endif
+diff --git a/opus/src/analysis.c b/opus/src/analysis.c
+index 1f58013..860b7c0 100644
+--- a/opus/src/analysis.c
++++ b/opus/src/analysis.c
+@@ -112,6 +112,57 @@ static const int tbands[NB_TBANDS+1] = {
+ 
+ #define NB_TONAL_SKIP_BANDS 9
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++#include <immintrin.h>
++#define USE_AVX2_ANALYSIS
++
++/* The three all-pass sections below side by side. */
++static float silk_resampler_down2_hp(float *S, float *out, const float *in, int inLen)
++{
++   int k;
++   const int len2 = inLen/2;
++   const float a = 0.6074371f, b = 0.15063f;
++   const __m128 c = _mm_setr_ps(a, b, b, 0), gain = _mm_setr_ps(1+a, 1+b, 1+b, 0);
++   const __m128 rest = _mm_setr_ps(1-a, 1-b, 1-b, 0), minus = _mm_setr_ps(0.f, 0.f, -0.f, 0.f);
++   __m128 s = _mm_setr_ps(S[0], S[1], S[2], 0), hp_ener = _mm_setzero_ps();
++   for (k=0;k<len2;k++)
++   {
++      /* even, odd, -odd */
++      __m128 x = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(const void*)(in+2*k)));
++      __m128 t, hp;
++      x = _mm_xor_ps(_mm_permute_ps(x, _MM_SHUFFLE(3, 1, 1, 0)), minus);
++      t = _mm_fmadd_ps(rest, s, _mm_mul_ps(c, x));
++      s = _mm_fnmadd_ps(c, s, _mm_mul_ps(gain, x));
++      hp = _mm_add_ss(t, _mm_movehl_ps(t, t));
++      hp_ener = _mm_fmadd_ss(hp, hp, hp_ener);
++      out[k] = .5f*_mm_cvtss_f32(_mm_add_ss(t, _mm_permute_ps(t, 0x55)));
++   }
++   S[0] = _mm_cvtss_f32(s);
++   S[1] = _mm_cvtss_f32(_mm_permute_ps(s, 0x55));
++   S[2] = _mm_cvtss_f32(_mm_permute_ps(s, 0xaa));
++   return _mm_cvtss_f32(hp_ener);
++}
++
++/* fast_atan2f, eight at a time */
++static OPUS_INLINE __m256 atan2_8(__m256 y, __m256 x)
++{
++   const __m256 zero = _mm256_setzero_ps(), sign = _mm256_set1_ps(-0.f);
++   const __m256 right = _mm256_set1_ps(1.570796326f);
++   const __m256 x2 = _mm256_mul_ps(x, x), y2 = _mm256_mul_ps(y, y), xy = _mm256_mul_ps(x, y);
++   const __m256 hi = _mm256_max_ps(x2, y2), lo = _mm256_min_ps(x2, y2);
++   const __m256 steep = _mm256_cmp_ps(x2, y2, _CMP_LT_OQ);
++   __m256 r, sy, sxy;
++   r = _mm256_div_ps(_mm256_mul_ps(xy, _mm256_fmadd_ps(_mm256_set1_ps(0.43157974f), lo, hi)),
++         _mm256_mul_ps(_mm256_fmadd_ps(_mm256_set1_ps(0.67848403f), lo, hi),
++         _mm256_fmadd_ps(_mm256_set1_ps(0.08595542f), lo, hi)));
++   r = _mm256_xor_ps(r, _mm256_and_ps(steep, sign));
++   sy = _mm256_xor_ps(right, _mm256_and_ps(_mm256_cmp_ps(y, zero, _CMP_LT_OQ), sign));
++   sxy = _mm256_xor_ps(right, _mm256_and_ps(_mm256_cmp_ps(xy, zero, _CMP_LT_OQ), sign));
++   r = _mm256_add_ps(r, _mm256_sub_ps(sy, _mm256_andnot_ps(steep, sxy)));
++   /* For very small values, we don't care about the answer. */
++   return _mm256_and_ps(r, _mm256_cmp_ps(_mm256_add_ps(x2, y2), _mm256_set1_ps(1e-18f), _CMP_GE_OQ));
++}
++#else
+ static opus_val32 silk_resampler_down2_hp(
+     opus_val32                  *S,                 /* I/O  State vector [ 2 ]                                          */
+     opus_val32                  *out,               /* O    Output signal [ floor(len/2) ]                              */
+@@ -159,6 +210,7 @@ static opus_val32 silk_resampler_down2_hp(
+ #endif
+     return (opus_val32)hp_ener;
+ }
++#endif
+ 
+ static opus_val32 downmix_and_resample(downmix_func downmix, const void *_x, opus_val32 *y, opus_val32 S[3], int subframe, int offset, int c1, int c2, int C, int Fs)
+ {
+@@ -568,7 +620,57 @@ static void tonality_analysis(TonalityAnalysisState *tonal, const CELTMode *celt
+     }
+ #endif
+ 
+-    for (i=1;i<N2;i++)
++    i=1;
++#ifdef USE_AVX2_ANALYSIS
++    for (;i<N2-7;i+=8)
++    {
++       const __m256i backwards = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
++       const __m256 turn = _mm256_set1_ps((float)(.5f/M_PI)), size = _mm256_set1_ps(-0.f);
++       const __m256 one = _mm256_set1_ps(1.f), off = _mm256_set1_ps(.015f);
++       const __m256 scale8 = _mm256_set1_ps(40.f*16.f*pi4);
++       /* The values at i and those at N-i, taken apart into r and i */
++       __m256 a0 = _mm256_loadu_ps(&out[i].r), a4 = _mm256_loadu_ps(&out[i+4].r);
++       __m256 b0 = _mm256_loadu_ps(&out[N-i-3].r), b4 = _mm256_loadu_ps(&out[N-i-7].r), mean;
++       __m256 ar, ai, br, bi, X1r, X1i, X2r, X2i;
++       __m256 angle, d_angle, d2_angle, angle2, d_angle2, d2_angle2, mod1, mod2, noise;
++#define APART(lo, hi, imm) _mm256_castpd_ps(_mm256_permute4x64_pd( \
++             _mm256_castps_pd(_mm256_shuffle_ps(lo, hi, imm)), _MM_SHUFFLE(3, 1, 2, 0)))
++       ar = APART(a0, a4, _MM_SHUFFLE(2, 0, 2, 0));
++       ai = APART(a0, a4, _MM_SHUFFLE(3, 1, 3, 1));
++       br = _mm256_permutevar8x32_ps(APART(b4, b0, _MM_SHUFFLE(2, 0, 2, 0)), backwards);
++       bi = _mm256_permutevar8x32_ps(APART(b4, b0, _MM_SHUFFLE(3, 1, 3, 1)), backwards);
++#undef APART
++       X1r = _mm256_add_ps(ar, br);
++       X1i = _mm256_sub_ps(ai, bi);
++       X2r = _mm256_add_ps(ai, bi);
++       X2i = _mm256_sub_ps(br, ar);
++
++       angle = _mm256_mul_ps(turn, atan2_8(X1i, X1r));
++       d_angle = _mm256_sub_ps(angle, _mm256_loadu_ps(A+i));
++       d2_angle = _mm256_sub_ps(d_angle, _mm256_loadu_ps(dA+i));
++       angle2 = _mm256_mul_ps(turn, atan2_8(X2i, X2r));
++       d_angle2 = _mm256_sub_ps(angle2, angle);
++       d2_angle2 = _mm256_sub_ps(d_angle2, d_angle);
++
++       mod1 = _mm256_sub_ps(d2_angle, _mm256_round_ps(d2_angle, _MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC));
++       noise = _mm256_andnot_ps(size, mod1);
++       mod1 = _mm256_mul_ps(mod1, mod1);
++       mod1 = _mm256_mul_ps(mod1, mod1);
++       mod2 = _mm256_sub_ps(d2_angle2, _mm256_round_ps(d2_angle2, _MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC));
++       _mm256_storeu_ps(noisiness+i, _mm256_add_ps(noise, _mm256_andnot_ps(size, mod2)));
++       mod2 = _mm256_mul_ps(mod2, mod2);
++       mod2 = _mm256_mul_ps(mod2, mod2);
++
++       mean = _mm256_add_ps(_mm256_add_ps(_mm256_loadu_ps(d2A+i), mod1), _mm256_add_ps(mod2, mod2));
++       mean = _mm256_mul_ps(mean, _mm256_set1_ps(.25f));
++       _mm256_storeu_ps(tonality+i, _mm256_sub_ps(_mm256_div_ps(one, _mm256_fmadd_ps(scale8, mean, one)), off));
++       _mm256_storeu_ps(tonality2+i, _mm256_sub_ps(_mm256_div_ps(one, _mm256_fmadd_ps(scale8, mod2, one)), off));
++       _mm256_storeu_ps(A+i, angle2);
++       _mm256_storeu_ps(dA+i, d_angle2);
++       _mm256_storeu_ps(d2A+i, mod2);
++    }
++#endif
++    for (;i<N2;i++)
+     {
+        float X1r, X2r, X1i, X2i;
+        float angle, d_angle, d2_angle;
+diff --git a/opus/src/mlp.c b/opus/src/mlp.c
+index e658ccd..a002363 100644
+--- a/opus/src/mlp.c
++++ b/opus/src/mlp.c
+@@ -35,6 +35,10 @@
+ #include "arch.h"
+ #include "mlp.h"
+ 
++#if defined(__AVX2__) && defined(__FMA__)
++#include <immintrin.h>
++#endif
++
+ #define fmadd(a, b, c) ((a)*(b)+(c))
+ static OPUS_INLINE float tansig_approx(float x)
+ {
+@@ -59,8 +63,20 @@ static OPUS_INLINE float sigmoid_approx(float x)
+ 
+ static void gemm_accum(float *out, const opus_int8 *weights, int rows, int cols, int col_stride, const float *x)
+ {
+-   int i, j;
+-   for (i=0;i<rows;i++)
++   int i=0, j;
++#if defined(__AVX2__) && defined(__FMA__)
++   for (;i<rows-7;i+=8)
++   {
++      __m256 sum = _mm256_loadu_ps(out+i);
++      for (j=0;j<cols;j++)
++      {
++         __m128i w = _mm_loadl_epi64((const __m128i*)(const void*)(weights+j*col_stride+i));
++         sum = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(w)), _mm256_set1_ps(x[j]), sum);
++      }
++      _mm256_storeu_ps(out+i, sum);
++   }
++#endif
++   for (;i<rows;i++)
+    {
+       for (j=0;j<cols;j++)
+          out[i] += weights[j*col_stride + i]*x[j];
+@@ -94,7 +110,7 @@ void analysis_compute_gru(const AnalysisGRULayer *gru, float *state, const float
+    int i;
+    int N, M;
+    int stride;
+-   float tmp[MAX_NEURONS];
++   float tmp[MAX_NEURONS] = {0};
+    float z[MAX_NEURONS];
+    float r[MAX_NEURONS];
+    float h[MAX_NEURONS];
+diff --git a/opus/src/opus_encoder.c b/opus/src/opus_encoder.c
+index d18d582..cb98159 100644
+--- a/opus/src/opus_encoder.c
++++ b/opus/src/opus_encoder.c
+@@ -59,6 +59,10 @@
+ #include <stdio.h>
+ #endif
+ 
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++#include <immintrin.h>
++#endif
++
+ #define MAX_ENCODER_BUFFER 480
+ 
+ #ifndef DISABLE_FLOAT_API
+@@ -438,7 +442,37 @@ static void dc_reject(const opus_val16 *in, opus_int32 cutoff_Hz, opus_val16 *ou
+       float m0, m2;
+       m0 = hp_mem[0];
+       m2 = hp_mem[2];
+-      for (i=0;i<len;i++)
++      i=0;
++#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
++      {
++         /* Four steps at once: what is left of the mean after each, and the
++            sums of the samples in between with powers of coef2. */
++         const float q = coef2;
++         const __m256 c8 = _mm256_set1_ps(coef), tiny = _mm256_set1_ps(VERY_SMALL);
++         const __m256 q1 = _mm256_set1_ps(q), q2 = _mm256_set1_ps(q*q);
++         const __m256 powers = _mm256_setr_ps(q, q*q, q*q*q, q*q*q*q, q, q*q, q*q*q, q*q*q*q);
++         __m256 m = _mm256_setr_ps(m0, m0, m0, m0, m2, m2, m2, m2);
++         for (;i<len-3;i+=4)
++         {
++            /* The channels one after the other */
++            __m256 a = _mm256_loadu_ps(in+2*i), x, p, before;
++            x = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(
++                  _mm256_permute_ps(a, _MM_SHUFFLE(3, 1, 2, 0))), _MM_SHUFFLE(3, 1, 2, 0)));
++            p = _mm256_fmadd_ps(c8, x, tiny);
++            p = _mm256_fmadd_ps(q1, _mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(p), 4)), p);
++            p = _mm256_fmadd_ps(q2, _mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(p), 8)), p);
++            p = _mm256_fmadd_ps(powers, m, p);
++            before = _mm256_blend_ps(_mm256_permute_ps(p, _MM_SHUFFLE(2, 1, 0, 0)), m, 0x11);
++            m = _mm256_permute_ps(p, 0xff);
++            x = _mm256_sub_ps(x, before);
++            x = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(x), _MM_SHUFFLE(3, 1, 2, 0)));
++            _mm256_storeu_ps(out+2*i, _mm256_permute_ps(x, _MM_SHUFFLE(3, 1, 2, 0)));
++         }
++         m0 = _mm256_cvtss_f32(m);
++         m2 = _mm_cvtss_f32(_mm256_extractf128_ps(m, 1));
++      }
++#endif
++      for (;i<len;i++)
+       {
+          opus_val32 x0, x1, out0, out1;
+          x0 = in[2*i+0];
 diff --git a/src/lib.rs b/src/lib.rs
-index 7858757..a355764 100644
+index 7858757..b82a43f 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -802,3 +802,208 @@ extern "C" {
+@@ -802,3 +802,289 @@ extern "C" {
      #[doc = " Frees an <code>OpusMSDecoder</code> allocated by\n opus_multistream_decoder_create().\n @param st <tt>OpusMSDecoder</tt>: Multistream decoder state to be freed."]
      pub fn opus_multistream_decoder_destroy(st: *mut OpusMSDecoder);
  }
@@ -309,6 +1496,87 @@ index 7858757..a355764 100644
 +            let far = distance(&clean[after..], &heard[after..]);
 +            assert!(far > 10.0, "{broken}: {far} dB");
 +        }
++    }
++
++    /// Each path of the encoder has its own code: how many sizes of a transform
++    /// there are, how a band is searched, and what is left out with less effort.
++    #[test]
++    fn both_builds_sound_the_same_whatever_is_asked_of_them() {
++        // Clicks, which are encoded in short blocks, over the music.
++        let mut stereo = music(3);
++        for click in stereo.chunks_mut(2 * 7_321) {
++            click[..64].fill(0.9);
++        }
++        let mono: Vec<f32> = stereo.chunks_exact(2).map(|s| (s[0] + s[1]) / 2.0).collect();
++        let mut changes = Vec::new();
++        for (channels, pcm) in [(1, &mono), (2, &stereo)] {
++            for effort in [0, 1, 4, 6, 9, 10] {
++                for bits in [24_000, 64_000, 128_000, 320_000, 510_000] {
++                    for frame in [120, 240, 480, 960, 1920, 2880] {
++                        let ask = Asked { channels, effort, bits, frame };
++                        let (usual_size, usual) = encoded(pcm, ask, opus_encode_float);
++                        let (size, heard) = encoded(pcm, ask, fastest_encode_float());
++                        let change = noise(pcm, &heard, ask) - noise(pcm, &usual, ask);
++                        // With so few bits, which kind of coding suits the music
++                        // is a close call, and rounding may turn it.
++                        assert!(bits == 24_000 || change.abs() < 0.25, "{ask:?}: {change} dB");
++                        changes.push(change);
++                        assert!(size.abs_diff(usual_size) * 50 <= usual_size, "{ask:?}: {usual_size} became {size}");
++                    }
++                }
++            }
++        }
++        changes.sort_by(f64::total_cmp);
++        let middle = changes[changes.len() / 2];
++        let off = changes.iter().filter(|change| change.abs() > 0.1).count();
++        assert!(middle.abs() < 0.01, "half of all differ by {middle} dB");
++        assert!(off * 10 < changes.len(), "{off} of {} differ", changes.len());
++    }
++
++    #[derive(Debug, Clone, Copy)]
++    struct Asked {
++        channels: usize,
++        effort: i32,
++        bits: i32,
++        frame: usize,
++    }
++
++    fn encoded(pcm: &[f32], ask: Asked, encode: EncodeFloat) -> (usize, Vec<f32>) {
++        let (mut size, mut heard, mut error) = (0, Vec::new(), 0);
++        let channels = ask.channels as i32;
++        // SAFETY: every buffer has the length that is passed with it.
++        unsafe {
++            let encoder = opus_encoder_create(48_000, channels, OPUS_APPLICATION_AUDIO as i32, &mut error);
++            assert_eq!(error, OPUS_OK as i32);
++            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_BITRATE_REQUEST as i32, ask.bits), OPUS_OK as i32);
++            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY_REQUEST as i32, ask.effort), OPUS_OK as i32);
++            let decoder = opus_decoder_create(48_000, channels, &mut error);
++            assert_eq!(error, OPUS_OK as i32);
++            let (mut packet, mut out) = ([0; 4000], vec![0.0; 5760 * ask.channels]);
++            for frame in pcm.chunks_exact(ask.frame * ask.channels) {
++                let samples = ask.frame as i32;
++                let bytes = encode(encoder, frame.as_ptr(), samples, packet.as_mut_ptr(), 4000);
++                assert!(bytes > 0, "{ask:?}: {bytes}");
++                let got = opus_decode_float(decoder, packet.as_ptr(), bytes, out.as_mut_ptr(), 5760, 0);
++                assert_eq!(got, samples);
++                size += bytes as usize;
++                heard.extend_from_slice(&out[..frame.len()]);
++            }
++            opus_encoder_destroy(encoder);
++            opus_decoder_destroy(decoder);
++        }
++        (size, heard)
++    }
++
++    fn apart(a: &[f32], b: &[f32]) -> f64 {
++        let of = |x: f64, (a, b): (&f32, &f32)| x + f64::from(a - b).powi(2);
++        let signal: f64 = a.iter().map(|a| f64::from(*a).powi(2)).sum();
++        10.0 * (signal / a.iter().zip(b).fold(1e-12, of)).log10()
++    }
++
++    fn noise(pcm: &[f32], heard: &[f32], ask: Asked) -> f64 {
++        let delay = 312 * ask.channels;
++        apart(&pcm[..heard.len() - delay], &heard[delay..])
 +    }
 +
 +    /// With this build and processor there are two, or the tests above compare

@@ -42,6 +42,9 @@
 
 #include "cwrs.h"
 #include "modes.h"
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 void compute_pulse_cache(CELTMode *m, int LM);
 
@@ -59,17 +62,36 @@ static OPUS_INLINE int bits2pulses(const CELTMode *m, int band, int LM, int bits
    LM++;
    cache = m->cache.bits + m->cache.index[LM*m->nbEBands+band];
 
-   lo = 0;
-   hi = cache[0];
-   bits--;
-   for (i=0;i<LOG_MAX_PSEUDO;i++)
+#if defined(__AVX2__)
+   if (cache+1+64 <= m->cache.bits+m->cache.size)
    {
-      int mid = (lo+hi+1)>>1;
-      /* OPT: Make sure this is implemented with a conditional move */
-      if ((int)cache[mid] >= bits)
-         hi = mid;
-      else
-         lo = mid;
+      /* The entries grow, so as many as are smaller come before the place. */
+      const __m256i want = _mm256_set1_epi8((char)IMAX(0, IMIN(255, bits-1)));
+      const __m256i a = _mm256_loadu_si256((const __m256i*)(const void*)(cache+1));
+      const __m256i b = _mm256_loadu_si256((const __m256i*)(const void*)(cache+33));
+      unsigned long long smaller, all = ~0ULL>>(64-cache[0]);
+      smaller = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(a, want), a));
+      smaller |= (unsigned long long)(unsigned)_mm256_movemask_epi8(
+            _mm256_cmpeq_epi8(_mm256_max_epu8(b, want), b))<<32;
+      smaller = ~smaller&all;
+      bits--;
+      lo = bits > 255 ? cache[0] : __builtin_popcountll(smaller);
+      hi = IMIN(lo+1, cache[0]);
+   } else
+#endif
+   {
+      lo = 0;
+      hi = cache[0];
+      bits--;
+      for (i=0;i<LOG_MAX_PSEUDO;i++)
+      {
+         int mid = (lo+hi+1)>>1;
+         /* OPT: Make sure this is implemented with a conditional move */
+         if ((int)cache[mid] >= bits)
+            hi = mid;
+         else
+            lo = mid;
+      }
    }
    if (bits- (lo == 0 ? -1 : (int)cache[lo]) <= (int)cache[hi]-bits)
       return lo;

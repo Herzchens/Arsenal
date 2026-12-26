@@ -35,6 +35,10 @@
 #include "arch.h"
 #include "mlp.h"
 
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
+
 #define fmadd(a, b, c) ((a)*(b)+(c))
 static OPUS_INLINE float tansig_approx(float x)
 {
@@ -59,8 +63,20 @@ static OPUS_INLINE float sigmoid_approx(float x)
 
 static void gemm_accum(float *out, const opus_int8 *weights, int rows, int cols, int col_stride, const float *x)
 {
-   int i, j;
-   for (i=0;i<rows;i++)
+   int i=0, j;
+#if defined(__AVX2__) && defined(__FMA__)
+   for (;i<rows-7;i+=8)
+   {
+      __m256 sum = _mm256_loadu_ps(out+i);
+      for (j=0;j<cols;j++)
+      {
+         __m128i w = _mm_loadl_epi64((const __m128i*)(const void*)(weights+j*col_stride+i));
+         sum = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(w)), _mm256_set1_ps(x[j]), sum);
+      }
+      _mm256_storeu_ps(out+i, sum);
+   }
+#endif
+   for (;i<rows;i++)
    {
       for (j=0;j<cols;j++)
          out[i] += weights[j*col_stride + i]*x[j];
@@ -94,7 +110,7 @@ void analysis_compute_gru(const AnalysisGRULayer *gru, float *state, const float
    int i;
    int N, M;
    int stride;
-   float tmp[MAX_NEURONS];
+   float tmp[MAX_NEURONS] = {0};
    float z[MAX_NEURONS];
    float r[MAX_NEURONS];
    float h[MAX_NEURONS];

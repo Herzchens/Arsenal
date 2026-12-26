@@ -53,6 +53,11 @@
 #include "mathops.h"
 #include "stack_alloc.h"
 
+#if defined(__AVX2__) && defined(__FMA__) && !defined(FIXED_POINT)
+#include <immintrin.h>
+#define USE_AVX2_MDCT
+#endif
+
 #if defined(MIPSr1_ASM)
 #include "mips/mdct_mipsr1.h"
 #endif
@@ -169,6 +174,17 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
       }
       wp1 = window;
       wp2 = window+overlap-1;
+#ifdef USE_AVX2_MDCT
+      for(;i<N4-((overlap+3)>>2)-3;i+=4)
+      {
+         __m256d back = _mm256_permute4x64_pd(_mm256_castps_pd(_mm256_loadu_ps(xp2-6)), 0x1b);
+         __m256 there = _mm256_moveldup_ps(_mm256_loadu_ps(xp1));
+         _mm256_storeu_ps(yp, _mm256_blend_ps(_mm256_castpd_ps(back), there, 0xaa));
+         yp += 8;
+         xp1 += 8;
+         xp2 -= 8;
+      }
+#endif
       for(;i<N4-((overlap+3)>>2);i++)
       {
          /* Real part arranged as a-bR, Imag part arranged as -c-dR */
@@ -192,7 +208,27 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
    {
       kiss_fft_scalar * OPUS_RESTRICT yp = f;
       const kiss_twiddle_scalar *t = &trig[0];
-      for(i=0;i<N4;i++)
+      i=0;
+#ifdef USE_AVX2_MDCT
+      for(;i<N4-3;i+=4)
+      {
+         const __m256i twice = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
+         __m256 v = _mm256_loadu_ps(yp);
+         __m256 t0 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+i)), twice);
+         __m256 t1 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+N4+i)), twice);
+         __m128 lo, hi;
+         v = _mm256_fmaddsub_ps(v, t0, _mm256_mul_ps(_mm256_permute_ps(v, 0xb1), t1));
+         v = _mm256_mul_ps(v, _mm256_set1_ps(scale));
+         lo = _mm256_castps256_ps128(v);
+         hi = _mm256_extractf128_ps(v, 1);
+         _mm_storel_pi((__m64*)(void*)&f2[st->bitrev[i]], lo);
+         _mm_storeh_pi((__m64*)(void*)&f2[st->bitrev[i+1]], lo);
+         _mm_storel_pi((__m64*)(void*)&f2[st->bitrev[i+2]], hi);
+         _mm_storeh_pi((__m64*)(void*)&f2[st->bitrev[i+3]], hi);
+         yp += 8;
+      }
+#endif
+      for(;i<N4;i++)
       {
          kiss_fft_cpx yc;
          kiss_twiddle_scalar t0, t1;
@@ -215,6 +251,28 @@ void clt_mdct_forward_c(const mdct_lookup *l, kiss_fft_scalar *in, kiss_fft_scal
    opus_fft_impl(st, f2);
 
    /* Post-rotate */
+#ifdef USE_AVX2_MDCT
+   if (stride == 1 && (N4&3) == 0)
+   {
+      const kiss_twiddle_scalar *t = &trig[0];
+      for(i=0;i<N4;i+=4)
+      {
+         const __m256i twice = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
+         __m256 v = _mm256_loadu_ps(&f2[i].r);
+         __m256 t0 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+i)), twice);
+         __m256 t1 = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(_mm_loadu_ps(t+N4+i)), twice);
+         v = _mm256_fmaddsub_ps(_mm256_permute_ps(v, 0xb1), t1, _mm256_mul_ps(v, t0));
+         _mm256_storeu_ps(&f2[i].r, v);
+      }
+      /* One half goes to every other place from the front, the other from the back. */
+      for(i=0;i<N4;i+=4)
+      {
+         __m256 front = _mm256_loadu_ps(&f2[i].r);
+         __m256d back = _mm256_permute4x64_pd(_mm256_castps_pd(_mm256_loadu_ps(&f2[N4-4-i].r)), 0x1b);
+         _mm256_storeu_ps(out+2*i, _mm256_blend_ps(front, _mm256_castpd_ps(back), 0xaa));
+      }
+   } else
+#endif
    {
       /* Temp pointers to make it really clear to the compiler what we're doing */
       const kiss_fft_cpx * OPUS_RESTRICT fp = f2;

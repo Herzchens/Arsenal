@@ -40,6 +40,26 @@
 #include <xmmintrin.h>
 #include "arch.h"
 
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#define USE_AVX2_PITCH
+
+static OPUS_INLINE float sum8(__m256 v)
+{
+   __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+   s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+   s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 0x55));
+   return _mm_cvtss_f32(s);
+}
+
+/* The first n < 8 of what p points at, and zeros. */
+static OPUS_INLINE __m256 load_first(const float *p, int n)
+{
+   static const int mask[16] = {-1, -1, -1, -1, -1, -1, -1, -1};
+   return _mm256_maskload_ps(p, _mm256_loadu_si256((const __m256i*)(const void*)(mask+8-n)));
+}
+#endif
+
 void xcorr_kernel_sse(const opus_val16 *x, const opus_val16 *y, opus_val32 sum[4], int len)
 {
    int j;
@@ -76,6 +96,59 @@ void xcorr_kernel_sse(const opus_val16 *x, const opus_val16 *y, opus_val32 sum[4
 }
 
 
+#ifdef USE_AVX2_PITCH
+void dual_inner_prod_sse(const opus_val16 *x, const opus_val16 *y01, const opus_val16 *y02,
+      int N, opus_val32 *xy1, opus_val32 *xy2)
+{
+   int i;
+   __m256 a1, a2, b1, b2;
+   a1 = a2 = b1 = b2 = _mm256_setzero_ps();
+   for (i=0;i<N-15;i+=16)
+   {
+      __m256 x1 = _mm256_loadu_ps(x+i), x2 = _mm256_loadu_ps(x+i+8);
+      a1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y01+i), a1);
+      b1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y02+i), b1);
+      a2 = _mm256_fmadd_ps(x2, _mm256_loadu_ps(y01+i+8), a2);
+      b2 = _mm256_fmadd_ps(x2, _mm256_loadu_ps(y02+i+8), b2);
+   }
+   if (i<N-7)
+   {
+      __m256 x1 = _mm256_loadu_ps(x+i);
+      a1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y01+i), a1);
+      b1 = _mm256_fmadd_ps(x1, _mm256_loadu_ps(y02+i), b1);
+      i += 8;
+   }
+   if (i<N)
+   {
+      __m256 x1 = load_first(x+i, N-i);
+      a2 = _mm256_fmadd_ps(x1, load_first(y01+i, N-i), a2);
+      b2 = _mm256_fmadd_ps(x1, load_first(y02+i, N-i), b2);
+   }
+   *xy1 = sum8(_mm256_add_ps(a1, a2));
+   *xy2 = sum8(_mm256_add_ps(b1, b2));
+}
+
+opus_val32 celt_inner_prod_sse(const opus_val16 *x, const opus_val16 *y,
+      int N)
+{
+   int i;
+   __m256 s1, s2;
+   s1 = s2 = _mm256_setzero_ps();
+   for (i=0;i<N-15;i+=16)
+   {
+      s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i), _mm256_loadu_ps(y+i), s1);
+      s2 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i+8), _mm256_loadu_ps(y+i+8), s2);
+   }
+   if (i<N-7)
+   {
+      s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i), _mm256_loadu_ps(y+i), s1);
+      i += 8;
+   }
+   if (i<N)
+      s2 = _mm256_fmadd_ps(load_first(x+i, N-i), load_first(y+i, N-i), s2);
+   return sum8(_mm256_add_ps(s1, s2));
+}
+#else
 void dual_inner_prod_sse(const opus_val16 *x, const opus_val16 *y01, const opus_val16 *y02,
       int N, opus_val32 *xy1, opus_val32 *xy2)
 {
@@ -129,6 +202,8 @@ opus_val32 celt_inner_prod_sse(const opus_val16 *x, const opus_val16 *y,
    }
    return xy;
 }
+
+#endif /* USE_AVX2_PITCH */
 
 void comb_filter_const_sse(opus_val32 *y, opus_val32 *x, int T, int N,
       opus_val16 g10, opus_val16 g11, opus_val16 g12)

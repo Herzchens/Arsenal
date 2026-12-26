@@ -65,6 +65,17 @@ if has tungstenite && [ "$1" = clippy ]; then
     echo "== tungstenite library"
     cargo clippy --locked -p tungstenite@0.30.0+1 --lib -- -D warnings
 fi
+# The bindings of Opus likewise, but the tests of what was added to them need
+# nothing else.
+if has libopus_sys; then
+    echo "== opus libraries"
+    if [ "$1" = clippy ]; then
+        cargo clippy --locked -p libopus_sys --lib -- -D warnings
+        cargo clippy --locked -p opus2 --lib -- -D warnings
+    elif [ "$1" = test ]; then
+        cargo test --locked -p libopus_sys --lib
+    fi
+fi
 if has tokio-tungstenite && [ "$1" = clippy ]; then
     echo "== tokio-tungstenite library"
     cargo clippy --locked -p tokio-tungstenite --lib -- -D warnings

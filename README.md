@@ -346,6 +346,19 @@ ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
 - A reply to IP discovery with a length that does not fit is read as empty.
   It used to panic.
 
+### libopus_sys 0.3.3, opus2 0.4.0
+
+MIT; MIT OR Apache-2.0. [Upstream](https://github.com/cijiugechu/libopus_sys),
+[upstream](https://github.com/cijiugechu/opus2).
+
+- On x86-64 Linux, a static build holds the encoder a second time, compiled for
+  AVX2 and FMA and with the library's own `OPUS_FLOAT_APPROX` and
+  `OPUS_FAST_MATH`. Processors that have both encode with that one, about a
+  tenth faster. Tests hold the two against each other: they sound the same, and
+  one may go on with a state of the other.
+- Its build no longer asks for `log`, which it did not use, nor for `pkg-config`
+  where there is none.
+
 ### serde-saphyr 3.1.0
 
 MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).

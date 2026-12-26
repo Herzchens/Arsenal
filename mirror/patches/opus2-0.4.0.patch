@@ -1,0 +1,58 @@
+diff --git a/src/backend_libopus.rs b/src/backend_libopus.rs
+index f8fee42..5d5672f 100644
+--- a/src/backend_libopus.rs
++++ b/src/backend_libopus.rs
+@@ -417,27 +417,37 @@ impl Encoder {
+ 
+ 	/// Encode an Opus frame.
+ 	pub fn encode(&mut self, input: &[i16], output: &mut [u8]) -> Result<usize> {
+-		let len = ffi!(
+-			opus_encode,
+-			self.ptr,
+-			input.as_ptr(),
+-			len(input) / self.channels as c_int,
+-			output.as_mut_ptr(),
+-			len(output)
+-		);
++		let encode = ffi::fastest_encode();
++		let len = unsafe {
++			encode(
++				self.ptr,
++				input.as_ptr(),
++				len(input) / self.channels as c_int,
++				output.as_mut_ptr(),
++				len(output),
++			)
++		};
++		if len < 0 {
++			return Err(Error::from_code("opus_encode", len));
++		}
+ 		Ok(len as usize)
+ 	}
+ 
+ 	/// Encode an Opus frame from floating point input.
+ 	pub fn encode_float(&mut self, input: &[f32], output: &mut [u8]) -> Result<usize> {
+-		let len = ffi!(
+-			opus_encode_float,
+-			self.ptr,
+-			input.as_ptr(),
+-			len(input) / self.channels as c_int,
+-			output.as_mut_ptr(),
+-			len(output)
+-		);
++		let encode = ffi::fastest_encode_float();
++		let len = unsafe {
++			encode(
++				self.ptr,
++				input.as_ptr(),
++				len(input) / self.channels as c_int,
++				output.as_mut_ptr(),
++				len(output),
++			)
++		};
++		if len < 0 {
++			return Err(Error::from_code("opus_encode_float", len));
++		}
+ 		Ok(len as usize)
+ 	}
+ 

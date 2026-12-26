@@ -44,6 +44,150 @@
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 
+/* The search for a band that is not longer than V vectors, as nearly all of them
+   are. Nothing is written to memory before the last pulse has its place: for each
+   the processor would wait until the one before it can be read back. */
+static OPUS_INLINE opus_val16 search_in_registers(const celt_norm *_X, int *iy, int K, int N, const int V)
+{
+   static const int ones[16] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0};
+   const __m256 signmask = _mm256_set1_ps(-0.f);
+   const __m256 low = _mm256_castsi256_ps(_mm256_set1_epi32(0xff));
+   const __m256i firsts = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+   const __m256i eights = _mm256_set1_epi32(8);
+   const __m256 one = _mm256_set1_ps(1.f);
+   const __m256 two = _mm256_set1_ps(2.f);
+   /* The last vector has what is left of the band. */
+   const __m256i some = _mm256_loadu_si256((const __m256i*)(const void*)&ones[8*V-N]);
+   /* y is twice the number of pulses. */
+   __m256 X[3], signs[3], y[3], xy, yy, sums;
+   int i, v, pulsesLeft = K;
+
+   sums = _mm256_setzero_ps();
+   for (v=0;v<V;v++)
+   {
+      __m256 x8 = v<V-1 ? _mm256_loadu_ps(&_X[8*v]) : _mm256_maskload_ps(&_X[8*v], some);
+      signs[v] = x8;
+      X[v] = _mm256_andnot_ps(signmask, x8);
+      sums = _mm256_add_ps(sums, X[v]);
+      y[v] = _mm256_setzero_ps();
+   }
+   xy = yy = _mm256_setzero_ps();
+
+   /* Do a pre-search by projecting on the pyramid */
+   if (K > (N>>1))
+   {
+      __m256i pulses = _mm256_setzero_si256();
+      __m256 rcp;
+      __m128i p4;
+      float sum;
+      __m128 s4 = _mm_add_ps(_mm256_castps256_ps128(sums), _mm256_extractf128_ps(sums, 1));
+      s4 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+      s4 = _mm_add_ss(s4, _mm_shuffle_ps(s4, s4, 0x55));
+      sum = _mm_cvtss_f32(s4);
+      /* If X is too small, just replace it with a pulse at 0 */
+      /* Prevents infinities and NaNs from causing too many pulses
+         to be allocated. 64 is an approximation of infinity here. */
+      if (!(sum > EPSILON && sum < 64))
+      {
+         X[0] = _mm256_setr_ps(QCONST16(1.f,14), 0, 0, 0, 0, 0, 0, 0);
+         for (v=1;v<V;v++) X[v] = _mm256_setzero_ps();
+         sum = 1.f;
+      }
+      /* Using K+e with e < 1 guarantees we cannot get more than K pulses. */
+      rcp = _mm256_set1_ps((float)(K+.8)/sum);
+      for (v=0;v<V;v++)
+      {
+         __m256i i8 = _mm256_cvttps_epi32(_mm256_mul_ps(X[v], rcp));
+         __m256 y8 = _mm256_cvtepi32_ps(i8);
+         pulses = _mm256_add_epi32(pulses, i8);
+         xy = _mm256_fmadd_ps(X[v], y8, xy);
+         yy = _mm256_fmadd_ps(y8, y8, yy);
+         y[v] = _mm256_add_ps(y8, y8);
+      }
+      p4 = _mm_add_epi32(_mm256_castsi256_si128(pulses), _mm256_extracti128_si256(pulses, 1));
+      p4 = _mm_add_epi32(p4, _mm_shuffle_epi32(p4, _MM_SHUFFLE(1, 0, 3, 2)));
+      p4 = _mm_add_epi32(p4, _mm_shuffle_epi32(p4, _MM_SHUFFLE(2, 3, 0, 1)));
+      pulsesLeft -= _mm_cvtsi128_si32(p4);
+      /* [xy, yy, xy, yy] */
+      xy = _mm256_hadd_ps(xy, yy);
+      s4 = _mm_add_ps(_mm256_castps256_ps128(xy), _mm256_extractf128_ps(xy, 1));
+      s4 = _mm_hadd_ps(s4, s4);
+      xy = _mm256_broadcastss_ps(s4);
+      yy = _mm256_broadcastss_ps(_mm_movehdup_ps(s4));
+   }
+   /* No pulse is ever best after the end of the band. */
+   X[V-1] = _mm256_blendv_ps(_mm256_set1_ps(-100.f), X[V-1], _mm256_castsi256_ps(some));
+   y[V-1] = _mm256_blendv_ps(_mm256_set1_ps(100.f), y[V-1], _mm256_castsi256_ps(some));
+   celt_sig_assert(pulsesLeft>=0);
+
+   /* This should never happen, but just in case it does (e.g. on silence)
+      we fill the first bin with pulses. */
+   if (pulsesLeft > N+3)
+   {
+      __m256 left = _mm256_set1_ps((float)pulsesLeft);
+      yy = _mm256_fmadd_ps(left, left, yy);
+      yy = _mm256_fmadd_ps(left, _mm256_broadcastss_ps(_mm256_castps256_ps128(y[0])), yy);
+      y[0] = _mm256_add_ps(y[0], _mm256_setr_ps(2.f*pulsesLeft, 0, 0, 0, 0, 0, 0, 0));
+      pulsesLeft = 0;
+   }
+
+   for (i=0;i<pulsesLeft;i++)
+   {
+      __m256i r[3], most, count = firsts;
+      __m256 x_best = _mm256_setzero_ps(), y_best = _mm256_setzero_ps();
+      /* The squared magnitude term gets added anyway, so we might as well
+         add it outside the loop */
+      yy = _mm256_add_ps(yy, one);
+      for (v=0;v<V;v++)
+      {
+         __m256 r8 = _mm256_mul_ps(_mm256_add_ps(X[v], xy), _mm256_rsqrt_ps(_mm256_add_ps(y[v], yy)));
+         /* Positive numbers have the order of their bits. The lowest eight mean
+            nothing after an estimate that is good for twelve, so the position
+            takes their place and comes along with the largest value. */
+         r[v] = _mm256_or_si256(count, _mm256_castps_si256(_mm256_andnot_ps(low, r8)));
+         most = v ? _mm256_max_epi32(most, r[v]) : r[v];
+         count = _mm256_add_epi32(count, eights);
+      }
+      most = _mm256_max_epi32(most, _mm256_permute2x128_si256(most, most, 1));
+      most = _mm256_max_epi32(most, _mm256_shuffle_epi32(most, _MM_SHUFFLE(1, 0, 3, 2)));
+      most = _mm256_max_epi32(most, _mm256_shuffle_epi32(most, _MM_SHUFFLE(2, 3, 0, 1)));
+      for (v=0;v<V;v++)
+      {
+         /* No two values are the same, because no two positions are. */
+         __m256 best = _mm256_castsi256_ps(_mm256_cmpeq_epi32(r[v], most));
+         if (V>1)
+         {
+            x_best = _mm256_or_ps(x_best, _mm256_and_ps(best, X[v]));
+            y_best = _mm256_or_ps(y_best, _mm256_and_ps(best, y[v]));
+         } else {
+            x_best = X[v];
+            y_best = y[v];
+         }
+         /* y is doubled so we don't have to do it everywhere else */
+         y[v] = _mm256_add_ps(y[v], _mm256_and_ps(best, two));
+      }
+      /* The lowest three bits are the place in the vector. */
+      xy = _mm256_add_ps(xy, _mm256_permutevar8x32_ps(x_best, most));
+      yy = _mm256_add_ps(yy, _mm256_permutevar8x32_ps(y_best, most));
+   }
+
+   /* Put the original sign back. There is room for three more than N. */
+   for (v=0;v<V;v++)
+   {
+      __m256i s8 = _mm256_srai_epi32(_mm256_castps_si256(signs[v]), 31);
+      __m256i i8 = _mm256_srli_epi32(_mm256_cvttps_epi32(y[v]), 1);
+      i8 = _mm256_xor_si256(_mm256_add_epi32(i8, s8), s8);
+      if (N-8*v >= 8)
+         _mm256_storeu_si256((__m256i*)(void*)&iy[8*v], i8);
+      else {
+         _mm_storeu_si128((__m128i*)(void*)&iy[8*v], _mm256_castsi256_si128(i8));
+         if (N-8*v > 4)
+            _mm_storeu_si128((__m128i*)(void*)&iy[8*v+4], _mm256_extracti128_si256(i8, 1));
+      }
+   }
+   return _mm256_cvtss_f32(yy);
+}
+
 /* The search below with eight positions at a time. */
 opus_val16 op_pvq_search_sse2(celt_norm *_X, int *iy, int K, int N, int arch)
 {
@@ -61,6 +205,12 @@ opus_val16 op_pvq_search_sse2(celt_norm *_X, int *iy, int K, int N, int arch)
    SAVE_STACK;
 
    (void)arch;
+   if (N<=8)
+      return search_in_registers(_X, iy, K, N, 1);
+   if (N<=16)
+      return search_in_registers(_X, iy, K, N, 2);
+   if (N<=24)
+      return search_in_registers(_X, iy, K, N, 3);
    /* A position has eight bits. No band of any mode is as long. */
    celt_assert(N<=248);
    ALLOC(y, N+7, celt_norm);

@@ -6,7 +6,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #![warn(rust_2018_idioms)]
-#![forbid(unsafe_code)]
 // The following lints are allowed in all Symphonia crates. Please see clippy.toml for their
 // justification.
 #![allow(clippy::comparison_chain)]
@@ -24,6 +23,8 @@ mod demuxer;
 // Decoder modules.
 #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
 mod decoder;
+#[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+mod lanes;
 #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
 mod synthesis;
 

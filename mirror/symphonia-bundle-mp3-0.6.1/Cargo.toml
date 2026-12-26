@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 name = "symphonia-bundle-mp3"
-version = "0.6.1"
+version = "0.6.1+1"
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 build = false
 autolib = false

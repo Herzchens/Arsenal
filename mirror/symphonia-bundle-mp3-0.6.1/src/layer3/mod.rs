@@ -8,7 +8,7 @@
 use std::fmt;
 
 use symphonia_core::audio::{AudioBuffer, AudioMut};
-use symphonia_core::errors::{Error, Result, decode_error};
+use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::io::{BitReaderLtr, BufReader, ReadBitsLtr, ReadBytes};
 
 mod bitstream;
@@ -253,7 +253,7 @@ impl fmt::Debug for GranuleChannel {
 
 pub struct Layer3 {
     pub samples: [[[f32; 576]; 2]; 2],
-    pub overlap: [[[f32; 18]; 32]; 2],
+    pub overlap: [hybrid_synthesis::Overlap; 2],
     pub synthesis: [synthesis::SynthesisState; 2],
     pub resevoir: BitResevoir,
 }
@@ -262,7 +262,7 @@ impl Layer3 {
     pub fn new() -> Self {
         Self {
             samples: [[[0f32; 576]; 2]; 2],
-            overlap: [[[0f32; 18]; 32]; 2],
+            overlap: [[[[0f32; 8]; 18]; 4]; 2],
             synthesis: Default::default(),
             resevoir: BitResevoir::new(),
         }
@@ -344,23 +344,13 @@ impl Layer3 {
 
                 // Decode the Huffman coded spectral samples and get the starting index of the rzero
                 // partition.
-                let huffman_result = requantize::read_huffman_samples(
-                    &mut bs,
+                frame_data.granules[gr].channels[ch].rzero = requantize::read_huffman_samples(
+                    main_data,
+                    part2_3_begin + part2_len as usize,
                     &frame_data.granules[gr].channels[ch],
                     part3_len,
                     &mut self.samples[gr][ch],
-                );
-
-                // Huffman decoding errors are returned as an IO error by the bit reader. IO errors
-                // are unrecoverable, which is not the case for huffman decoding errors. Convert the
-                // IO error to a decode error.
-                frame_data.granules[gr].channels[ch].rzero = match huffman_result {
-                    Ok(rzero) => rzero,
-                    Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::Other => {
-                        return decode_error("mpa: huffman decode overrun");
-                    }
-                    Err(err) => return Err(err),
-                };
+                )?;
 
                 part2_3_begin += part2_3_length as usize;
             }
@@ -418,6 +408,8 @@ impl Layer for Layer3 {
             }
         }
 
+        let mut sub_bands: hybrid_synthesis::Synthesized = [[[0f32; 8]; 32]; 3];
+
         for gr in 0..header.n_granules() {
             let granule = &mut frame_data.granules[gr];
 
@@ -446,20 +438,14 @@ impl Layer for Layer3 {
                     &mut self.samples[gr][ch],
                 );
 
-                // Apply the anti-aliasing filter to all block types other than short.
-                hybrid_synthesis::antialias(&mut granule.channels[ch], &mut self.samples[gr][ch]);
-
-                // Perform hybrid-synthesis (IMDCT and windowing). After this step, rzero is invalid
-                // due to the overlap-add operation.
+                // Perform hybrid-synthesis (anti-aliasing, IMDCT and windowing). After this step, rzero
+                // is invalid due to the overlap-add operation.
                 hybrid_synthesis::hybrid_synthesis(
-                    &granule.channels[ch],
+                    &mut granule.channels[ch],
                     &mut self.overlap[ch],
                     &mut self.samples[gr][ch],
+                    &mut sub_bands,
                 );
-
-                // Invert every second sample in every second sub-band to negate the frequency
-                // inversion of the polyphase filterbank.
-                hybrid_synthesis::frequency_inversion(&mut self.samples[gr][ch]);
 
                 // Perform polyphase synthesis and generate PCM samples.
                 let out_ch_samples = match out.plane_mut(ch) {
@@ -469,8 +455,7 @@ impl Layer for Layer3 {
 
                 synthesis::synthesis(
                     &mut self.synthesis[ch],
-                    18,
-                    &self.samples[gr][ch],
+                    &sub_bands,
                     &mut out_ch_samples[(gr * 576)..((gr + 1) * 576)],
                 );
             }

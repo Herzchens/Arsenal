@@ -265,10 +265,10 @@ impl FormatReader for MpaReader<'_> {
         if required_ts < min_ts {
             return seek_error(SeekErrorKind::OutOfRange);
         }
-        else if let Some(max_ts) = max_ts {
-            if required_ts > max_ts {
-                return seek_error(SeekErrorKind::OutOfRange);
-            }
+        else if let Some(max_ts) = max_ts
+            && required_ts > max_ts
+        {
+            return seek_error(SeekErrorKind::OutOfRange);
         }
 
         let is_seekable = self.reader.is_seekable();
@@ -641,14 +641,13 @@ fn read_mpeg_frame_strict(reader: &mut MediaSourceStream<'_>) -> Result<(FrameHe
 
 /// Check if a sync word parses to a frame header that is similar to the one provided.
 fn is_frame_header_similar(header: &FrameHeader, sync: u32) -> bool {
-    if let Ok(candidate) = header::parse_frame_header(sync) {
-        if header.version == candidate.version
-            && header.layer == candidate.layer
-            && header.sample_rate == candidate.sample_rate
-            && header.n_channels() == candidate.n_channels()
-        {
-            return true;
-        }
+    if let Ok(candidate) = header::parse_frame_header(sync)
+        && header.version == candidate.version
+        && header.layer == candidate.layer
+        && header.sample_rate == candidate.sample_rate
+        && header.n_channels() == candidate.n_channels()
+    {
+        return true;
     }
 
     false

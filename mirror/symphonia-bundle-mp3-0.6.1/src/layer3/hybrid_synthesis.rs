@@ -10,6 +10,9 @@
 
 use crate::common::FrameHeader;
 
+use crate::lanes::{Eight, compiled_for_processor};
+use crate::synthesis::SubBands;
+
 use super::{GranuleChannel, common::*};
 
 use std::{convert::TryInto, f64};
@@ -215,7 +218,8 @@ pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &
 }
 
 /// Applies the anti-aliasing filter to sub-bands that are not part of short blocks.
-pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) {
+#[inline(always)]
+fn antialias<V: Eight>(proof: V::Proof, channel: &mut GranuleChannel, samples: &mut [f32; 576]) {
     // The maximum number of sub-bands to anti-alias depends on block type.
     let sb_limit = match channel.block_type {
         // Short blocks are never anti-aliased.
@@ -228,7 +232,8 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) 
     };
 
     // Amortize the lazy_static fetch over the entire anti-aliasing operation.
-    let (cs, ca): &([f32; 8], [f32; 8]) = &ANTIALIAS_CS_CA;
+    let (cs, ca) = &*ANTIALIAS_CS_CA;
+    let (cs, ca) = (V::load(proof, cs), V::load(proof, ca));
 
     // The sub-band that intersects the start of the rzero partition. All sub-bands after this one
     // are zeroed and do-not need anti-aliasing.
@@ -265,105 +270,173 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) 
     // Note that all butterfly calculations only involve two samples, and all iterations are
     // independant of each other. This lends itself well for SIMD processing.
     for sb in (18..channel.rzero).step_by(18) {
-        for i in 0..8 {
-            let li = sb - 1 - i;
-            let ui = sb + i;
-            let lower = samples[li];
-            let upper = samples[ui];
-            samples[li] = lower * cs[i] - upper * ca[i];
-            samples[ui] = upper * cs[i] + lower * ca[i];
-        }
+        let (below, above) = samples[sb - 8..sb + 8].split_at_mut(8);
+        let below: &mut [f32; 8] = below.try_into().expect("slice is exactly 8 elements");
+        let above: &mut [f32; 8] = above.try_into().expect("slice is exactly 8 elements");
+
+        let lower = V::load(proof, below).reversed();
+        let upper = V::load(proof, above);
+
+        (lower * cs - upper * ca).reversed().store(below);
+        (upper * cs + lower * ca).store(above);
     }
 }
 
-/// Performs hybrid synthesis (IMDCT and windowing).
-pub(super) fn hybrid_synthesis(
-    channel: &GranuleChannel,
-    overlap: &mut [[f32; 18]; 32],
+/// The samples of the second halves of the IMDCTs, which are added to the first halves of the next
+/// granule. Each element holds the same sample of eight sub-bands.
+pub type Overlap = [[[f32; 8]; 18]; 4];
+
+/// The 18 samples of each sub-band that the synthesis makes audio of. The third element has two.
+pub type Synthesized = [SubBands; 3];
+
+compiled_for_processor! {
+    /// Applies the anti-aliasing filter, performs hybrid synthesis (IMDCT and windowing), and inverts
+    /// odd samples in odd sub-bands.
+    pub(super) fn hybrid_synthesis(
+        channel: &mut GranuleChannel,
+        overlap: &mut Overlap,
+        samples: &mut [f32; 576],
+        out: &mut Synthesized,
+    ) = synthesize;
+}
+
+#[inline(always)]
+fn synthesize<V: Eight>(
+    proof: V::Proof,
+    channel: &mut GranuleChannel,
+    overlap: &mut Overlap,
     samples: &mut [f32; 576],
+    out: &mut Synthesized,
 ) {
+    // Apply the anti-aliasing filter to all block types other than short.
+    antialias::<V>(proof, channel, samples);
+
     // The first sub-band after the rzero partition boundary is the sub-band limit. All sub-bands
     // past this are zeroed.
     let sb_limit = channel.rzero.div_ceil(18);
 
-    // Determine the split point of long and short blocks in terms of a sub-band index.
-    //
-    // Short blocks process 0 sub-bands as long blocks, mixed blocks process the first 2 sub-bands
-    // as long blocks, and all other block types (long, start, end) process all 32 sub-bands as long
-    // blocks.
-    let sb_split = match channel.block_type {
-        BlockType::Short { is_mixed: false } => 0,
-        BlockType::Short { is_mixed: true } => 2,
-        _ => 32,
+    // Joint stereo processing may have left something there.
+    samples[18 * sb_limit..].fill(0.0);
+
+    // Select the appropriate window for long blocks given the block type.
+    let window: &[f32; 36] = match channel.block_type {
+        BlockType::Start => &IMDCT_WINDOWS[1],
+        BlockType::End => &IMDCT_WINDOWS[3],
+        _ => &IMDCT_WINDOWS[0],
     };
 
-    // If the split point is not 0, then some sub-bands need to be processed as long blocks using
-    // the 36-point IMDCT.
-    if sb_split > 0 {
-        // Select the appropriate window given the block type.
-        let window: &[f32; 36] = match channel.block_type {
-            BlockType::Start => &IMDCT_WINDOWS[1],
-            BlockType::End => &IMDCT_WINDOWS[3],
-            _ => &IMDCT_WINDOWS[0],
-        };
+    let (is_short, n_long) = match channel.block_type {
+        BlockType::Short { is_mixed: false } => (true, 0),
+        // Mixed blocks process the first 2 sub-bands as long blocks.
+        BlockType::Short { is_mixed: true } => (true, 2),
+        _ => (false, 32),
+    };
 
-        let sb_long_end = sb_split.min(sb_limit);
+    // Inverts every second sub-band.
+    let inversion = V::load(proof, &[1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]);
 
-        // For each of the sub-bands (18 samples each) in the long block...
-        for sb in 0..sb_long_end {
-            let start = 18 * sb;
+    // Eight sub-bands are transformed together.
+    for (i, (samples, overlap)) in samples.as_chunks().0.iter().zip(overlap).enumerate() {
+        let mut x: [V; 18] = core::array::from_fn(|j| V::load(proof, &overlap[j]));
 
-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
-                .try_into()
-                .expect("slice is exactly 18 elements");
+        if 8 * i < sb_limit {
+            let gathered = gather(proof, samples);
+            let before = x;
+            let mut after = [V::zero(proof); 18];
 
-            // Perform the 36-point on the entire sub-band.
-            imdct36::imdct36(sub_band, window, &mut overlap[sb]);
+            if 8 * i < n_long {
+                imdct36::imdct36(&gathered, window, &mut x, &mut after);
+            }
+
+            if is_short {
+                // Perform the 12-point IMDCT on each of the 3 short windows within the sub-bands (6
+                // samples each).
+                let mut short = before;
+                let mut short_after = [V::zero(proof); 18];
+                imdct12_win(proof, &gathered, &IMDCT_WINDOWS[2], &mut short, &mut short_after);
+
+                if 8 * i < n_long {
+                    for (long, short) in
+                        x.iter_mut().zip(short).chain(after.iter_mut().zip(short_after))
+                    {
+                        let (mut mixed, mut long_samples) = ([0f32; 8], [0f32; 8]);
+                        short.store(&mut mixed);
+                        long.store(&mut long_samples);
+                        mixed[..n_long].copy_from_slice(&long_samples[..n_long]);
+                        *long = V::load(proof, &mixed);
+                    }
+                }
+                else {
+                    (x, after) = (short, short_after);
+                }
+            }
+
+            for (overlap, after) in overlap.iter_mut().zip(after) {
+                after.store(overlap);
+            }
         }
-    }
-
-    // If the split point is less-than 32, then some sub-bands need to be processed as short blocks
-    // using the 12-point IMDCT on each of the three windows.
-    if sb_split < 32 {
-        // Select the short block window.
-        let window: &[f32; 36] = &IMDCT_WINDOWS[2];
-
-        let sb_short_begin = sb_split.min(sb_limit);
-
-        // For each of the sub-bands (18 samples each) in the short block...
-        for sb in sb_short_begin..sb_limit {
-            let start = 18 * sb;
-
-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
-                .try_into()
-                .expect("slice is exactly 18 elements");
-
-            // Perform the 12-point IMDCT on each of the 3 short windows within the sub-band (6
-            // samples each).
-            imdct12_win(sub_band, window, &mut overlap[sb]);
+        else {
+            // Every sub-band after the sub-band limit is zeroed, however, the overlap for that
+            // sub-band may be non-zero. That is what comes out.
+            *overlap = [[0f32; 8]; 18];
         }
-    }
 
-    // Every sub-band after the the sub-band limit are zeroed, however, the overlap for that
-    // sub-band may be non-zero. Therefore, copy it over.
-    for sb in sb_limit..32 {
-        let start = 18 * sb;
-        let sub_band: &mut [f32; 18] =
-            (&mut samples[start..(start + 18)]).try_into().expect("slice is exactly 18 elements");
+        // Invert every second sample in every second sub-band to negate the frequency inversion of
+        // the polyphase filterbank.
+        for odd in x.iter_mut().skip(1).step_by(2) {
+            *odd = *odd * inversion;
+        }
 
-        sub_band.copy_from_slice(&overlap[sb]);
-        overlap[sb].fill(0.0);
+        // Eight consecutive samples of each sub-band.
+        for (j, out) in out.iter_mut().enumerate() {
+            let rows =
+                core::array::from_fn(
+                    |k| {
+                        if 8 * j + k < 18 { x[8 * j + k] } else { V::zero(proof) }
+                    },
+                );
+            for (out, column) in out[8 * i..8 * (i + 1)].iter_mut().zip(V::transposed(rows)) {
+                column.store(out);
+            }
+        }
     }
 }
 
+/// The first samples of eight sub-bands, then the second ones, and so on.
+#[inline(always)]
+fn gather<V: Eight>(proof: V::Proof, samples: &[f32; 144]) -> [V; 18] {
+    let mut x = [V::zero(proof); 18];
+
+    // The anti-aliasing filter has just written the first and the last eight samples of each
+    // sub-band. They are read as they were written, which is faster.
+    for at in [0, 10] {
+        let rows = core::array::from_fn(|sb| {
+            let row = &samples[18 * sb + at..18 * sb + at + 8];
+            V::load(proof, row.try_into().expect("slice is exactly 8 elements"))
+        });
+        x[at..at + 8].copy_from_slice(&V::transposed(rows));
+    }
+
+    for at in [8, 9] {
+        x[at] = V::load(proof, &core::array::from_fn(|sb| samples[18 * sb + at]));
+    }
+
+    x
+}
+
 /// Performs the 12-point IMDCT, and windowing for each of the 3 short windows of a short block, and
-/// then overlap-adds the result.
-fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
+/// then overlap-adds the result to `out`. What is left for the next granule is put into `overlap`.
+#[inline(always)]
+fn imdct12_win<V: Eight>(
+    proof: V::Proof,
+    x: &[V; 18],
+    window: &[f32; 36],
+    out: &mut [V; 18],
+    overlap: &mut [V; 18],
+) {
     let cos12: &[[f32; 6]; 6] = &IMDCT_HALF_COS_12;
 
-    let mut tmp = [0.0; 36];
+    let mut tmp = [V::zero(proof); 36];
 
     for w in 0..3 {
         for i in 0..3 {
@@ -440,54 +513,23 @@ fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
             // operations, and further split into left and right halves, each iteration of this loop
             // produces 4 output samples.
 
-            tmp[6 + 6 * w + 3 - i - 1] += -yl * window[3 - i - 1];
-            tmp[6 + 6 * w + i + 3] += yl * window[i + 3];
-            tmp[6 + 6 * w + i + 6] += yr * window[i + 6];
-            tmp[6 + 6 * w + 12 - i - 1] += yr * window[12 - i - 1];
+            for (at, y) in [(3 - i - 1, -yl), (i + 3, yl), (i + 6, yr), (12 - i - 1, yr)] {
+                tmp[6 + 6 * w + at] = tmp[6 + 6 * w + at] + y * window[at];
+            }
         }
     }
 
     // Overlap-add.
     for i in 0..18 {
-        x[i] = tmp[i] + overlap[i];
+        out[i] = tmp[i] + out[i];
         overlap[i] = tmp[i + 18];
-    }
-}
-
-/// Inverts odd samples in odd sub-bands.
-pub fn frequency_inversion(samples: &mut [f32; 576]) {
-    // There are 32 sub-bands spanning 576 samples:
-    //
-    //        0    18    36    54    72    90   108       558    576
-    //        +-----+-----+-----+-----+-----+-----+ . . . . +------+
-    // s[i] = | sb0 | sb1 | sb2 | sb3 | sb4 | sb5 | . . . . | sb31 |
-    //        +-----+-----+-----+-----+-----+-----+ . . . . +------+
-    //
-    // The odd sub-bands are thusly:
-    //
-    //      sb1  -> s[ 18.. 36]
-    //      sb3  -> s[ 54.. 72]
-    //      sb5  -> s[ 90..108]
-    //      ...
-    //      sb31 -> s[558..576]
-    //
-    // Each odd sample in the aforementioned sub-bands must be negated.
-    for i in (18..576).step_by(36) {
-        // Sample negation is unrolled into a 2x4 + 1 (9) operation to improve vectorization.
-        for j in (i..i + 16).step_by(8) {
-            samples[j + 1] = -samples[j + 1];
-            samples[j + 3] = -samples[j + 3];
-            samples[j + 5] = -samples[j + 5];
-            samples[j + 7] = -samples[j + 7];
-        }
-        samples[i + 18 - 1] = -samples[i + 18 - 1];
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::IMDCT_WINDOWS;
-    use super::imdct12_win;
+    use super::{Eight, IMDCT_WINDOWS, gather, imdct12_win};
+    use crate::lanes::with_every_eight;
     use std::f64;
 
     fn imdct12_analytical(x: &[f32; 6]) -> [f32; 12] {
@@ -509,6 +551,10 @@ mod tests {
 
     #[test]
     fn verify_imdct12_win() {
+        with_every_eight!(check_imdct12_win);
+    }
+
+    fn check_imdct12_win<V: Eight>(proof: V::Proof) {
         const TEST_VECTOR: [f32; 18] = [
             0.0976, 0.9321, 0.6138, 0.0857, 0.0433, 0.4855, 0.2144, 0.8488, //
             0.6889, 0.2983, 0.1957, 0.7037, 0.0052, 0.0197, 0.3188, 0.5123, //
@@ -517,9 +563,11 @@ mod tests {
 
         let window = &IMDCT_WINDOWS[2];
 
-        let mut actual = TEST_VECTOR;
-        let mut overlap = [0.0; 18];
-        imdct12_win(&mut actual, window, &mut overlap);
+        // Each lane has its own multiple of the test vector, and each output a sample before it.
+        let vector = TEST_VECTOR.map(|x| V::load(proof, &[x, -x, 0.0, x, 0.5 * x, x, x, x]));
+        let mut actual = [V::load(proof, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]); 18];
+        let mut overlap = [V::zero(proof); 18];
+        imdct12_win(proof, &vector, window, &mut actual, &mut overlap);
 
         // The following block performs 3 analytical 12-point IMDCTs over the test vector, and then
         // windows and overlaps the results to generate the final result.
@@ -550,13 +598,95 @@ mod tests {
         };
 
         for i in 0..18 {
-            assert!((expected[i] - actual[i]).abs() < 0.00001);
-            assert!((expected[i + 18] - overlap[i]).abs() < 0.00001);
+            let (mut out, mut after) = ([0f32; 8], [0f32; 8]);
+            actual[i].store(&mut out);
+            overlap[i].store(&mut after);
+
+            for (lane, factor) in [1.0, -1.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0].into_iter().enumerate()
+            {
+                let before = if lane == 3 { 1.0 } else { 0.0 };
+                assert!((before + factor * expected[i] - out[lane]).abs() < 0.00001);
+                assert!((factor * expected[i + 18] - after[lane]).abs() < 0.00001);
+            }
+        }
+    }
+
+    /// Whatever the processor, the samples are the same to the last bit, from block to block.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn verify_processors() {
+        use super::{BlockType, GranuleChannel, Overlap, Synthesized, synthesize};
+        use crate::lanes::{Avx2, HasAvx2, Lanes};
+        use crate::synthesis::{SynthesisState, synthesize as synthesize_audio};
+
+        let Some(has) = HasAvx2::detect()
+        else {
+            return;
+        };
+
+        const BLOCK_TYPES: [fn() -> BlockType; 5] = [
+            || BlockType::Long,
+            || BlockType::Start,
+            || BlockType::Short { is_mixed: false },
+            || BlockType::Short { is_mixed: true },
+            || BlockType::End,
+        ];
+
+        let mut random = 1u32;
+        let mut overlaps: [Overlap; 2] = [[[[0f32; 8]; 18]; 4]; 2];
+        let mut states: [SynthesisState; 2] = Default::default();
+
+        for round in 0..200 {
+            let mut samples = [0f32; 576];
+            let rzero = [576, 0, 100, 37, 18, 300][round % 6];
+
+            for sample in &mut samples[..rzero] {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *sample = (random >> 8) as f32 / (1 << 23) as f32 - 1.0;
+            }
+
+            let channel = || GranuleChannel {
+                block_type: BLOCK_TYPES[round % 5](),
+                rzero,
+                ..Default::default()
+            };
+
+            let mut sub_bands: [Synthesized; 2] = [[[[0f32; 8]; 32]; 3]; 2];
+            let [out, out2] = &mut sub_bands;
+            let [overlap, overlap2] = &mut overlaps;
+            let mut samples2 = samples;
+            synthesize::<Lanes>((), &mut channel(), overlap, &mut samples, out);
+            synthesize::<Avx2>(has, &mut channel(), overlap2, &mut samples2, out2);
+            assert_eq!(out, out2, "{round}");
+            assert_eq!(overlap, overlap2, "{round}");
+
+            let mut audio = [[0f32; 576]; 2];
+            let [state, state2] = &mut states;
+            synthesize_audio::<Lanes>((), state, &sub_bands[0], &mut audio[0]);
+            synthesize_audio::<Avx2>(has, state2, &sub_bands[1], &mut audio[1]);
+            assert_eq!(audio[0], audio[1], "{round}");
+        }
+    }
+
+    #[test]
+    fn verify_gather() {
+        with_every_eight!(check_gather);
+    }
+
+    fn check_gather<V: Eight>(proof: V::Proof) {
+        let samples: [f32; 144] = core::array::from_fn(|i| i as f32);
+
+        for (i, x) in gather::<V>(proof, &samples).into_iter().enumerate() {
+            let mut lanes = [0f32; 8];
+            x.store(&mut lanes);
+            assert_eq!(lanes, core::array::from_fn(|sb| (18 * sb + i) as f32));
         }
     }
 }
 
 mod imdct36 {
+    use crate::lanes::Eight;
+
     /// Performs an Inverse Modified Discrete Cosine Transform (IMDCT) transforming 18
     /// frequency-domain input samples, into 36 time-domain output samples.
     ///
@@ -568,8 +698,16 @@ mod imdct36 {
     /// Signal Processing, vol. 48, no. 10, pp. 990-994, 2001.
     ///
     /// https://ieeexplore.ieee.org/document/974789
-    pub fn imdct36(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
-        let mut dct = [0f32; 18];
+    ///
+    /// The first half is added to `out`, the second one is put into `overlap`.
+    #[inline(always)]
+    pub fn imdct36<V: Eight>(
+        x: &[V; 18],
+        window: &[f32; 36],
+        out: &mut [V; 18],
+        overlap: &mut [V; 18],
+    ) {
+        let mut dct = *x;
 
         dct_iv(x, &mut dct);
 
@@ -584,12 +722,12 @@ mod imdct36 {
 
         // First 9 IMDCT values are values 9..18 in the DCT-IV.
         for i in 0..9 {
-            x[i] = overlap[i] + dct[9 + i] * window[i];
+            out[i] = out[i] + dct[9 + i] * window[i];
         }
 
         // Next 18 IMDCT values are negated and /reversed/ values 0..18 in the DCT-IV.
         for i in 9..18 {
-            x[i] = overlap[i] - dct[27 - i - 1] * window[i];
+            out[i] = out[i] - dct[27 - i - 1] * window[i];
         }
 
         for i in 18..27 {
@@ -605,7 +743,8 @@ mod imdct36 {
     /// Continutation of `imdct36`.
     ///
     /// Step 2: Mapping N/2-point DCT-IV to N/2-point SDCT-II.
-    fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
+    #[inline(always)]
+    fn dct_iv<V: Eight>(x: &[V; 18], y: &mut [V; 18]) {
         // Scale factors for input samples. Computed from (16).
         // 2 * cos(PI * (2*m + 1) / (2*36)
         const SCALE: [f32; 18] = [
@@ -630,39 +769,41 @@ mod imdct36 {
         ];
 
         let samples = [
-            SCALE[0] * x[0],
-            SCALE[1] * x[1],
-            SCALE[2] * x[2],
-            SCALE[3] * x[3],
-            SCALE[4] * x[4],
-            SCALE[5] * x[5],
-            SCALE[6] * x[6],
-            SCALE[7] * x[7],
-            SCALE[8] * x[8],
-            SCALE[9] * x[9],
-            SCALE[10] * x[10],
-            SCALE[11] * x[11],
-            SCALE[12] * x[12],
-            SCALE[13] * x[13],
-            SCALE[14] * x[14],
-            SCALE[15] * x[15],
-            SCALE[16] * x[16],
-            SCALE[17] * x[17],
+            x[0] * SCALE[0],
+            x[1] * SCALE[1],
+            x[2] * SCALE[2],
+            x[3] * SCALE[3],
+            x[4] * SCALE[4],
+            x[5] * SCALE[5],
+            x[6] * SCALE[6],
+            x[7] * SCALE[7],
+            x[8] * SCALE[8],
+            x[9] * SCALE[9],
+            x[10] * SCALE[10],
+            x[11] * SCALE[11],
+            x[12] * SCALE[12],
+            x[13] * SCALE[13],
+            x[14] * SCALE[14],
+            x[15] * SCALE[15],
+            x[16] * SCALE[16],
+            x[17] * SCALE[17],
         ];
 
         sdct_ii_18(&samples, y);
 
-        y[0] /= 2.0;
-        for i in 1..17 {
-            y[i] = (y[i] / 2.0) - y[i - 1];
+        let mut last = y[0] * 0.5;
+        y[0] = last;
+        for y in &mut y[1..] {
+            last = *y * 0.5 - last;
+            *y = last;
         }
-        y[17] = (y[17] / 2.0) - y[16];
     }
 
     /// Continutation of `imdct36`.
     ///
     /// Step 3: Decompose N/2-point SDCT-II into two N/4-point SDCT-IIs.
-    fn sdct_ii_18(x: &[f32; 18], y: &mut [f32; 18]) {
+    #[inline(always)]
+    fn sdct_ii_18<V: Eight>(x: &[V; 18], y: &mut [V; 18]) {
         // Scale factors for odd input samples. Computed from (23).
         // 2 * cos(PI * (2*m + 1) / 36)
         const SCALE: [f32; 9] = [
@@ -692,33 +833,34 @@ mod imdct36 {
         sdct_ii_9(&even, y);
 
         let odd = [
-            SCALE[0] * (x[0] - x[18 - 1]),
-            SCALE[1] * (x[1] - x[18 - 2]),
-            SCALE[2] * (x[2] - x[18 - 3]),
-            SCALE[3] * (x[3] - x[18 - 4]),
-            SCALE[4] * (x[4] - x[18 - 5]),
-            SCALE[5] * (x[5] - x[18 - 6]),
-            SCALE[6] * (x[6] - x[18 - 7]),
-            SCALE[7] * (x[7] - x[18 - 8]),
-            SCALE[8] * (x[8] - x[18 - 9]),
+            (x[0] - x[18 - 1]) * SCALE[0],
+            (x[1] - x[18 - 2]) * SCALE[1],
+            (x[2] - x[18 - 3]) * SCALE[2],
+            (x[3] - x[18 - 4]) * SCALE[3],
+            (x[4] - x[18 - 5]) * SCALE[4],
+            (x[5] - x[18 - 6]) * SCALE[5],
+            (x[6] - x[18 - 7]) * SCALE[6],
+            (x[7] - x[18 - 8]) * SCALE[7],
+            (x[8] - x[18 - 9]) * SCALE[8],
         ];
 
         sdct_ii_9(&odd, &mut y[1..]);
 
-        y[3] -= y[3 - 2];
-        y[5] -= y[5 - 2];
-        y[7] -= y[7 - 2];
-        y[9] -= y[9 - 2];
-        y[11] -= y[11 - 2];
-        y[13] -= y[13 - 2];
-        y[15] -= y[15 - 2];
-        y[17] -= y[17 - 2];
+        y[3] = y[3] - y[3 - 2];
+        y[5] = y[5] - y[5 - 2];
+        y[7] = y[7] - y[7 - 2];
+        y[9] = y[9] - y[9 - 2];
+        y[11] = y[11] - y[11 - 2];
+        y[13] = y[13] - y[13 - 2];
+        y[15] = y[15] - y[15 - 2];
+        y[17] = y[17] - y[17 - 2];
     }
 
     /// Continutation of `imdct36`.
     ///
     /// Step 4: Computation of 9-point (N/4) SDCT-II.
-    fn sdct_ii_9(x: &[f32; 9], y: &mut [f32]) {
+    #[inline(always)]
+    fn sdct_ii_9<V: Eight>(x: &[V; 9], y: &mut [V]) {
         const D: [f32; 7] = [
             -1.732_050_807_568_877_2, // -sqrt(3.0)
             1.879_385_241_571_816_6,  // -2.0 * cos(8.0 * PI / 9.0)
@@ -749,16 +891,16 @@ mod imdct36 {
         let a17 = a04 + a08;
         let a18 = a02 - a08;
         let a19 = a02 + a04;
-        let a20 = 2.0 * x[4] - a05;
+        let a20 = x[4] * 2.0 - a05;
 
-        let m1 = D[0] * a06;
-        let m2 = D[1] * a12;
-        let m3 = D[2] * a13;
-        let m4 = D[3] * a14;
-        let m5 = D[0] * a16;
-        let m6 = D[4] * a17;
-        let m7 = D[5] * a18; // Note: the cited paper has an error, a1 should be a18.
-        let m8 = D[6] * a19;
+        let m1 = a06 * D[0];
+        let m2 = a12 * D[1];
+        let m3 = a13 * D[2];
+        let m4 = a14 * D[3];
+        let m5 = a16 * D[0];
+        let m6 = a17 * D[4];
+        let m7 = a18 * D[5]; // Note: the cited paper has an error, a1 should be a18.
+        let m8 = a19 * D[6];
 
         let a21 = a20 + m2;
         let a22 = a20 - m2;
@@ -773,14 +915,15 @@ mod imdct36 {
         y[6] = m5;
         y[8] = a22 - m3;
         y[10] = a25 - m7;
-        y[12] = a11 - 2.0 * a09;
+        y[12] = a11 - a09 * 2.0;
         y[14] = a24 + m8;
         y[16] = a23 + m4;
     }
 
     #[cfg(test)]
     mod tests {
-        use super::imdct36;
+        use super::{Eight, imdct36};
+        use crate::lanes::with_every_eight;
         use std::f64;
 
         fn imdct36_analytical(x: &[f32; 18]) -> [f32; 36] {
@@ -801,6 +944,10 @@ mod imdct36 {
 
         #[test]
         fn verify_imdct36() {
+            with_every_eight!(check_imdct36);
+        }
+
+        fn check_imdct36<V: Eight>(proof: V::Proof) {
             const TEST_VECTOR: [f32; 18] = [
                 0.0976, 0.9321, 0.6138, 0.0857, 0.0433, 0.4855, 0.2144, 0.8488, //
                 0.6889, 0.2983, 0.1957, 0.7037, 0.0052, 0.0197, 0.3188, 0.5123, //
@@ -809,15 +956,27 @@ mod imdct36 {
 
             const WINDOW: [f32; 36] = [1.0; 36];
 
-            let mut actual = TEST_VECTOR;
-            let mut overlap = [0.0; 18];
-            imdct36(&mut actual, &WINDOW, &mut overlap);
+            // Each lane has its own multiple of the test vector, and each output a sample before it.
+            const FACTORS: [f32; 8] = [1.0, -1.0, 0.0, 0.5, 0.1, 2.0, 1.0, -0.3];
+            const BEFORE: [f32; 8] = [0.0, 1.0, 2.0, 0.0, 0.0, -1.0, 0.0, 0.0];
+
+            let vector = TEST_VECTOR.map(|x| V::load(proof, &FACTORS.map(|factor| factor * x)));
+            let mut actual = [V::load(proof, &BEFORE); 18];
+            let mut overlap = [V::zero(proof); 18];
+            imdct36(&vector, &WINDOW, &mut actual, &mut overlap);
 
             let expected = imdct36_analytical(&TEST_VECTOR);
 
             for i in 0..18 {
-                assert!((expected[i] - actual[i]).abs() < 0.00001);
-                assert!((expected[i + 18] - overlap[i]).abs() < 0.00001);
+                let (mut out, mut after) = ([0f32; 8], [0f32; 8]);
+                actual[i].store(&mut out);
+                overlap[i].store(&mut after);
+
+                for lane in 0..8 {
+                    let factor = FACTORS[lane];
+                    assert!((BEFORE[lane] + factor * expected[i] - out[lane]).abs() < 0.00001);
+                    assert!((factor * expected[i + 18] - after[lane]).abs() < 0.00001);
+                }
             }
         }
     }

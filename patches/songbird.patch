@@ -5527,10 +5527,10 @@ index c62b871..bd97e64 100644
 +    }
 +}
 diff --git a/src/driver/test_impls.rs b/src/driver/test_impls.rs
-index 7c36f80..44ab941 100644
+index 7c36f80..cca2d5d 100644
 --- a/src/driver/test_impls.rs
 +++ b/src/driver/test_impls.rs
-@@ -2,19 +2,23 @@
+@@ -2,19 +2,22 @@
  
  use super::{
      scheduler::*,
@@ -5549,14 +5549,14 @@ index 7c36f80..44ab941 100644
          RawAdapter,
      },
      test_utils,
-     tracks::LoopState,
+-    tracks::LoopState,
  };
 +#[cfg(feature = "cached-inputs")]
 +use crate::input::cached::Compressed;
  use flume::Receiver;
  use std::{
      io::Cursor,
-@@ -44,7 +48,7 @@ impl Mixer {
+@@ -44,7 +47,7 @@ impl Mixer {
      pub fn mock(handle: Handle, softclip: bool) -> DummyMixer {
          let (mix_tx, mix_rx) = flume::unbounded();
          let (core_tx, core_rx) = flume::unbounded();
@@ -5565,7 +5565,7 @@ index 7c36f80..44ab941 100644
  
          #[cfg(feature = "receive")]
          let (udp_receiver_tx, udp_receiver_rx) = flume::unbounded();
-@@ -63,6 +67,9 @@ impl Mixer {
+@@ -63,6 +66,9 @@ impl Mixer {
          let mut out = Mixer::new(mix_rx, handle, ic, config);
  
          let udp_tx = UdpSocket::bind("0.0.0.0:0").expect("Failed to create send port.");
@@ -5575,7 +5575,7 @@ index 7c36f80..44ab941 100644
          udp_tx
              .connect("127.0.0.1:5316")
              .expect("Failed to connect to local dest port.");
-@@ -71,6 +78,7 @@ impl Mixer {
+@@ -71,6 +77,7 @@ impl Mixer {
          let cipher = mode.cipher_from_key(&[0u8; 32]).unwrap();
          let crypto_state = mode.into();
          let dave_protocol_version = Arc::new(AtomicU16::new(davey::DAVE_PROTOCOL_VERSION));
@@ -5583,7 +5583,7 @@ index 7c36f80..44ab941 100644
          let dave_session = Arc::new(RwLock::new(Some(
              davey::DaveSession::new(
                  NonZeroU16::new(1).expect("failed to initialize NonZeroU16 from static value"),
-@@ -86,9 +94,11 @@ impl Mixer {
+@@ -86,9 +93,11 @@ impl Mixer {
              cipher,
              crypto_state,
              dave_session,
@@ -5595,7 +5595,7 @@ index 7c36f80..44ab941 100644
          };
  
          #[cfg(not(feature = "receive"))]
-@@ -96,8 +106,10 @@ impl Mixer {
+@@ -96,8 +105,10 @@ impl Mixer {
              cipher,
              crypto_state,
              dave_session,
@@ -5606,8 +5606,19 @@ index 7c36f80..44ab941 100644
          };
  
          out.conn_active = Some(fake_conn);
-@@ -143,6 +155,8 @@ impl Mixer {
-         track.loops = LoopState::Infinite;
+@@ -134,15 +145,16 @@ impl Mixer {
+ 
+         let floats = test_utils::make_sine(10 * STEREO_FRAME_SIZE, true);
+ 
+-        let input: Input = RawAdapter::new(Cursor::new(floats.clone()), 48_000, 2).into();
++        let input: Input = RawAdapter::new(Endless(floats, 0), 48_000, 2).into();
+         let promoted = match input {
+             Input::Live(l, _) => l.promote(get_codec_registry(), get_probe()),
+             Input::Lazy(_) => panic!("Failed to create a guaranteed source."),
+         };
+-        let mut track = Track::from(Input::Live(promoted.unwrap(), None));
+-        track.loops = LoopState::Infinite;
++        let track = Track::from(Input::Live(promoted.unwrap(), None));
  
          let (handle, ctx) = track.into_context();
 +        // Without that a command stays unread when it comes while the mixer is quiet.
@@ -5615,7 +5626,7 @@ index 7c36f80..44ab941 100644
          _ = out.0.add_track(ctx);
  
          (out, handle)
-@@ -166,6 +180,7 @@ impl Mixer {
+@@ -166,6 +178,7 @@ impl Mixer {
          out
      }
  
@@ -5623,6 +5634,40 @@ index 7c36f80..44ab941 100644
      #[must_use]
      pub fn test_with_opus(handle: &Handle) -> DummyMixer {
          // should add a single opus-based track.
+@@ -253,3 +266,33 @@ impl MockScheduler {
+         (out, listeners)
+     }
+ }
++
++/// The same sound over and over, and where it is read from next. A track that
++/// loops is silent while another thread takes it back to its beginning, which
++/// may take any time on a busy machine.
++struct Endless(Vec<u8>, usize);
++
++impl std::io::Read for Endless {
++    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++        let len = buf.len().min(self.0.len() - self.1);
++        buf[..len].copy_from_slice(&self.0[self.1..][..len]);
++        self.1 = (self.1 + len) % self.0.len();
++        Ok(len)
++    }
++}
++
++impl std::io::Seek for Endless {
++    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
++        Err(std::io::ErrorKind::Unsupported.into())
++    }
++}
++
++impl crate::input::core::io::MediaSource for Endless {
++    fn is_seekable(&self) -> bool {
++        false
++    }
++
++    fn byte_len(&self) -> Option<u64> {
++        None
++    }
++}
 diff --git b/src/events/context/data/delivery.rs b/src/events/context/data/delivery.rs
 new file mode 100644
 index 0000000..b022058

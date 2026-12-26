@@ -416,6 +416,8 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   The probe does not grow such a ring either; it looks less far instead.
 - A single read of more than 32 MiB is refused. The length comes from the file,
   and the memory was reserved before the first byte arrived.
+- The probe no longer reports the first four bytes of every MP4 file as junk. They
+  are the length of its first atom, which the reader goes back to.
 - Test code drops the legacy `std::i16`-style imports.
 
 ### symphonia-format-mkv 0.6.1+1

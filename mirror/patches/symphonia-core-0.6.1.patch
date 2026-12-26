@@ -74,9 +74,18 @@ index 7b1cb30..404d055 100644
                  // Merge the two adjacent halves back into one chunk.
                  merge(even, odd, twiddles);
 diff --git a/src/formats/probe.rs b/src/formats/probe.rs
-index 51d2b25..9edcfd3 100644
+index 51d2b25..975abba 100644
 --- a/src/formats/probe.rs
 +++ b/src/formats/probe.rs
+@@ -576,7 +576,7 @@ impl Probe {
+ 
+                 // Try to find the best matching format or metadata.
+                 if let Some(probed) = self.find_best_reader(mss, false)? {
+-                    warn_junk_bytes(mss.pos(), init_pos);
++                    warn_junk_bytes(mss, init_pos)?;
+                     return Ok(probed);
+                 }
+ 
 @@ -671,6 +671,9 @@ fn find_reader(
      max_depth: u16,
      is_trailing: bool,
@@ -87,6 +96,71 @@ index 51d2b25..9edcfd3 100644
      // Ensure the seekback buffer can satisfy the maximum amount of bytes a score operation may
      // consume.
      mss.ensure_seekback_buffer(usize::from(max_depth));
+@@ -748,11 +751,30 @@ fn score(
+     result
+ }
+ 
+-fn warn_junk_bytes(pos: u64, init_pos: u64) {
++fn warn_junk_bytes(mss: &mut MediaSourceStream, init_pos: u64) -> Result<()> {
+     // Warn if junk bytes were skipped.
+-    if pos > init_pos {
+-        warn!("skipped {} bytes of junk at {}", pos - init_pos, init_pos);
++    let junk = count_junk_bytes(mss, init_pos)?;
++    if junk > 0 {
++        warn!("skipped {junk} bytes of junk at {init_pos}");
+     }
++    Ok(())
++}
++
++/// How many of the bytes from `init_pos` to the marker that was found, where the stream is, belong
++/// to nothing.
++fn count_junk_bytes(mss: &mut MediaSourceStream, init_pos: u64) -> Result<u64> {
++    let skipped = mss.pos() - init_pos;
++    if skipped < 4 {
++        return Ok(skipped);
++    }
++
++    // The marker of an MP4 file comes after the length of its first atom, to which the reader goes
++    // back.
++    let mut marker = [0; 4];
++    let len = mss.read_buf(&mut marker)?;
++    mss.seek_buffered_rel(-(len as isize));
++
++    Ok(if &marker == b"ftyp" { skipped - 4 } else { skipped })
+ }
+ 
+ /// Convenience macro for declaring a `ProbeData` for a `FormatReader`.
+@@ -796,3 +818,30 @@ macro_rules! support_metadata {
+         }
+     };
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::io::Cursor;
++
++    use super::*;
++
++    /// The junk that is found in `data` before a marker at `marker`.
++    fn junk(data: &'static [u8], marker: u64) -> u64 {
++        let mut mss = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
++        mss.ignore_bytes(marker).unwrap();
++        let junk = count_junk_bytes(&mut mss, 0).unwrap();
++        assert_eq!(mss.pos(), marker);
++        junk
++    }
++
++    #[test]
++    fn the_length_before_the_marker_of_an_mp4_file_is_no_junk() {
++        assert_eq!(junk(b"\0\0\0\x18ftypM4A ", 4), 0);
++        assert_eq!(junk(b"??\0\0\0\x18ftypM4A ", 6), 2);
++        // There is no room for one.
++        assert_eq!(junk(b"\0\x18ftypM4A ", 2), 2);
++        assert_eq!(junk(b"????OggS", 4), 4);
++        assert_eq!(junk(b"OggS", 0), 0);
++        assert_eq!(junk(b"?O", 1), 1);
++    }
++}
 diff --git a/src/io/media_source_stream.rs b/src/io/media_source_stream.rs
 index 64c0634..aba899c 100644
 --- a/src/io/media_source_stream.rs

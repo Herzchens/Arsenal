@@ -6048,7 +6048,7 @@ index 9f58b7e..5719998 100644
 +    DriverDelivery,
  }
 diff --git a/src/events/store.rs b/src/events/store.rs
-index 9e5e943..90f5cda 100644
+index 9e5e943..2c868ac 100644
 --- a/src/events/store.rs
 +++ b/src/events/store.rs
 @@ -3,7 +3,6 @@ use crate::{
@@ -6103,16 +6103,34 @@ index 9e5e943..90f5cda 100644
          if !events.is_empty() {
              // TODO: Possibly use tombstones to prevent realloc/memcpys?
              // i.e., never shrink array, replace ended tracks with <DEAD>,
-@@ -140,7 +145,7 @@ impl EventStore {
-                     i += 1;
-                 };
+@@ -127,20 +132,17 @@ impl EventStore {
+             while i < events.len() {
+                 let evt = &mut events[i];
+                 // Only remove/readd if the event type changes (i.e., Some AND new != old)
+-                if let Some(new_evt_type) = evt.action.act(&ctx).await {
+-                    if evt.event == new_evt_type {
++                match evt.action.act(&ctx).await {
++                    Some(new_evt_type) if evt.event != new_evt_type => {
+                         let mut evt = events.remove(i);
+ 
+                         evt.event = new_evt_type;
+                         self.add_event(evt, now);
+-                    } else {
+-                        i += 1;
+-                    }
+-                } else {
+-                    i += 1;
+-                };
++                    },
++                    _ => i += 1,
++                }
              }
 -            self.untimed[untimed_event] = events;
 +            self.untimed[untimed_event.index()] = events;
          }
      }
  }
-@@ -173,12 +178,13 @@ impl GlobalEvents {
+@@ -173,12 +175,13 @@ impl GlobalEvents {
  
      pub(crate) async fn tick(
          &mut self,
@@ -6127,7 +6145,7 @@ index 9e5e943..90f5cda 100644
          if self.store.timed_event_ready(self.time) {
              let global_ctx: Vec<(&TrackState, &TrackHandle)> =
                  states.iter().zip(handles.iter()).collect();
-@@ -190,7 +196,7 @@ impl GlobalEvents {
+@@ -190,7 +193,7 @@ impl GlobalEvents {
          // Local timed events
          for (i, state) in states.iter_mut().enumerate() {
              if state.playing.is_playing() && state.ready == ReadyState::Playable {
@@ -6136,7 +6154,7 @@ index 9e5e943..90f5cda 100644
  
                  let event_store = events
                      .get_mut(i)
-@@ -206,7 +212,7 @@ impl GlobalEvents {
+@@ -206,7 +209,7 @@ impl GlobalEvents {
          }
  
          for (evt, indices) in &self.awaiting_tick {
@@ -6145,7 +6163,7 @@ index 9e5e943..90f5cda 100644
  
              if !indices.is_empty() {
                  info!("Firing {:?} for {:?}", evt, indices);
-@@ -234,7 +240,7 @@ impl GlobalEvents {
+@@ -234,7 +237,7 @@ impl GlobalEvents {
              }
  
              // Global untimed track events.
@@ -6154,6 +6172,66 @@ index 9e5e943..90f5cda 100644
                  let global_ctx: Vec<(&TrackState, &TrackHandle)> = indices
                      .iter()
                      .map(|i| {
+@@ -261,3 +264,59 @@ impl GlobalEvents {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Counts its calls and answers with `next` each time.
++    struct Answering {
++        next: Option<Event>,
++        calls: flume::Sender<()>,
++    }
++
++    #[async_trait::async_trait]
++    impl crate::events::EventHandler for Answering {
++        async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
++            self.calls.send(()).unwrap();
++            self.next
++        }
++    }
++
++    /// How often a listener of `Play` is called by two `Play` and one `Pause`.
++    async fn calls(next: Option<Event>) -> (usize, usize) {
++        let mut store = EventStore::new();
++        let (calls, heard) = flume::unbounded();
++        let listener = Answering { next, calls };
++        store.add_event(
++            EventData::new(Event::Track(TrackEvent::Play), listener),
++            Duration::ZERO,
++        );
++        for _ in 0..2 {
++            store
++                .process_untimed(Duration::ZERO, TrackEvent::Play.into(), EventContext::Track(&[]))
++                .await;
++        }
++        let play = heard.drain().count();
++        store
++            .process_untimed(Duration::ZERO, TrackEvent::Pause.into(), EventContext::Track(&[]))
++            .await;
++        (play, heard.drain().count())
++    }
++
++    #[tokio::test]
++    async fn a_listener_stays_until_it_asks_for_something_else() {
++        assert_eq!(calls(None).await, (2, 0));
++        assert_eq!(calls(Some(Event::Track(TrackEvent::Play))).await, (2, 0));
++    }
++
++    #[tokio::test]
++    async fn a_listener_that_cancels_is_not_called_again() {
++        assert_eq!(calls(Some(Event::Cancel)).await, (1, 0));
++    }
++
++    #[tokio::test]
++    async fn a_listener_moves_to_the_event_it_asks_for() {
++        assert_eq!(calls(Some(Event::Track(TrackEvent::Pause))).await, (1, 1));
++    }
++}
 diff --git a/src/events/track.rs b/src/events/track.rs
 index da82f4f..8660a90 100644
 --- a/src/events/track.rs

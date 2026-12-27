@@ -305,6 +305,10 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
   HTTP/1 read buffer through. The buffer grows to about 400 KiB while a fast
   server fills it, and body slices keep it alive, so each slowly read response
   could hold that much.
+- Added `ReceiveBuffer`, found in the extensions of an HTTP/1 response. It limits
+  what the system holds of a response that is read slowly, which grows to several
+  MiB for each connection otherwise. It is set for one response and not for the
+  client, because the buffer cannot grow again and a far server needs it.
 - Clients that add no roots of their own and use the same crypto provider share
   one platform verifier. It loads the system roots on its first handshake and
   keeps them, so every client used to hold its own copy.

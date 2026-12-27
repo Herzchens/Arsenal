@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index b87d70a..91a4509 100644
+index b87d70a..d86c1dc 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -117,7 +117,17 @@ index b87d70a..91a4509 100644
  [target.'cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))'.dependencies.native-tls-crate]
  version = "0.2.16"
  optional = true
-@@ -434,7 +386,7 @@ features = [
+@@ -400,6 +352,9 @@ optional = true
+ version = ">=0.6.0, <0.8.0"
+ optional = true
+ 
++[target.'cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))'.dependencies.socket2]
++version = "0.6"
++
+ [target.'cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))'.dependencies.tokio]
+ version = "1.0"
+ features = [
+@@ -434,7 +389,7 @@ features = [
  default-features = false
  
  [target.'cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))'.dependencies.tower-http]
@@ -336,6 +346,62 @@ index 9ceab79..445ebb4 100644
          let mut headers = HeaderMap::new();
          headers.insert("Hdr3", "/a/b/c".parse().unwrap());
          part = part.headers(headers);
+diff --git a/src/connect.rs b/src/connect.rs
+index e36ccf9..09b2311 100644
+--- a/src/connect.rs
++++ b/src/connect.rs
+@@ -29,6 +29,8 @@ use self::rustls_tls_conn::RustlsTlsConn;
+ use crate::dns::DynResolver;
+ use crate::error::{cast_to_internal_error, BoxError};
+ use crate::proxy::{Intercepted, Matcher as ProxyMatcher};
++#[cfg(feature = "__rustls")]
++use crate::receive_buffer::Limited;
+ use sealed::{Conn, Unnameable};
+ 
+ pub(crate) type HttpConnector = hyper_util::client::legacy::connect::HttpConnector<DynResolver>;
+@@ -679,14 +681,31 @@ impl ConnectorService {
+                         let (io, _) = stream.inner().get_ref();
+                         io.inner().inner().set_nodelay(false)?;
+                     }
++                    // Many responses share a connection with HTTP/2: a limit
++                    // for one of them would hold back all the others.
++                    let shared = stream.inner().get_ref().1.alpn_protocol() == Some(b"h2");
++                    let conn = RustlsTlsConn { inner: stream };
++                    let inner = if shared {
++                        self.verbose.wrap(conn)
++                    } else {
++                        self.verbose.wrap(Limited::new(conn, |conn| {
++                            conn.inner.inner().get_ref().0.inner().inner()
++                        }))
++                    };
+                     Ok(Conn {
+-                        inner: self.verbose.wrap(RustlsTlsConn { inner: stream }),
++                        inner,
+                         is_proxy,
+                         tls_info: self.tls_info,
+                     })
+                 } else {
++                    let inner = Limited::new(io, |io| match io {
++                        hyper_rustls::MaybeHttpsStream::Http(tcp) => tcp.inner(),
++                        hyper_rustls::MaybeHttpsStream::Https(tls) => {
++                            tls.inner().get_ref().0.inner().inner()
++                        }
++                    });
+                     Ok(Conn {
+-                        inner: self.verbose.wrap(io),
++                        inner: self.verbose.wrap(inner),
+                         is_proxy,
+                         tls_info: false,
+                     })
+@@ -955,7 +974,7 @@ impl Service<Uri> for ConnectorService {
+ }
+ 
+ #[cfg(feature = "__tls")]
+-trait TlsInfoFactory {
++pub(crate) trait TlsInfoFactory {
+     fn tls_info(&self) -> Option<crate::tls::TlsInfo>;
+ }
+ 
 diff --git b/src/file_type.rs b/src/file_type.rs
 new file mode 100644
 index 0000000..d01a6a0
@@ -408,18 +474,151 @@ index 0000000..d01a6a0
 +    }
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index e6584ce..8bc93b9 100644
+index e6584ce..f30a13e 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -373,6 +373,8 @@ if_hyper! {
+@@ -362,6 +362,8 @@ if_hyper! {
+         Body, Client, ClientBuilder, Request, RequestBuilder, Response, Upgraded,
+     };
+     pub use self::proxy::{Proxy,NoProxy};
++    #[cfg(feature = "__rustls")]
++    pub use self::receive_buffer::ReceiveBuffer;
+     #[cfg(feature = "__tls")]
+     // Re-exports, to be removed in a future release
+     pub use tls::{Certificate, Identity};
+@@ -373,6 +375,10 @@ if_hyper! {
      #[cfg(feature = "blocking")]
      pub mod blocking;
      mod connect;
++    #[cfg(feature = "__rustls")]
++    mod receive_buffer;
 +    #[cfg(all(feature = "multipart", any(feature = "stream", feature = "blocking")))]
 +    mod file_type;
      #[cfg(feature = "cookies")]
      pub mod cookie;
      pub mod dns;
+diff --git b/src/receive_buffer.rs b/src/receive_buffer.rs
+new file mode 100644
+index 0000000..c6dd387
+--- /dev/null
++++ b/src/receive_buffer.rs
+@@ -0,0 +1,116 @@
++//! A limit for what the system holds of a response that is read slowly.
++
++use std::io::{self, IoSlice};
++use std::pin::Pin;
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::Arc;
++use std::task::{Context, Poll};
++
++use hyper::rt::{Read, ReadBufCursor, Write};
++use hyper_util::client::legacy::connect::{Connected, Connection};
++use tokio::net::TcpStream;
++
++/// How much of a response the system may hold before it is read.
++///
++/// Found in the [extensions](crate::Response::extensions) of a response that has
++/// its connection to itself, which is not so with HTTP/2. Missing as well with
++/// `native-tls` and with HTTPS through a proxy. A server that sends faster than
++/// the response is read fills the buffer of the system, which grows to several
++/// MiB for each connection.
++#[derive(Clone, Debug, Default)]
++pub struct ReceiveBuffer(Arc<AtomicUsize>);
++
++impl ReceiveBuffer {
++    /// Limits the buffer to `bytes`, of which the system may make more. Takes
++    /// effect the next time something is read, and does not drop what is there.
++    ///
++    /// This is for good: the buffer does not grow any more, also for the next
++    /// response on that connection, which a far server then sends slower.
++    pub fn limit(&self, bytes: usize) {
++        self.0.store(bytes, Ordering::Relaxed);
++    }
++
++    /// The limit, or 0 if there is none.
++    pub fn limited(&self) -> usize {
++        self.0.load(Ordering::Relaxed)
++    }
++}
++
++/// A connection for one response at a time, whose [`ReceiveBuffer`] can be set.
++pub(crate) struct Limited<T> {
++    io: T,
++    tcp: fn(&T) -> &TcpStream,
++    buffer: ReceiveBuffer,
++    applied: usize,
++}
++
++impl<T> Limited<T> {
++    pub(crate) fn new(io: T, tcp: fn(&T) -> &TcpStream) -> Self {
++        Self {
++            io,
++            tcp,
++            buffer: ReceiveBuffer::default(),
++            applied: 0,
++        }
++    }
++}
++
++impl<T: Read + Unpin> Read for Limited<T> {
++    fn poll_read(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: ReadBufCursor<'_>,
++    ) -> Poll<io::Result<()>> {
++        let wanted = self.buffer.limited();
++        if wanted != self.applied {
++            self.applied = wanted;
++            let socket = socket2::SockRef::from((self.tcp)(&self.io));
++            if let Err(error) = socket.set_recv_buffer_size(wanted) {
++                log::debug!("cannot limit the receive buffer: {error}");
++            }
++        }
++        Pin::new(&mut self.io).poll_read(cx, buf)
++    }
++}
++
++impl<T: Write + Unpin> Write for Limited<T> {
++    fn poll_write(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        Pin::new(&mut self.io).poll_write(cx, buf)
++    }
++
++    fn poll_write_vectored(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        bufs: &[IoSlice<'_>],
++    ) -> Poll<io::Result<usize>> {
++        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
++    }
++
++    fn is_write_vectored(&self) -> bool {
++        self.io.is_write_vectored()
++    }
++
++    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.io).poll_flush(cx)
++    }
++
++    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.io).poll_shutdown(cx)
++    }
++}
++
++impl<T: Connection> Connection for Limited<T> {
++    fn connected(&self) -> Connected {
++        self.io.connected().extra(self.buffer.clone())
++    }
++}
++
++impl<T: crate::connect::TlsInfoFactory> crate::connect::TlsInfoFactory for Limited<T> {
++    fn tls_info(&self) -> Option<crate::tls::TlsInfo> {
++        self.io.tls_info()
++    }
++}
 diff --git a/src/wasm/multipart.rs b/src/wasm/multipart.rs
 index 9b5b4c9..247cc35 100644
 --- a/src/wasm/multipart.rs

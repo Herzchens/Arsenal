@@ -102,6 +102,7 @@ def verify():
         problems.append(f"crates/ holds {sorted(present)} but upstream.json lists {sorted(entries)}")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8") if entries else ""
+    lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8") if entries else ""
     for name, entry in sorted(entries.items()):
         heading = f"## {name} {entry['fork']}"
         if not re.search(rf"^{re.escape(heading)}$", readme, re.M):
@@ -109,7 +110,9 @@ def verify():
         manifest_version = (ROOT / "crates" / name / "Cargo.toml").read_text(encoding="utf-8")
         if f'\nversion = "{entry["fork"]}"' not in manifest_version.split("[package]", 1)[1].split("\n[", 1)[0]:
             problems.append(f"crates/{name} is not at version {entry['fork']}")
-        if f'{name} = {{ path = "crates/{name}" }}' not in manifest:
+        # One that only others build with would be a patch Cargo does not use.
+        used = f'\nname = "{name}"\n' in lock
+        if used and f'{name} = {{ path = "crates/{name}" }}' not in manifest:
             problems.append(f"Cargo.toml does not patch {name} to crates/{name}")
         work = Path(tempfile.mkdtemp())
         pristine(name, entry, work / "a")

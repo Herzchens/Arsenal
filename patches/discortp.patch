@@ -1155,7 +1155,7 @@ index 900674f..a038c86 100644
  		}
  	}
  }
-diff --git a/b/src/view.rs b/src/view.rs
+diff --git b/src/view.rs b/src/view.rs
 new file mode 100644
 index 0000000..e6be08f
 --- /dev/null

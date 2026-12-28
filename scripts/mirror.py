@@ -3,16 +3,16 @@
 
     mirror.py add <Cargo.lock> <name@version>...   copy these packages of a lock file
     mirror.py verify                       compare every file with crates.io
-    mirror.py diff <name-version>          record what was changed in a copy
     mirror.py releases                     list newer versions
     mirror.py patches <commit>             print the table that makes Cargo use them
 
 A copy holds what a build needs and the license. `mirror/partial.json` lists the
 files under `src` of packages of which a build reads only a few, and after a `!`
-directories that no build of ours reads. Whatever it holds is the
-published file, except in the packages that have a patch in `mirror/patches`.
-`mirror/upstream.lock` names them all the way Cargo does, so that `cargo audit`
-and `cargo deny` can look them up: they do not look at packages from Git.
+directories that no build of ours reads. Whatever it holds is the published file:
+a crate that has to be changed moves to `crates/`, which `upstream.py` keeps.
+`mirror/upstream.lock` names them all the way Cargo does, and also those that
+moved, so that `cargo audit` and `cargo deny` can look them up: they do not look
+at packages from Git.
 """
 
 import concurrent.futures
@@ -21,10 +21,8 @@ import io
 import json
 import posixpath
 import re
-import subprocess
 import sys
 import tarfile
-import tempfile
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -32,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIRROR = ROOT / "mirror"
 LOCK = MIRROR / "upstream.lock"
-PATCHES = MIRROR / "patches"
+CHANGED = ROOT / "upstream.json"
 PARTIAL = MIRROR / "partial.json"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 AGENT = {"User-Agent": "crate-integrity-check"}
@@ -50,6 +48,12 @@ def listed():
         return {}
     packages = tomllib.loads(LOCK.read_text(encoding="utf-8"))["package"]
     return {(p["name"], p["version"]): p["checksum"] for p in packages}
+
+
+def changed():
+    """The packages of the lock that are in `crates/`."""
+    entries = json.loads(CHANGED.read_text(encoding="utf-8"))
+    return {(name, entry["version"]): entry["sha256"] for name, entry in entries.items()}
 
 
 def write(known):
@@ -123,9 +127,6 @@ def differences(key, checksum):
     name, version = key
     here = MIRROR / f"{name}-{version}"
     files = published(name, version, checksum)
-    patch = PATCHES / f"{name}-{version}.patch"
-    if patch.exists():
-        files = patched(files, patch)
     found = []
     for file in here.rglob("*"):
         if file.is_file():
@@ -144,40 +145,15 @@ def unpack(files, directory):
         file.write_bytes(data)
 
 
-def diff(directory):
-    here = MIRROR / directory
-    key = next(key for key in listed() if "-".join(key) == directory)
-    files = published(*key, listed()[key])
-    kept = {f.relative_to(here).as_posix(): f.read_bytes() for f in here.rglob("*") if f.is_file()}
-    with tempfile.TemporaryDirectory() as both:
-        # What a copy leaves out is not a change to it.
-        unpack({path: data for path, data in files.items() if path in kept}, Path(both, "a"))
-        unpack(kept, Path(both, "b"))
-        command = ["git", "-c", "core.autocrlf=false", "diff", "--no-index", "--no-renames", "a", "b"]
-        changes = subprocess.run(command, cwd=both, capture_output=True).stdout
-    PATCHES.mkdir(exist_ok=True)
-    changes = changes.replace(b" a/a/", b" a/").replace(b" b/b/", b" b/")
-    (PATCHES / f"{directory}.patch").write_bytes(changes)
-
-
-def patched(files, patch):
-    with tempfile.TemporaryDirectory() as directory:
-        unpack(files, directory)
-        command = ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", patch]
-        subprocess.run(command, cwd=directory, check=True)
-        return {
-            f.relative_to(directory).as_posix(): f.read_bytes()
-            for f in Path(directory).rglob("*")
-            if f.is_file()
-        }
-
-
 def verify():
-    known = listed()
+    known, moved = listed(), changed()
+    wrong_pins = [f"{'-'.join(key)}: the lock and upstream.json differ" for key in known.keys() & moved.keys() if known[key] != moved[key]]
+    known = {key: checksum for key, checksum in known.items() if key not in moved}
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         wrong = [path for paths in pool.map(lambda item: differences(*item), known.items()) for path in paths]
-    copies = {d.name for d in MIRROR.iterdir() if d.is_dir() and d != PATCHES}
+    copies = {d.name for d in MIRROR.iterdir() if d.is_dir()}
     wrong += sorted(copies - {f"{name}-{version}" for name, version in known})
+    wrong += wrong_pins
     if wrong:
         sys.exit("not as published:\n  " + "\n  ".join(wrong))
     print(f"{len(known)} packages are as published")
@@ -222,8 +198,6 @@ if __name__ == "__main__":
             add(lock, set(names))
         case ["verify"]:
             verify()
-        case ["diff", directory]:
-            diff(directory)
         case ["releases"]:
             releases()
         case ["patches", commit]:

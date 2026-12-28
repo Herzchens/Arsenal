@@ -9,6 +9,18 @@
     "sha256": "27466c95d1885cc506b29cec686a91ba7c472376cca09850d026cceb9c29a888",
     "version": "0.1.5"
   },
+  "discortp": {
+    "fork": "0.6.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      ".gitignore",
+      "CHANGELOG.md",
+      "CONTRIBUTING.md",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "5c793408a15d361754613fa68123ffa60424c2617fafdf82127b4bedf37d3f5d",
+    "version": "0.6.0"
+  },
   "hax-lib-macros": {
     "fork": "0.3.7+1",
     "omitted": [
@@ -18,6 +30,31 @@
     ],
     "sha256": "28da835a5f153e9f3d0cc1f42ee605a1cfa9093c93348193793d60a1b0908b51",
     "version": "0.3.7"
+  },
+  "libopus_sys": {
+    "fork": "0.3.3",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "examples"
+    ],
+    "sha256": "b81c32f233fb2507347a93f97b9919493be9db7ec2249ce2c3ed0c89ad8edf60",
+    "version": "0.3.3"
+  },
+  "opus2": {
+    "fork": "0.4.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      ".gitignore",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "examples",
+      "tests"
+    ],
+    "sha256": "49521e33fbf825d2abc8d696506c278cb8469d0c6cc05d3785bef5c5f7ee957b",
+    "version": "0.4.0"
   },
   "reqwest": {
     "fork": "0.13.5+1",
@@ -39,6 +76,23 @@
     "sha256": "207f67b28fe90fb596503a9bf0bf1ea5e831e21307658e177c5dfcdfc3ab8a0a",
     "version": "4.7.0"
   },
+  "serde-saphyr": {
+    "fork": "3.1.0",
+    "omitted": [
+      ".cargo",
+      ".cargo_vcs_info.json",
+      ".gitignore",
+      "CHANGELOG.md",
+      "CONTRIBUTING.md",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "benches",
+      "examples",
+      "tests"
+    ],
+    "sha256": "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02",
+    "version": "3.1.0"
+  },
   "serenity": {
     "fork": "0.13.0",
     "omitted": [
@@ -50,6 +104,16 @@
     "sha256": "9bde37f42765dfdc34e2a039e0c84afbf79a3101c1941763b0beb816c2f17541",
     "version": "0.12.5"
   },
+  "serenity-voice-model": {
+    "fork": "0.3.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "910c6511e59df6fa362921e4900cdbd3192210231a2ba135594c480871422af6",
+    "version": "0.3.0"
+  },
   "songbird": {
     "fork": "0.7.0",
     "omitted": [
@@ -59,5 +123,77 @@
     ],
     "sha256": "371362adce10df3244fbf93475ac53391aedd425482f160a9dbb3e042577de8b",
     "version": "0.6.1"
+  },
+  "symphonia-bundle-flac": {
+    "fork": "0.6.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "6405d5c34ff6f8f7ca08a4101efe66d21e180f7322ef9359900a0e55698a7892",
+    "version": "0.6.1"
+  },
+  "symphonia-bundle-mp3": {
+    "fork": "0.6.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add",
+    "version": "0.6.1"
+  },
+  "symphonia-core": {
+    "fork": "0.6.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0",
+    "version": "0.6.1"
+  },
+  "symphonia-format-isomp4": {
+    "fork": "0.6.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3",
+    "version": "0.6.1"
+  },
+  "symphonia-format-mkv": {
+    "fork": "0.6.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "d015c5c0558864665894b3f4cbd95e10abb01b9c868e751c72670f326a56360e",
+    "version": "0.6.1"
+  },
+  "tokio-tungstenite": {
+    "fork": "0.30.0",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "examples"
+    ],
+    "sha256": "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71",
+    "version": "0.30.0"
+  },
+  "tungstenite": {
+    "fork": "0.30.0+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig"
+    ],
+    "sha256": "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22",
+    "version": "0.30.0"
   }
 }

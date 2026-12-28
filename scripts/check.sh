@@ -18,15 +18,15 @@ run() {
 
 has() { grep -q "^$1 = { path" Cargo.toml; }
 
-others=() mirrored=()
+others=() library=()
 while read -r dir; do
     case "$dir" in
         crates/songbird) ;;
         # hax-lib also publishes a `hax-lib-macros`, so name this one by version.
         crates/hax-lib-macros) others+=(-p hax-lib-macros@0.3.7+1) ;;
+        # Their own tests do not pass the lints, so only the libraries are linted.
+        crates/discortp | crates/symphonia-*) library+=(-p "${dir#crates/}") ;;
         crates/*) others+=(-p "${dir#crates/}") ;;
-        # Taken as published but for our patches: `name-version`.
-        mirror/*) name=${dir#mirror/}; mirrored+=(-p "${name%-*}") ;;
     esac
 done < <(sed -n 's/^    "\([a-z]*\/.*\)",$/\1/p' Cargo.toml)
 
@@ -36,16 +36,16 @@ full=()
 if has serenity; then
     full=(--features serenity/full,serenity/simd_json,serenity/temp_cache,serenity/tokio_task_builder,serenity/typesize)
 fi
-if ((${#mirrored[@]})); then
-    if [[ " ${mirrored[*]} " = *" discortp "* ]]; then
-        mirrored+=(--features discortp/discord-full)
+if ((${#library[@]})); then
+    if [[ " ${library[*]} " = *" discortp "* ]]; then
+        library+=(--features discortp/discord-full)
     fi
-    echo "== patched copies: ${mirrored[*]}"
+    echo "== linted as libraries: ${library[*]}"
     # Symphonia asks clippy to refuse `unwrap`, but uses it in its own tests.
     if [ "$1" = clippy ]; then
-        cargo clippy --locked --lib "${mirrored[@]}" -- -D warnings
+        cargo clippy --locked --lib "${library[@]}" -- -D warnings
     else
-        run "$1" "${mirrored[@]}"
+        run "$1" "${library[@]}"
     fi
 fi
 echo "== every feature: ${others[*]}"

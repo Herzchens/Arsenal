@@ -15,7 +15,8 @@ its SHA-256, and CI rebuilds every directory from those two and compares byte fo
 byte. Every crate keeps its own license.
 
 `mirror/` is the rest of what Serenya builds from, as published, so that a
-build does not depend on what others host and any of them can be changed.
+build does not depend on what others host. A crate that has to be changed moves
+from there to `crates/`.
 See [below](#the-mirror).
 
 | Crate | Based on | License |
@@ -26,6 +27,18 @@ See [below](#the-mirror).
 | serenity 0.13.0 | serenity 0.12.5 | ISC |
 | songbird 0.7.0 | songbird 0.6.1 | ISC |
 | reqwest 0.13.5+1 | reqwest 0.13.5 | MIT OR Apache-2.0 |
+| discortp 0.6.0 | discortp 0.6.0 | ISC |
+| libopus_sys 0.3.3 | libopus_sys 0.3.3 | MIT |
+| opus2 0.4.0 | opus2 0.4.0 | MIT OR Apache-2.0 |
+| serde-saphyr 3.1.0 | serde-saphyr 3.1.0 | MIT OR Apache-2.0 |
+| symphonia-bundle-flac 0.6.1+1 | symphonia-bundle-flac 0.6.1 | MPL-2.0 |
+| symphonia-format-isomp4 0.6.1+1 | symphonia-format-isomp4 0.6.1 | MPL-2.0 |
+| symphonia-bundle-mp3 0.6.1+1 | symphonia-bundle-mp3 0.6.1 | MPL-2.0 |
+| symphonia-core 0.6.1+1 | symphonia-core 0.6.1 | MPL-2.0 |
+| symphonia-format-mkv 0.6.1+1 | symphonia-format-mkv 0.6.1 | MPL-2.0 |
+| serenity-voice-model 0.3.0 | serenity-voice-model 0.3.0 | ISC |
+| tokio-tungstenite 0.30.0 | tokio-tungstenite 0.30.0 | MIT |
+| tungstenite 0.30.0+1 | tungstenite 0.30.0 | MIT OR Apache-2.0 |
 
 ## Using them
 
@@ -315,6 +328,155 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
 - The type of an uploaded file comes from a short list of common extensions
   instead of `mime_guess`. Other files are sent as `application/octet-stream`.
 
+## discortp 0.6.0
+
+ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
+
+- The views of packets are written with a small macro instead of `pnet`, which
+  brought four packages and `regex` into every build. The owned copies of
+  packets and the conversions to them are gone.
+- The payload of an RTP packet with contributing sources starts after all of
+  them. Each was counted as one byte instead of four.
+- A reply to IP discovery with a length that does not fit is read as empty.
+  It used to panic.
+
+## libopus_sys 0.3.3
+
+MIT. [Upstream](https://github.com/cijiugechu/libopus_sys).
+
+- On x86-64 Linux, a static build holds the encoder a second time, compiled for
+  AVX2 and FMA and with the library's own `OPUS_FLOAT_APPROX` and
+  `OPUS_FAST_MATH`. Processors that have both encode with that one. Tests hold
+  the two against each other: they sound the same, and one may go on with a
+  state of the other.
+- In that second encoder, what took the most time handles four or eight values at
+  once: the search for the pulses of a band, the rotation around it, the
+  transform, the pitch products, the search for transients and the analysis of
+  the music. With these it needs two fifths less time than the usual one. What it
+  chooses and how it sounds stay the same, and the usual build is unchanged but
+  for one branch that was mispredicted half of the time.
+- Its build no longer asks for `log`, which it did not use, nor for `pkg-config`
+  where there is none.
+
+## opus2 0.4.0
+
+MIT OR Apache-2.0. [Upstream](https://github.com/cijiugechu/opus2).
+
+- Encoders pick the second build of `libopus_sys` where the processor can run it.
+
+## serde-saphyr 3.1.0
+
+MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).
+
+- Reading other encodings than UTF-8 is behind the `encodings` feature, which is
+  on by default. Without it, the tables of `encoding_rs` are not built.
+
+## symphonia-bundle-flac 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- Pictures are stepped over. They were read whole before the first packet, which
+  over HTTP meant megabytes before the first sound.
+
+## symphonia-format-isomp4 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- Pictures are stepped over. They were read whole before the first packet, which
+  over HTTP meant megabytes before the first sound.
+- The `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most
+  4096 entries before reading and grow as entries are read. Their counts come
+  from the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
+- `trun` no longer reads the flags of the first sample as flags of the
+  atom. Certain values made it look up a size or duration that was never read,
+  and panic.
+- Samples of tracks without a known codec, such as the picture of a
+  video, are not read. They alternate with the sound, so over HTTP every chunk
+  of sound cost a seek backwards and a request of its own.
+- A top-level atom that is read whole may have 96 MiB, and only the
+  first `meta` is read. A `sidx` is read for up to 1024 tracks. An atom could
+  claim any length, and was kept in memory as far as the stream went.
+
+## symphonia-bundle-mp3 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- Decoding takes less than half the time on processors with AVX2, and as long as
+  before on others. What is decoded is the same to the last bit, and what is
+  refused is refused for the same reason.
+- Huffman codes are looked up in 57 bits that are read at once, two pairs or five
+  quads for each read. The transform of eight sub-bands, and the synthesis of
+  eight blocks, are done together.
+- `src/lanes.rs` has the only unsafe code, for the instructions of AVX2. A test
+  holds it against the code for every processor.
+- It needs Rust 1.88, for functions with target features that are safe to define.
+
+## symphonia-core 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- `MediaSourceStream` accepts rings from 2 KiB, not only above 32 KiB: each
+  read from the source is at most half the ring, up to the usual 32 KiB, so a
+  ring of 64 KiB or more behaves as upstream. A reader of a format that never
+  reads back, such as Matroska, can keep 16 KiB per stream instead of 64 KiB.
+  The probe does not grow such a ring either; it looks less far instead.
+- A single read of more than 32 MiB is refused. The length comes from the file,
+  and the memory was reserved before the first byte arrived.
+- The probe no longer reports the first four bytes of every MP4 file as junk. They
+  are the length of its first atom, which the reader goes back to.
+- Test code drops the legacy `std::i16`-style imports.
+
+## symphonia-format-mkv 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- `CueTime` is read in Segment Ticks (RFC 9559, section 5.1.5.1.1) instead of
+  nanoseconds. A seek in a file whose cues point at blocks, as those of FFmpeg
+  do, took the start of the cluster for zero and went on to the next one, up to
+  five seconds too far.
+- What is kept in memory of cues, tags and the like is limited to 32 MiB per
+  file, with at least 128 bytes counted for each element. Attachments of more
+  than 8 MiB are skipped.
+
+## serenity-voice-model 0.3.0
+
+ISC. [Upstream](https://github.com/serenity-rs/serenity).
+
+- Version 8 of the voice gateway instead of 4. Messages carry numbers, and after
+  a resume the server sends again those that were missed. Before, a change of
+  the DAVE group during a break was lost, and listeners could not decrypt what
+  followed until the group changed again.
+- A message is read whatever the order of its fields, and an unknown one still
+  counts as received.
+
+## tokio-tungstenite 0.30.0
+
+MIT. [Upstream](https://github.com/snapview/tokio-tungstenite).
+
+- Connections that bring no TLS configuration share one. Each used to build its
+  own, with the root certificates and an empty session cache: 24 KB for as long
+  as it was open, and a full handshake after every reconnect. With
+  `rustls-tls-native-roots`, certificates added to the system are seen after a
+  restart.
+- `webpki-roots` 1, which 0.26 only points to.
+- The TLS provider is the one installed for the process, or else aws-lc-rs.
+  rustls no longer wants to guess it.
+
+## tungstenite 0.30.0+1
+
+MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
+
+- After a frame larger than the configured read buffer, what follows it moves
+  into a buffer of the configured size. The frame's allocation used to stay the
+  read buffer for the life of the connection, and every later read zeroed all
+  of it: one Discord `GUILD_CREATE` of a large server kept about 1 MiB per
+  gateway connection.
+- `usize::max_value()` is `usize::MAX`, for a clean build.
+- The TLS provider is chosen as in tokio-tungstenite.
+- Like reqwest, it is patched in rather than a workspace member, so its
+  optional `native-tls` feature stays out of the checked graph. The workspace
+  therefore does not run its tests.
+
 ## The mirror
 
 `mirror/<name>-<version>/` is a published crate with its license, without its
@@ -332,145 +494,5 @@ They come from crates.io.
 python3 scripts/mirror.py add <Cargo.lock> <name@version>...   # copy packages of a lock file
 python3 scripts/mirror.py verify
 python3 scripts/mirror.py releases            # newer versions
-python3 scripts/mirror.py diff <name-version> # record a change in mirror/patches
 python3 scripts/mirror.py patches <commit>    # the [patch.crates-io] table
 ```
-
-These have a patch:
-
-### discortp 0.6.0
-
-ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
-
-- The views of packets are written with a small macro instead of `pnet`, which
-  brought four packages and `regex` into every build. The owned copies of
-  packets and the conversions to them are gone.
-- The payload of an RTP packet with contributing sources starts after all of
-  them. Each was counted as one byte instead of four.
-- A reply to IP discovery with a length that does not fit is read as empty.
-  It used to panic.
-
-### libopus_sys 0.3.3, opus2 0.4.0
-
-MIT; MIT OR Apache-2.0. [Upstream](https://github.com/cijiugechu/libopus_sys),
-[upstream](https://github.com/cijiugechu/opus2).
-
-- On x86-64 Linux, a static build holds the encoder a second time, compiled for
-  AVX2 and FMA and with the library's own `OPUS_FLOAT_APPROX` and
-  `OPUS_FAST_MATH`. Processors that have both encode with that one. Tests hold
-  the two against each other: they sound the same, and one may go on with a
-  state of the other.
-- In that second encoder, what took the most time handles four or eight values at
-  once: the search for the pulses of a band, the rotation around it, the
-  transform, the pitch products, the search for transients and the analysis of
-  the music. With these it needs two fifths less time than the usual one. What it
-  chooses and how it sounds stay the same, and the usual build is unchanged but
-  for one branch that was mispredicted half of the time.
-- Its build no longer asks for `log`, which it did not use, nor for `pkg-config`
-  where there is none.
-
-### serde-saphyr 3.1.0
-
-MIT OR Apache-2.0. [Upstream](https://github.com/bourumir-wyngs/serde-saphyr).
-
-- Reading other encodings than UTF-8 is behind the `encodings` feature, which is
-  on by default. Without it, the tables of `encoding_rs` are not built.
-
-### symphonia-bundle-flac 0.6.1+1, symphonia-format-isomp4 0.6.1+1
-
-MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
-
-- Pictures are stepped over. They were read whole before the first packet, which
-  over HTTP meant megabytes before the first sound.
-- isomp4: the `stsz`, `stco`, `co64`, `stsc` and `stts` tables reserve at most
-  4096 entries before reading and grow as entries are read. Their counts come
-  from the file, so a 16-byte atom claiming 2^32 entries asked for up to 64 GiB.
-- isomp4: `trun` no longer reads the flags of the first sample as flags of the
-  atom. Certain values made it look up a size or duration that was never read,
-  and panic.
-- isomp4: samples of tracks without a known codec, such as the picture of a
-  video, are not read. They alternate with the sound, so over HTTP every chunk
-  of sound cost a seek backwards and a request of its own.
-- isomp4: a top-level atom that is read whole may have 96 MiB, and only the
-  first `meta` is read. A `sidx` is read for up to 1024 tracks. An atom could
-  claim any length, and was kept in memory as far as the stream went.
-
-### symphonia-bundle-mp3 0.6.1+1
-
-MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
-
-- Decoding takes less than half the time on processors with AVX2, and as long as
-  before on others. What is decoded is the same to the last bit, and what is
-  refused is refused for the same reason.
-- Huffman codes are looked up in 57 bits that are read at once, two pairs or five
-  quads for each read. The transform of eight sub-bands, and the synthesis of
-  eight blocks, are done together.
-- `src/lanes.rs` has the only unsafe code, for the instructions of AVX2. A test
-  holds it against the code for every processor.
-- It needs Rust 1.88, for functions with target features that are safe to define.
-
-### symphonia-core 0.6.1+1
-
-MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
-
-- `MediaSourceStream` accepts rings from 2 KiB, not only above 32 KiB: each
-  read from the source is at most half the ring, up to the usual 32 KiB, so a
-  ring of 64 KiB or more behaves as upstream. A reader of a format that never
-  reads back, such as Matroska, can keep 16 KiB per stream instead of 64 KiB.
-  The probe does not grow such a ring either; it looks less far instead.
-- A single read of more than 32 MiB is refused. The length comes from the file,
-  and the memory was reserved before the first byte arrived.
-- The probe no longer reports the first four bytes of every MP4 file as junk. They
-  are the length of its first atom, which the reader goes back to.
-- Test code drops the legacy `std::i16`-style imports.
-
-### symphonia-format-mkv 0.6.1+1
-
-MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
-
-- `CueTime` is read in Segment Ticks (RFC 9559, section 5.1.5.1.1) instead of
-  nanoseconds. A seek in a file whose cues point at blocks, as those of FFmpeg
-  do, took the start of the cluster for zero and went on to the next one, up to
-  five seconds too far.
-- What is kept in memory of cues, tags and the like is limited to 32 MiB per
-  file, with at least 128 bytes counted for each element. Attachments of more
-  than 8 MiB are skipped.
-
-### serenity-voice-model 0.3.0
-
-ISC. [Upstream](https://github.com/serenity-rs/serenity).
-
-- Version 8 of the voice gateway instead of 4. Messages carry numbers, and after
-  a resume the server sends again those that were missed. Before, a change of
-  the DAVE group during a break was lost, and listeners could not decrypt what
-  followed until the group changed again.
-- A message is read whatever the order of its fields, and an unknown one still
-  counts as received.
-
-### tokio-tungstenite 0.30.0
-
-MIT. [Upstream](https://github.com/snapview/tokio-tungstenite).
-
-- Connections that bring no TLS configuration share one. Each used to build its
-  own, with the root certificates and an empty session cache: 24 KB for as long
-  as it was open, and a full handshake after every reconnect. With
-  `rustls-tls-native-roots`, certificates added to the system are seen after a
-  restart.
-- `webpki-roots` 1, which 0.26 only points to.
-- The TLS provider is the one installed for the process, or else aws-lc-rs.
-  rustls no longer wants to guess it.
-
-### tungstenite 0.30.0+1
-
-MIT OR Apache-2.0. [Upstream](https://github.com/snapview/tungstenite-rs).
-
-- After a frame larger than the configured read buffer, what follows it moves
-  into a buffer of the configured size. The frame's allocation used to stay the
-  read buffer for the life of the connection, and every later read zeroed all
-  of it: one Discord `GUILD_CREATE` of a large server kept about 1 MiB per
-  gateway connection.
-- `usize::max_value()` is `usize::MAX`, for a clean build.
-- The TLS provider is chosen as in tokio-tungstenite.
-- Like reqwest, it is patched in rather than a workspace member, so its
-  optional `native-tls` feature stays out of the checked graph. The workspace
-  therefore does not run its tests.

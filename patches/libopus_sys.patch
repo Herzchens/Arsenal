@@ -601,7 +601,7 @@ index 8011e22..101fd65 100644
        {
           celt_norm m, s;
           m = ADD16(SHR16(X[i],1),SHR16(Y[i],1));
-diff --git a/b/opus/celt/x86/kiss_fft_avx2.h b/opus/celt/x86/kiss_fft_avx2.h
+diff --git b/opus/celt/x86/kiss_fft_avx2.h b/opus/celt/x86/kiss_fft_avx2.h
 new file mode 100644
 index 0000000..a1ca1e9
 --- /dev/null

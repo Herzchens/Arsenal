@@ -9,6 +9,7 @@ members = [
     "crates/discortp",
     "crates/symphonia-bundle-flac",
     "crates/symphonia-bundle-mp3",
+    "crates/symphonia-codec-aac",
     "crates/symphonia-core",
     "crates/symphonia-format-isomp4",
     "crates/symphonia-format-mkv",
@@ -28,6 +29,7 @@ opus2 = { path = "crates/opus2" }
 serenity-voice-model = { path = "crates/serenity-voice-model" }
 symphonia-bundle-flac = { path = "crates/symphonia-bundle-flac" }
 symphonia-bundle-mp3 = { path = "crates/symphonia-bundle-mp3" }
+symphonia-codec-aac = { path = "crates/symphonia-codec-aac" }
 symphonia-core = { path = "crates/symphonia-core" }
 symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }
 symphonia-format-mkv = { path = "crates/symphonia-format-mkv" }

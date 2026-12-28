@@ -34,6 +34,7 @@ See [below](#the-mirror).
 | symphonia-bundle-flac 0.6.1+1 | symphonia-bundle-flac 0.6.1 | MPL-2.0 |
 | symphonia-format-isomp4 0.6.1+1 | symphonia-format-isomp4 0.6.1 | MPL-2.0 |
 | symphonia-bundle-mp3 0.6.1+1 | symphonia-bundle-mp3 0.6.1 | MPL-2.0 |
+| symphonia-codec-aac 0.6.1+1 | symphonia-codec-aac 0.6.1 | MPL-2.0 |
 | symphonia-core 0.6.1+1 | symphonia-core 0.6.1 | MPL-2.0 |
 | symphonia-format-mkv 0.6.1+1 | symphonia-format-mkv 0.6.1 | MPL-2.0 |
 | serenity-voice-model 0.3.0 | serenity-voice-model 0.3.0 | ISC |
@@ -410,6 +411,14 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - `src/lanes.rs` has the only unsafe code, for the instructions of AVX2. A test
   holds it against the code for every processor.
 - It needs Rust 1.88, for functions with target features that are safe to define.
+
+## symphonia-codec-aac 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- The windows are made once, and what the synthesis works with once per thread.
+  Each decoder had its own, which was more than half of its memory and most of
+  the time it took to make one. What is decoded is the same to the last bit.
 
 ## symphonia-core 0.6.1+1
 

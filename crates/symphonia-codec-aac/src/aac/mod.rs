@@ -43,7 +43,6 @@ pub struct AacDecoder {
     // info: NACodecInfoRef,
     asc: AudioSpecificConfig,
     pairs: Vec<cpe::ChannelPair>,
-    dsp: dsp::Dsp,
     sbinfo: GASubbandInfo,
     params: AudioCodecParameters,
     buf: AudioBuffer<f32>,
@@ -105,7 +104,7 @@ impl AacDecoder {
 
         let buf = AudioBuffer::new(AudioSpec::new(asc.sample_rate, channels), asc.samples);
 
-        Ok(AacDecoder { asc, pairs: Vec::new(), dsp: dsp::Dsp::new(), sbinfo, params, buf })
+        Ok(AacDecoder { asc, pairs: Vec::new(), sbinfo, params, buf })
     }
 
     fn set_pair(&mut self, pair_no: usize, channel: usize, pair: bool) -> Result<()> {
@@ -215,9 +214,11 @@ impl AacDecoder {
             };
         }
         let rate_idx = GASubbandInfo::find_idx(self.asc.sample_rate);
-        for pair in 0..cur_pair {
-            self.pairs[pair].synth_audio(&mut self.dsp, &mut self.buf, rate_idx);
-        }
+        dsp::DSP.with_borrow_mut(|dsp| {
+            for pair in 0..cur_pair {
+                self.pairs[pair].synth_audio(dsp, &mut self.buf, rate_idx);
+            }
+        });
         Ok(())
     }
 

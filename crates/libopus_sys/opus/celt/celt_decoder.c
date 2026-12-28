@@ -128,7 +128,15 @@ struct OpusCustomDecoder {
 void validate_celt_decoder(CELTDecoder *st)
 {
 #ifndef CUSTOM_MODES
+#ifdef OPUS_STATES_OF_ANOTHER_BUILD
+   /* That build has the same mode in another place. */
+   celt_assert(st->mode->Fs == 48000);
+   celt_assert(st->mode->overlap == 120);
+   celt_assert(st->mode->nbEBands == 21);
+   celt_assert(st->mode->mdct.n == 1920);
+#else
    celt_assert(st->mode == opus_custom_mode_create(48000, 960, NULL));
+#endif
    celt_assert(st->overlap == 120);
    celt_assert(st->end <= 21);
 #else

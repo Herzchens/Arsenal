@@ -821,6 +821,26 @@ pub type EncodeFloat = unsafe extern "C" fn(
     opus_int32,
 ) -> opus_int32;
 
+/// [`opus_decode`], or the same built for newer processors.
+pub type Decode = unsafe extern "C" fn(
+    *mut OpusDecoder,
+    *const ::std::os::raw::c_uchar,
+    opus_int32,
+    *mut opus_int16,
+    ::std::os::raw::c_int,
+    ::std::os::raw::c_int,
+) -> ::std::os::raw::c_int;
+
+/// [`opus_decode_float`], or the same built for newer processors.
+pub type DecodeFloat = unsafe extern "C" fn(
+    *mut OpusDecoder,
+    *const ::std::os::raw::c_uchar,
+    opus_int32,
+    *mut f32,
+    ::std::os::raw::c_int,
+    ::std::os::raw::c_int,
+) -> ::std::os::raw::c_int;
+
 #[cfg(opus_newer)]
 mod newer {
     use super::*;
@@ -843,6 +863,25 @@ mod newer {
         pub fn opus_encoder_get_size_newer(
             channels: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int;
+        pub fn opus_decode_newer(
+            st: *mut OpusDecoder,
+            data: *const ::std::os::raw::c_uchar,
+            len: opus_int32,
+            pcm: *mut opus_int16,
+            frame_size: ::std::os::raw::c_int,
+            decode_fec: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int;
+        pub fn opus_decode_float_newer(
+            st: *mut OpusDecoder,
+            data: *const ::std::os::raw::c_uchar,
+            len: opus_int32,
+            pcm: *mut f32,
+            frame_size: ::std::os::raw::c_int,
+            decode_fec: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int;
+        pub fn opus_decoder_get_size_newer(
+            channels: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int;
     }
 
     /// Whether this processor has what the second copy was built for, and the
@@ -855,16 +894,17 @@ mod newer {
                 && std::arch::is_x86_feature_detected!("bmi1")
                 && std::arch::is_x86_feature_detected!("bmi2")
                 && std::arch::is_x86_feature_detected!("lzcnt")
-                // SAFETY: both only add up sizes.
+                // SAFETY: all four only add up sizes.
                 && (1..=2).all(|channels| unsafe {
                     opus_encoder_get_size_newer(channels) == opus_encoder_get_size(channels)
+                        && opus_decoder_get_size_newer(channels) == opus_decoder_get_size(channels)
                 })
         })
     }
 }
 
-/// Whether [`fastest_encode`] and [`fastest_encode_float`] are not the usual
-/// functions.
+/// Whether [`fastest_encode`], [`fastest_decode`] and those for `f32` are not the
+/// usual functions.
 pub fn is_built_for_this_processor() -> bool {
     #[cfg(opus_newer)]
     return newer::is_usable();
@@ -891,8 +931,27 @@ pub fn fastest_encode_float() -> EncodeFloat {
     opus_encode_float
 }
 
+/// The fastest [`opus_decode`] for this processor. It takes the same states.
+pub fn fastest_decode() -> Decode {
+    #[cfg(opus_newer)]
+    if newer::is_usable() {
+        return newer::opus_decode_newer;
+    }
+    opus_decode
+}
+
+/// The fastest [`opus_decode_float`] for this processor. It takes the same
+/// states.
+pub fn fastest_decode_float() -> DecodeFloat {
+    #[cfg(opus_newer)]
+    if newer::is_usable() {
+        return newer::opus_decode_float_newer;
+    }
+    opus_decode_float
+}
+
 #[cfg(test)]
-mod encoders {
+mod both_builds {
     use super::*;
 
     const FRAME: usize = 960;
@@ -1075,6 +1134,97 @@ mod encoders {
     fn noise(pcm: &[f32], heard: &[f32], ask: Asked) -> f64 {
         let delay = 312 * ask.channels;
         apart(&pcm[..heard.len() - delay], &heard[delay..])
+    }
+
+    /// Packets of `pcm`. With `hurt`, one in twenty of them is damaged and one in
+    /// thirty is lost.
+    fn packets(pcm: &[f32], ask: Asked, hurt: bool) -> Vec<Vec<u8>> {
+        let (mut all, mut error, mut seed) = (Vec::new(), 0, 7_u32);
+        // SAFETY: every buffer has the length that is passed with it.
+        unsafe {
+            let encoder =
+                opus_encoder_create(48_000, ask.channels as i32, OPUS_APPLICATION_AUDIO as i32, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            assert_eq!(opus_encoder_ctl(encoder, OPUS_SET_BITRATE_REQUEST as i32, ask.bits), OPUS_OK as i32);
+            for (index, frame) in pcm.chunks_exact(ask.frame * ask.channels).enumerate() {
+                let mut packet = vec![0; 4000];
+                let bytes = opus_encode_float(encoder, frame.as_ptr(), ask.frame as i32, packet.as_mut_ptr(), 4000);
+                assert!(bytes > 0, "{ask:?}: {bytes}");
+                packet.truncate(bytes as usize);
+                if hurt && index % 20 == 19 {
+                    for byte in &mut packet[1..] {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        *byte = (seed >> 24) as u8;
+                    }
+                } else if hurt && index % 30 == 28 {
+                    packet.clear();
+                }
+                all.push(packet);
+            }
+            opus_encoder_destroy(encoder);
+        }
+        all
+    }
+
+    /// What every packet was answered with, and what is heard.
+    fn decoded(packets: &[Vec<u8>], ask: Asked, choose: impl Fn(usize) -> DecodeFloat) -> (Vec<i32>, Vec<f32>) {
+        let (mut answers, mut heard, mut error) = (Vec::new(), Vec::new(), 0);
+        // SAFETY: every buffer has the length that is passed with it. No packet
+        // is given as a null pointer.
+        unsafe {
+            let decoder = opus_decoder_create(48_000, ask.channels as i32, &mut error);
+            assert_eq!(error, OPUS_OK as i32);
+            // A damaged one may say that it is longer.
+            let mut out = vec![0.0; 5760 * ask.channels];
+            for (index, packet) in packets.iter().enumerate() {
+                let data = if packet.is_empty() { std::ptr::null() } else { packet.as_ptr() };
+                let room = if packet.is_empty() { ask.frame as i32 } else { 5760 };
+                let got = choose(index)(decoder, data, packet.len() as i32, out.as_mut_ptr(), room, 0);
+                answers.push(got);
+                heard.extend_from_slice(&out[..got.max(0) as usize * ask.channels]);
+            }
+            opus_decoder_destroy(decoder);
+        }
+        (answers, heard)
+    }
+
+    /// Speech at the lowest rate, which SILK has, clicks in short blocks, and
+    /// packets that are damaged or missing.
+    #[test]
+    fn both_builds_decode_the_same() {
+        let mut stereo = music(3);
+        for click in stereo.chunks_mut(2 * 7_321) {
+            click[..64].fill(0.9);
+        }
+        let mono: Vec<f32> = stereo.chunks_exact(2).map(|s| (s[0] + s[1]) / 2.0).collect();
+        for (channels, pcm) in [(1, &mono), (2, &stereo)] {
+            for bits in [12_000, 24_000, 64_000, 128_000, 510_000] {
+                for frame in [120, 240, 480, 960, 1920, 2880] {
+                    let ask = Asked { channels, effort: 10, bits, frame };
+                    // What is made up for a lost packet follows from all that was
+                    // heard before it, so a difference grows there.
+                    compare(&packets(pcm, ask, false), ask, 80.0);
+                    compare(&packets(pcm, ask, true), ask, 60.0);
+                }
+            }
+        }
+    }
+
+    fn compare(packets: &[Vec<u8>], ask: Asked, least: f64) {
+        let (answers, usual) = decoded(packets, ask, |_| opus_decode_float);
+        let good = answers.iter().filter(|&&got| got == ask.frame as i32).count();
+        assert!(good * 10 > packets.len() * 9, "{ask:?}: {good} of {}", packets.len());
+        let ways: [&dyn Fn(usize) -> DecodeFloat; 2] = [
+            &|_| fastest_decode_float(),
+            &|index| if index % 3 == 0 { opus_decode_float } else { fastest_decode_float() },
+        ];
+        for choose in ways {
+            let (theirs, heard) = decoded(packets, ask, choose);
+            assert_eq!(answers, theirs, "{ask:?}");
+            assert!(heard.iter().all(|sample| sample.is_finite()), "{ask:?}");
+            let same = apart(&usual, &heard);
+            assert!(same > least, "{ask:?}: {same} dB");
+        }
     }
 
     /// With this build and processor there are two, or the tests above compare

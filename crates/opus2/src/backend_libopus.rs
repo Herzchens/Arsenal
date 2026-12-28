@@ -779,15 +779,20 @@ impl Decoder {
 			0 => std::ptr::null(),
 			_ => input.as_ptr(),
 		};
-		let len = ffi!(
-			opus_decode,
-			self.ptr,
-			ptr,
-			len(input),
-			output.as_mut_ptr(),
-			len(output) / self.channels as c_int,
-			fec as c_int
-		);
+		let decode = ffi::fastest_decode();
+		let len = unsafe {
+			decode(
+				self.ptr,
+				ptr,
+				len(input),
+				output.as_mut_ptr(),
+				len(output) / self.channels as c_int,
+				fec as c_int,
+			)
+		};
+		if len < 0 {
+			return Err(Error::from_code("opus_decode", len));
+		}
 		Ok(len as usize)
 	}
 
@@ -802,15 +807,20 @@ impl Decoder {
 			0 => std::ptr::null(),
 			_ => input.as_ptr(),
 		};
-		let len = ffi!(
-			opus_decode_float,
-			self.ptr,
-			ptr,
-			len(input),
-			output.as_mut_ptr(),
-			len(output) / self.channels as c_int,
-			fec as c_int
-		);
+		let decode = ffi::fastest_decode_float();
+		let len = unsafe {
+			decode(
+				self.ptr,
+				ptr,
+				len(input),
+				output.as_mut_ptr(),
+				len(output) / self.channels as c_int,
+				fec as c_int,
+			)
+		};
+		if len < 0 {
+			return Err(Error::from_code("opus_decode_float", len));
+		}
 		Ok(len as usize)
 	}
 

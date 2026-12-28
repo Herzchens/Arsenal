@@ -346,17 +346,20 @@ ISC. [Upstream](https://github.com/FelixMcFelix/discortp).
 
 MIT. [Upstream](https://github.com/cijiugechu/libopus_sys).
 
-- On x86-64 Linux, a static build holds the encoder a second time, compiled for
-  AVX2 and FMA and with the library's own `OPUS_FLOAT_APPROX` and
-  `OPUS_FAST_MATH`. Processors that have both encode with that one. Tests hold
-  the two against each other: they sound the same, and one may go on with a
-  state of the other.
+- On x86-64 Linux, a static build holds the library a second time, compiled for
+  AVX2 and FMA and with its own `OPUS_FLOAT_APPROX` and `OPUS_FAST_MATH`.
+  Processors that have both encode and decode with that one. Tests hold the two
+  against each other: they sound the same, and one may go on with a state of the
+  other.
 - In that second encoder, what took the most time handles four or eight values at
   once: the search for the pulses of a band, the rotation around it, the
   transform, the pitch products, the search for transients and the analysis of
   the music. With these it needs two fifths less time than the usual one. What it
   chooses and how it sounds stay the same, and the usual build is unchanged but
   for one branch that was mispredicted half of the time.
+- That second decoder needs a quarter less time than the usual one. Its transform
+  handles four values at once, and what it gives is 80 dB or more above the
+  difference to the usual one.
 - Its build no longer asks for `log`, which it did not use, nor for `pkg-config`
   where there is none.
 
@@ -364,7 +367,7 @@ MIT. [Upstream](https://github.com/cijiugechu/libopus_sys).
 
 MIT OR Apache-2.0. [Upstream](https://github.com/cijiugechu/opus2).
 
-- Encoders pick the second build of `libopus_sys` where the processor can run it.
+- Encoders and decoders pick the second build of `libopus_sys` where the processor can run it.
 
 ## serde-saphyr 3.1.0
 

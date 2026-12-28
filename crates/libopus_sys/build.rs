@@ -34,16 +34,23 @@ fn generate_binding() {
     println!("cargo:info=Successfully generated binding.");
 }
 
-/// What the second copy of the encoder may use. `is_usable` in `src/lib.rs`
+/// What the second copy of the library may use. `is_usable` in `src/lib.rs`
 /// looks for the same at run time, where `bmi` is called `bmi1`.
 const NEWER: [&str; 5] = ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt"];
 
-/// What is called in the second copy. It works on the encoder states of the
+/// What is called in the second copy. It works on the states of the
 /// first one: both are the same source with the same options, and none of those
 /// that differ changes a structure.
-const CALLED: [&str; 3] = ["opus_encode", "opus_encode_float", "opus_encoder_get_size"];
+const CALLED: [&str; 6] = [
+    "opus_encode",
+    "opus_encode_float",
+    "opus_encoder_get_size",
+    "opus_decode",
+    "opus_decode_float",
+    "opus_decoder_get_size",
+];
 
-/// Whether a second copy of the encoder is built. The two of them have all names
+/// Whether a second copy of the library is built. The two of them have all names
 /// in common, and only the tools of Linux can hide those of one.
 fn is_built_twice(is_static: bool) -> bool {
     let target = |what: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).unwrap_or_default();
@@ -67,8 +74,11 @@ fn build_newer(mut cfg: cmake::Config) {
     for flag in NEWER {
         cfg.cflag(flag);
     }
+    // The decoder checks what its state points to.
+    cfg.cflag("-DOPUS_STATES_OF_ANOTHER_BUILD");
     // Both leave out what only matters for samples that are not finite. The
-    // encoder recovers from those all the same, as a test in `src/lib.rs` shows.
+    // encoder recovers from those all the same, as a test in `src/lib.rs` shows,
+    // and no packet makes the decoder give any.
     cfg.define("OPUS_FLOAT_APPROX", "ON").define("OPUS_FAST_MATH", "ON");
     let library = cfg.out_dir(&out).build().join("lib").join("libopus.a");
     let object = out.join("opus_newer.o");

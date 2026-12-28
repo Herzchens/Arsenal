@@ -34,6 +34,7 @@ See [below](#the-mirror).
 | symphonia-bundle-flac 0.6.1+1 | symphonia-bundle-flac 0.6.1 | MPL-2.0 |
 | symphonia-format-isomp4 0.6.1+1 | symphonia-format-isomp4 0.6.1 | MPL-2.0 |
 | symphonia-bundle-mp3 0.6.1+1 | symphonia-bundle-mp3 0.6.1 | MPL-2.0 |
+| rusty_aac 2.3.1+1 | rusty_aac 2.3.1 | Apache-2.0 |
 | symphonia-codec-aac 0.6.1+1 | symphonia-codec-aac 0.6.1 | MPL-2.0 |
 | symphonia-codec-alac 0.6.1+1 | symphonia-codec-alac 0.6.1 | MPL-2.0 |
 | symphonia-core 0.6.1+1 | symphonia-core 0.6.1 | MPL-2.0 |
@@ -421,9 +422,26 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
   holds it against the code for every processor.
 - It needs Rust 1.88, for functions with target features that are safe to define.
 
+## rusty_aac 2.3.1+1
+
+Apache-2.0. [Upstream](https://github.com/Remade-With-Rust/remade_ffmpeg_rs).
+
+- `sbr::HighBand` is the stage that makes HE-AAC of AAC-LC, and stereo of
+  HE-AAC v2, on its own, for a decoder that has its own core.
+- What that stage works with exists once per thread, not once per stream: 80 KiB
+  less for each.
+- It builds without warnings at the usual level of the lints. Upstream asks for
+  stricter ones and leaves out those it does not meet.
+- Omitted: the examples, with the allocator only they need, and the plans in
+  `docs`.
+
 ## symphonia-codec-aac 0.6.1+1
 
 MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- HE-AAC and HE-AAC v2 are decoded in full, with `rusty_aac`. They were refused
+  when the file announced them and played without the upper half of the spectrum
+  when it did not, HE-AAC v2 in mono. AAC-LC costs what it did.
 
 - The windows are made once, and what the synthesis works with once per thread.
   Each decoder had its own, which was more than half of its memory and most of

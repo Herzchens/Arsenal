@@ -4,6 +4,7 @@ members = [
     "crates/davey",
     "crates/discortp",
     "crates/hax-lib-macros",
+    "crates/rusty_aac",
     "crates/serde-aux",
     "crates/serenity",
     "crates/songbird",
@@ -24,6 +25,7 @@ hax-lib-macros = { path = "crates/hax-lib-macros" }
 libopus_sys = { path = "crates/libopus_sys" }
 opus2 = { path = "crates/opus2" }
 reqwest = { path = "crates/reqwest" }
+rusty_aac = { path = "crates/rusty_aac" }
 serde-aux = { path = "crates/serde-aux" }
 serenity = { path = "crates/serenity" }
 serenity-voice-model = { path = "crates/serenity-voice-model" }

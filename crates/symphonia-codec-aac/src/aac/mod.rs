@@ -12,7 +12,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioSpec, GenericAudioBufferRef,
+    AsGenericAudioBufferRef, Audio, AudioBuffer, AudioSpec, GenericAudioBufferRef,
 };
 use symphonia_core::codecs::CodecInfo;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_AAC;
@@ -30,15 +30,18 @@ mod codebooks;
 mod common;
 mod cpe;
 mod dsp;
+mod high;
 mod ics;
 mod window;
 
 use common::*;
+use high::HighBands;
 
 /// Advanced Audio Coding (AAC) decoder.
 ///
 /// Implements a decoder for Advanced Audio Decoding Low-Complexity (AAC-LC) as defined in
-/// ISO/IEC 13818-7 and ISO/IEC 14496-3.
+/// ISO/IEC 13818-7 and ISO/IEC 14496-3, and for the High Efficiency profiles built on it (HE-AAC
+/// and HE-AAC v2), whether the stream announces them or not.
 pub struct AacDecoder {
     // info: NACodecInfoRef,
     asc: AudioSpecificConfig,
@@ -46,6 +49,8 @@ pub struct AacDecoder {
     sbinfo: GASubbandInfo,
     params: AudioCodecParameters,
     buf: AudioBuffer<f32>,
+    /// Set for HE-AAC, from the start or as soon as a frame turns out to be it.
+    high: Option<HighBands>,
 }
 
 impl AacDecoder {
@@ -88,7 +93,6 @@ impl AacDecoder {
 
         // Check complexity.
         if asc.object_type != AudioObjectType::Lc
-            || asc.sbr_present
             || channels.count() > 2
             || asc.samples != 1024
         {
@@ -98,13 +102,35 @@ impl AacDecoder {
         // Clone and amend the codec parameters with information from the extra data.
         let mut params = params.clone();
 
-        params.with_channels(channels.clone()).with_sample_rate(asc.sample_rate);
-
         let sbinfo = GASubbandInfo::find(asc.sample_rate);
 
-        let buf = AudioBuffer::new(AudioSpec::new(asc.sample_rate, channels), asc.samples);
+        let high = asc.sbr_present.then(|| {
+            let signalled = asc.sbr_ps_info.as_ref().map(|(rate, _)| *rate);
+            HighBands::new(asc.sample_rate, channels.count(), signalled)
+        });
 
-        Ok(AacDecoder { asc, pairs: Vec::new(), sbinfo, params, buf })
+        let buf = match &high {
+            Some(high) => high.output(channels),
+            None => AudioBuffer::new(AudioSpec::new(asc.sample_rate, channels), asc.samples),
+        };
+
+        params.with_channels(buf.spec().channels().clone()).with_sample_rate(buf.spec().rate());
+
+        Ok(AacDecoder { asc, pairs: Vec::new(), sbinfo, params, buf, high })
+    }
+
+    /// A stream need not announce HE-AAC: it is known by the first frame with data for it.
+    fn found_high_band(&mut self) {
+        let channels = self.buf.spec().channels().clone();
+        let high = HighBands::new(self.asc.sample_rate, channels.count(), None);
+
+        self.buf = high.output(channels);
+        self.buf.render_uninit(None);
+
+        let spec = self.buf.spec();
+        self.params.with_channels(spec.channels().clone()).with_sample_rate(spec.rate());
+
+        self.high = Some(high);
     }
 
     fn set_pair(&mut self, pair_no: usize, channel: usize, pair: bool) -> Result<()> {
@@ -125,6 +151,9 @@ impl AacDecoder {
     fn decode_ga<B: ReadBitsLtr + FiniteBitStream>(&mut self, bs: &mut B) -> Result<()> {
         let mut cur_pair = 0;
         let mut cur_ch = 0;
+        if let Some(high) = &mut self.high {
+            high.next_frame();
+        }
         while bs.bits_left() > 3 {
             let id = bs.read_bits_leq32(3)?;
 
@@ -185,24 +214,34 @@ impl AacDecoder {
                     // Check if the ID_FIL element contains SBR data. Note that ID_FIL elements with
                     // SBR data may not contain other extension payloads.
                     if count > 0 {
-                        let ext_type = bs.read_bits_leq32(4)?;
+                        let first = bs.read_bits_leq32(8)? as u8;
 
-                        match ext_type {
+                        match first >> 4 {
                             // EXT_SBR_DATA (0xd)
                             // EXT_SBR_DATA_CRC (0xe)
-                            0xd | 0xe => self.asc.sbr_present = true,
+                            0xd | 0xe if cur_pair > 0 => {
+                                if self.high.is_none() {
+                                    self.found_high_band();
+                                }
+                                if let Some(high) = &mut self.high {
+                                    let fill = high.fill(cur_pair - 1);
+                                    fill.push(first);
+                                    for _ in 1..count {
+                                        fill.push(bs.read_bits_leq32(8)? as u8);
+                                    }
+                                }
+                            }
                             // EXT_FILL (0x0)
                             // EXT_FILL_DATA (0x1)
                             // EXT_DATA_ELEMENT (0x2)
                             // EXT_DYNAMIC_RANGE (0xb)
                             // EXT_SAC_DATA (0xc)
-                            _ => (),
-                        }
-
-                        // Ignore extension payload(s).
-                        bs.ignore_bits(4)?;
-                        for _ in 0..count - 1 {
-                            bs.ignore_bits(8)?;
+                            _ => {
+                                // Ignore extension payload(s).
+                                for _ in 1..count {
+                                    bs.ignore_bits(8)?;
+                                }
+                            }
                         }
                     }
                 }
@@ -219,6 +258,11 @@ impl AacDecoder {
                 self.pairs[pair].synth_audio(dsp, &mut self.buf, rate_idx);
             }
         });
+        if let Some(high) = &mut self.high {
+            for (n, pair) in self.pairs[..cur_pair].iter().enumerate() {
+                high.synth_audio(n, pair, &mut self.buf);
+            }
+        }
         Ok(())
     }
 
@@ -250,6 +294,9 @@ impl AudioDecoder for AacDecoder {
     fn reset(&mut self) {
         for pair in self.pairs.iter_mut() {
             pair.reset();
+        }
+        if let Some(high) = &mut self.high {
+            high.reset();
         }
     }
 
@@ -293,13 +340,19 @@ impl RegisterableAudioDecoder for AacDecoder {
     }
 
     fn supported_codecs() -> &'static [SupportedAudioCodec] {
-        use symphonia_core::codecs::audio::well_known::profiles::CODEC_PROFILE_AAC_LC;
+        use symphonia_core::codecs::audio::well_known::profiles::{
+            CODEC_PROFILE_AAC_HE, CODEC_PROFILE_AAC_HE_V2, CODEC_PROFILE_AAC_LC,
+        };
 
         &[support_audio_codec!(
             CODEC_ID_AAC,
             "aac",
             "Advanced Audio Coding",
-            &[codec_profile!(CODEC_PROFILE_AAC_LC, "aac-lc", "Low Complexity"),]
+            &[
+                codec_profile!(CODEC_PROFILE_AAC_LC, "aac-lc", "Low Complexity"),
+                codec_profile!(CODEC_PROFILE_AAC_HE, "he-aac", "High Efficiency"),
+                codec_profile!(CODEC_PROFILE_AAC_HE_V2, "he-aac-v2", "High Efficiency v2"),
+            ]
         )]
     }
 }

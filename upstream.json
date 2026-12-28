@@ -66,6 +66,18 @@
     "sha256": "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029",
     "version": "0.13.5"
   },
+  "rusty_aac": {
+    "fork": "2.3.1+1",
+    "omitted": [
+      ".cargo_vcs_info.json",
+      "Cargo.lock",
+      "Cargo.toml.orig",
+      "docs",
+      "examples"
+    ],
+    "sha256": "ad17919c00d7ccf33302170fb417709c4090fd76d4c9e842a94043ca371aa33e",
+    "version": "2.3.1"
+  },
   "serde-aux": {
     "fork": "5.0.0",
     "omitted": [

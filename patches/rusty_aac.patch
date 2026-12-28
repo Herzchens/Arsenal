@@ -1,0 +1,1177 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index fe3e8b6..73683d7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,7 +13,7 @@
+ edition = "2021"
+ rust-version = "1.85"
+ name = "rusty_aac"
+-version = "2.3.1"
++version = "2.3.1+1"
+ authors = ["Mata Network <https://www.mata.network>"]
+ build = false
+ exclude = ["supply-chain/"]
+@@ -23,7 +23,6 @@ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "Pure-Rust AAC decoder (LC, Main, LTP, HE-AAC v1/v2 SBR+PS, ER LD/ELD; sample-exact vs FFmpeg on the ISO conformance suite) and AAC-LC encoder (~5x faster than FFmpeg's native encoder, PEAQ-measured). No C/FFI. ADTS/MP4/LATM-LOAS, 7.1 + PCE layouts."
+-homepage = "https://github.com/Remade-With-Rust/remade_ffmpeg_rs"
+ readme = "README.md"
+ keywords = [
+     "aac",
+@@ -50,54 +49,6 @@ simd-avx512 = ["simd"]
+ name = "rusty_aac"
+ path = "src/lib.rs"
+ 
+-[[example]]
+-name = "aacasc"
+-path = "examples/aacasc.rs"
+-
+-[[example]]
+-name = "aacbench"
+-path = "examples/aacbench.rs"
+-
+-[[example]]
+-name = "aacconf"
+-path = "examples/aacconf.rs"
+-
+-[[example]]
+-name = "aacenc"
+-path = "examples/aacenc.rs"
+-required-features = ["lab"]
+-
+-[[example]]
+-name = "aacencir"
+-path = "examples/aacencir.rs"
+-
+-[[example]]
+-name = "aacexport"
+-path = "examples/aacexport.rs"
+-required-features = ["lab"]
+-
+-[[example]]
+-name = "aacharvest"
+-path = "examples/aacharvest.rs"
+-required-features = ["lab"]
+-
+-[[example]]
+-name = "aacir"
+-path = "examples/aacir.rs"
+-
+-[[example]]
+-name = "aacprof"
+-path = "examples/aacprof.rs"
+-required-features = [
+-    "profile",
+-    "lab",
+-]
+-
+-[[example]]
+-name = "aacquality"
+-path = "examples/aacquality.rs"
+-required-features = ["lab"]
+-
+ [[test]]
+ name = "properties"
+ path = "tests/properties.rs"
+@@ -111,40 +62,3 @@ name = "streaming"
+ path = "tests/streaming.rs"
+ 
+ [dependencies]
+-
+-[dev-dependencies.rusty_alloc-api]
+-version = "2.7.1"
+-
+-[lints.clippy]
+-cast_possible_truncation = "allow"
+-cast_possible_wrap = "allow"
+-cast_precision_loss = "allow"
+-cast_ptr_alignment = "allow"
+-cast_sign_loss = "allow"
+-excessive_precision = "allow"
+-float_cmp = "allow"
+-float_cmp_const = "allow"
+-if_not_else = "allow"
+-imprecise_flops = "allow"
+-inline_always = "allow"
+-many_single_char_names = "allow"
+-match_same_arms = "allow"
+-missing_const_for_fn = "allow"
+-needless_range_loop = "allow"
+-option_if_let_else = "allow"
+-redundant_clone = "allow"
+-similar_names = "allow"
+-struct_excessive_bools = "allow"
+-suboptimal_flops = "allow"
+-too_long_first_doc_paragraph = "allow"
+-too_many_lines = "allow"
+-unreadable_literal = "allow"
+-useless_let_if_seq = "allow"
+-
+-[lints.clippy.nursery]
+-level = "warn"
+-priority = -1
+-
+-[lints.clippy.pedantic]
+-level = "warn"
+-priority = -1
+diff --git a/src/decode/channel.rs b/src/decode/channel.rs
+index 5fd6986..7404406 100644
+--- a/src/decode/channel.rs
++++ b/src/decode/channel.rs
+@@ -143,8 +143,8 @@ fn seq_from_bits(v: u32) -> WindowSequence {
+ pub fn decode_ltp(r: &mut BitReader, ltp: &mut Ltp, max_sfb: usize) -> Result<()> {
+     ltp.lag = r.read_bits(11)? as usize;
+     ltp.coef = crate::tables_ext::LTP_COEF[r.read_bits(3)? as usize];
+-    for sfb in 0..max_sfb.min(MAX_LTP_LONG_SFB) {
+-        ltp.used[sfb] = r.read_bool()?;
++    for used in &mut ltp.used[..max_sfb.min(MAX_LTP_LONG_SFB)] {
++        *used = r.read_bool()?;
+     }
+     Ok(())
+ }
+@@ -210,8 +210,8 @@ pub fn parse_ics_info(r: &mut BitReader, sx: &Syntax, ics: &mut Ics) -> Result<(
+                     }
+                 }
+                 let n = (ics.info.max_sfb as usize).min(AAC_PRED_SFB_MAX[i] as usize);
+-                for sfb in 0..n {
+-                    ics.prediction_used[sfb] = r.read_bool()?;
++                for used in &mut ics.prediction_used[..n] {
++                    *used = r.read_bool()?;
+                 }
+             } else if sx.aot == aot::AAC_LC || sx.aot == aot::ER_AAC_LC {
+                 return Err(Error::invalid("aac: prediction is not allowed in AAC-LC"));
+@@ -247,38 +247,38 @@ const TNS_PARCOR: [&[f32]; 4] = [
+     &[
+         0.0,
+         0.43388373,
+-        0.78183150,
+-        0.97492790,
+-        -0.98480773,
+-        -0.86602539,
+-        -0.64278758,
++        0.781_831_5,
++        0.974_927_9,
++        -0.984_807_7,
++        -0.866_025_4,
++        -0.642_787_6,
+         -0.34202015,
+     ],
+     &[
+         0.0,
+-        0.20791170,
++        0.207_911_7,
+         0.40673664,
+         0.58778524,
+-        0.74314481,
+-        0.86602539,
++        0.743_144_8,
++        0.866_025_4,
+         0.95105654,
+-        0.99452192,
++        0.994_521_9,
+         -0.99573416,
+-        -0.96182561,
+-        -0.89516330,
+-        -0.79801720,
+-        -0.67369562,
++        -0.961_825_6,
++        -0.895_163_3,
++        -0.798_017_2,
++        -0.673_695_6,
+         -0.52643216,
+         -0.36124167,
+         -0.18374951,
+     ],
+-    &[0.0, 0.43388373, -0.64278758, -0.34202015],
++    &[0.0, 0.43388373, -0.642_787_6, -0.34202015],
+     &[
+         0.0,
+-        0.20791170,
++        0.207_911_7,
+         0.40673664,
+         0.58778524,
+-        -0.67369562,
++        -0.673_695_6,
+         -0.52643216,
+         -0.36124167,
+         -0.18374951,
+@@ -558,7 +558,7 @@ pub fn decode_ics(
+     }
+ 
+     // spectral_data (integers first, so pulses stay exact)
+-    drop(prof_ics); // the stages must not nest, or shares double-count
++    prof_ics.end(); // the stages must not nest, or shares double-count
+     let prof_spec = crate::prof::scope(crate::prof::Stage::DecSpectral);
+     crate::prof::bump(crate::prof::Counter::ChannelFrames, 1);
+     crate::prof::bump(crate::prof::Counter::ShortFrames, usize::from(short));
+@@ -579,8 +579,7 @@ pub fn decode_ics(
+     let pow43 = crate::dsp::pow43_table();
+     let small = super::spectral::SmallPow43::get();
+     let mut wbase = 0usize;
+-    for g in 0..info.num_window_groups {
+-        let glen = info.window_group_length[g] as usize;
++    for (g, glen) in info.groups() {
+         for sfb in 0..max_sfb {
+             let cb = cd.band_type[g * max_sfb + sfb];
+             if cb == ZERO_HCB || cb == NOISE_HCB || cb >= INTENSITY_HCB2 {
+@@ -649,7 +648,7 @@ pub fn decode_ics(
+     }
+ 
+     // Dequantisation; PNS bands from the reference generator.
+-    drop(prof_spec); // the stages must not nest, or shares double-count
++    prof_spec.end(); // the stages must not nest, or shares double-count
+     let _prof = crate::prof::scope(crate::prof::Stage::DecDequant);
+     // Every coefficient gets exactly one write: coded bands are dequantised or
+     // noise-filled below, and only the uncoded spans - zero / intensity bands
+@@ -663,8 +662,7 @@ pub fn decode_ics(
+     };
+     let top = swb[max_sfb] as usize;
+     let mut wbase = 0usize;
+-    for g in 0..info.num_window_groups {
+-        let glen = info.window_group_length[g] as usize;
++    for (g, glen) in info.groups() {
+         for w in 0..glen {
+             let base = (wbase + w) * 128;
+             cd.coeffs[base + top..base + win_len].fill(0.0);
+diff --git a/src/decode/mod.rs b/src/decode/mod.rs
+index 95c3e02..be34c7d 100644
+--- a/src/decode/mod.rs
++++ b/src/decode/mod.rs
+@@ -693,8 +693,8 @@ impl Decoder {
+             el.ms_present = msp;
+             let info = &el.ch[0].ics.info;
+             let n = info.num_window_groups * info.max_sfb as usize;
+-            for i in 0..n {
+-                el.ms_mask[i] = match msp {
++            for used in &mut el.ms_mask[..n] {
++                *used = match msp {
+                     1 => r.read_bool()?,
+                     2 => true,
+                     _ => false,
+@@ -957,9 +957,9 @@ impl Decoder {
+                 let mut el = self.elements[ty][id].take().unwrap();
+                 if sx.aot == aot::AAC_LTP && el.ch[0].ics.predictor_present {
+                     let nch = if ty == TYPE_CPE as usize { 2 } else { 1 };
+-                    for c in 0..nch {
+-                        if el.ch[c].ics.ltp.present {
+-                            self.apply_ltp(&mut el.ch[c]);
++                    for ch in &mut el.ch[..nch] {
++                        if ch.ics.ltp.present {
++                            self.apply_ltp(ch);
+                         }
+                     }
+                 }
+@@ -977,8 +977,8 @@ impl Decoder {
+                 let mut el = self.elements[ty][id].take().unwrap();
+                 if !is_cce || el.coup.point == tools::AFTER_IMDCT {
+                     let nch = if ty == TYPE_CPE as usize { 2 } else { 1 };
+-                    for c in 0..nch {
+-                        self.synthesize(&mut el.ch[c]);
++                    for ch in &mut el.ch[..nch] {
++                        self.synthesize(ch);
+                     }
+                     if sbr_on {
+                         crate::sbr::dec::apply(self, &mut el, ty as u8, n);
+diff --git a/src/decode/tools.rs b/src/decode/tools.rs
+index 24aa97d..9cda384 100644
+--- a/src/decode/tools.rs
++++ b/src/decode/tools.rs
+@@ -14,12 +14,12 @@ pub fn apply_ms(ics: &Ics, ms_mask: &[bool], c0: &mut ChannelData, c1: &mut Chan
+     let info = &ics.info;
+     let max_sfb = info.max_sfb as usize;
+     let mut wbase = 0usize;
+-    for g in 0..info.num_window_groups {
++    for (g, glen) in info.groups() {
+         for sfb in 0..max_sfb {
+             let idx = g * max_sfb + sfb;
+             if ms_mask[idx] && c0.band_type[idx] < NOISE_HCB && c1.band_type[idx] < NOISE_HCB {
+                 let (s, e) = (ics.swb[sfb] as usize, ics.swb[sfb + 1] as usize);
+-                for w in 0..info.window_group_length[g] as usize {
++                for w in 0..glen {
+                     let base = (wbase + w) * 128;
+                     for i in base + s..base + e {
+                         let (m, sd) = (c0.coeffs[i], c1.coeffs[i]);
+@@ -29,7 +29,7 @@ pub fn apply_ms(ics: &Ics, ms_mask: &[bool], c0: &mut ChannelData, c1: &mut Chan
+                 }
+             }
+         }
+-        wbase += info.window_group_length[g] as usize;
++        wbase += glen;
+     }
+ }
+ 
+@@ -46,7 +46,7 @@ pub fn apply_is(
+     let info = &ics1.info;
+     let max_sfb = info.max_sfb as usize;
+     let mut wbase = 0usize;
+-    for g in 0..info.num_window_groups {
++    for (g, glen) in info.groups() {
+         for sfb in 0..max_sfb {
+             let idx = g * max_sfb + sfb;
+             let bt = c1.band_type[idx];
+@@ -57,7 +57,7 @@ pub fn apply_is(
+                 }
+                 let scale = c * 2f32.powf(-0.25 * c1.sfo[idx] as f32);
+                 let (s, e) = (ics1.swb[sfb] as usize, ics1.swb[sfb + 1] as usize);
+-                for w in 0..info.window_group_length[g] as usize {
++                for w in 0..glen {
+                     let base = (wbase + w) * 128;
+                     for i in base + s..base + e {
+                         c1.coeffs[i] = scale * c0.coeffs[i];
+@@ -65,7 +65,7 @@ pub fn apply_is(
+                 }
+             }
+         }
+-        wbase += info.window_group_length[g] as usize;
++        wbase += glen;
+     }
+ }
+ 
+@@ -256,13 +256,13 @@ pub fn apply_dependent_coupling(
+     let info = &cce_ics.info;
+     let max_sfb = info.max_sfb as usize;
+     let mut wbase = 0usize;
+-    for g in 0..info.num_window_groups {
++    for (g, glen) in info.groups() {
+         for sfb in 0..max_sfb {
+             let idx = g * max_sfb + sfb;
+             if cce.band_type[idx] != 0 {
+                 let gain = gains[idx];
+                 let (s, e) = (cce_ics.swb[sfb] as usize, cce_ics.swb[sfb + 1] as usize);
+-                for w in 0..info.window_group_length[g] as usize {
++                for w in 0..glen {
+                     let base = (wbase + w) * 128;
+                     for k in base + s..base + e {
+                         target[k] += gain * cce.coeffs[k];
+@@ -270,6 +270,6 @@ pub fn apply_dependent_coupling(
+                 }
+             }
+         }
+-        wbase += info.window_group_length[g] as usize;
++        wbase += glen;
+     }
+ }
+diff --git a/src/dsp.rs b/src/dsp.rs
+index c0e2889..ccae5fc 100644
+--- a/src/dsp.rs
++++ b/src/dsp.rs
+@@ -1331,10 +1331,10 @@ pub fn kbd_window(n: usize, alpha: f64) -> Vec<f32> {
+     // Cumulative Kaiser window over the first half.
+     let mut cumulative = vec![0f64; half + 1];
+     let mut running = 0.0;
+-    for p in 0..=half {
++    for (p, sum) in cumulative.iter_mut().enumerate() {
+         let r = 2.0 * p as f64 / half as f64 - 1.0; // -1..1
+         running += bessel_i0(PI * alpha * (1.0 - r * r).max(0.0).sqrt());
+-        cumulative[p] = running;
++        *sum = running;
+     }
+     let total = cumulative[half];
+     let mut w = vec![0f32; n];
+diff --git a/src/encode.rs b/src/encode.rs
+index af8ad27..628ac9c 100644
+--- a/src/encode.rs
++++ b/src/encode.rs
+@@ -1961,9 +1961,9 @@ fn trellis_books(costs: &[[u32; 12]], hdr: u32) -> Vec<u8> {
+     for b in 1..n {
+         // Best predecessor overall (a section break) and per book (a run).
+         let (mut best, mut arg) = (INF, 0u8);
+-        for p in 0..12 {
+-            if dp[b - 1][p] < best {
+-                best = dp[b - 1][p];
++        for (p, &cost) in dp[b - 1].iter().enumerate().take(12) {
++            if cost < best {
++                best = cost;
+                 arg = p as u8;
+             }
+         }
+@@ -2461,7 +2461,7 @@ fn code_core(xp: &Xpow, swb: &[u16], sf: &[i32], quant: &mut [i32]) -> (Vec<u8>,
+     work::bump_quant_bands((swb.len() - 1) as u64);
+     let prof_q = prof::scope(Stage::EncQuant);
+     quantize_frame(xp, swb, sf, quant);
+-    drop(prof_q);
++    prof_q.end();
+     let _prof_cb = prof::scope(Stage::EncCodebook);
+     let mut max_sfb = 0usize;
+     for sfb in 0..num_swb {
+@@ -3633,7 +3633,7 @@ fn code_frame_short(
+             }
+         }
+     }
+-    drop(prof_q);
++    prof_q.end();
+     let _prof_cb = prof::scope(Stage::EncCodebook);
+     let mut max_sfb = 0usize;
+     for sfb in 0..num_swb {
+@@ -4699,9 +4699,9 @@ pub enum Bandwidth {
+ ///   (-0.06 on one clip, -0.08 on one channel scored alone), hence the
+ ///   total-rate ceiling: from 192 kbps up the bandwidth is the 2.1.2 one.
+ ///
+-/// Above that, and under [`AUTO_BANDWIDTH_HIGH_MAX_BPS_PER_CHANNEL`] a
++/// Above that, and under `AUTO_BANDWIDTH_HIGH_MAX_BPS_PER_CHANNEL` a
+ /// channel (stereo from 192 up to 318 kbps, mono from 129 to 159 kbps), the
+-/// cutoff is [`AUTO_BANDWIDTH_HIGH_HZ`]; from there up, the whole spectrum.
++/// cutoff is `AUTO_BANDWIDTH_HIGH_HZ`; from there up, the whole spectrum.
+ ///
+ /// Mono and stereo only: no multichannel layout was measured, so 3 or more
+ /// channels keep the whole spectrum, as in 2.1.2.
+@@ -4730,7 +4730,7 @@ const AUTO_BANDWIDTH_MAX_BPS: u32 = 192_000;
+ const AUTO_BANDWIDTH_MAX_BPS_PER_CHANNEL: u32 = 128_000;
+ 
+ /// The [`Bandwidth::Auto`] cutoff from 192 kbps (stereo) up to
+-/// [`AUTO_BANDWIDTH_HIGH_MAX_BPS_PER_CHANNEL`].
++/// `AUTO_BANDWIDTH_HIGH_MAX_BPS_PER_CHANNEL`.
+ ///
+ /// Coding 20-24 kHz at these rates takes bits the audible band needs: on
+ /// 48 kHz content with energy up there (music recorded to 24 kHz, noise, an
+@@ -5395,7 +5395,6 @@ impl AacEncoder {
+     /// buffered input, the window sequences, and `b` — the previous block (for MDCT
+     /// overlap) is just block `b-1`'s samples — so frames encode **independently**.
+     #[allow(clippy::too_many_arguments)]
+-    #[allow(clippy::too_many_arguments)]
+     fn encode_frame(
+         &self,
+         b: usize,
+@@ -6195,8 +6194,7 @@ mod tests {
+     #[test]
+     #[cfg_attr(miri, ignore = "too slow to interpret: over 2 minutes under Miri")]
+     fn spectral_encode_roundtrips_through_decoder() {
+-        for cb_num in 1..=11usize {
+-            let cb = &CODEBOOKS[cb_num];
++        for (cb_num, cb) in CODEBOOKS.iter().enumerate().take(12).skip(1) {
+             let dim = cb.dim as usize;
+             let lav = i32::from(cb.lav);
+ 
+@@ -8013,11 +8011,11 @@ mod multichannel {
+             }
+             // Each decoded channel must correlate best with the SAME input
+             // channel. A layout or reorder error shows up as a swapped best match.
+-            for c in 0..nch {
++            for (c, plane) in planes.iter().enumerate().take(nch) {
+                 let f_expect = 300.0 + 400.0 * c as f32;
+                 // Estimate dominant frequency by zero-crossing count over a
+                 // mid-stream window (crude but unambiguous at this separation).
+-                let seg = &planes[c][3 * FRAME_LEN..5 * FRAME_LEN];
++                let seg = &plane[3 * FRAME_LEN..5 * FRAME_LEN];
+                 let mut crossings = 0usize;
+                 for w in seg.windows(2) {
+                     if (w[0] <= 0.0) != (w[1] <= 0.0) {
+diff --git a/src/ics.rs b/src/ics.rs
+index 1ee2f3f..74b7934 100644
+--- a/src/ics.rs
++++ b/src/ics.rs
+@@ -61,6 +61,14 @@ pub struct IcsInfo {
+     pub num_swb: usize,
+ }
+ 
++impl IcsInfo {
++    /// Each window group and how many windows it has.
++    pub fn groups(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
++        let lengths = self.window_group_length.iter().map(|&n| usize::from(n));
++        lengths.take(self.num_window_groups).enumerate()
++    }
++}
++
+ /// Parse `ics_info` from the bitstream for sampling-frequency index `fs_index`.
+ #[cfg(test)]
+ pub fn parse_ics_info(r: &mut BitReader, fs_index: u8) -> Result<IcsInfo> {
+diff --git a/src/latm.rs b/src/latm.rs
+index 5ddc954..651b279 100644
+--- a/src/latm.rs
++++ b/src/latm.rs
+@@ -21,7 +21,7 @@
+ //!
+ //! `audioMuxVersion` 0 and 1, every AAC `frameLengthType` (0 byte-counted, 1
+ //! fixed), other-data and CRC fields, and mid-stream configuration changes (see
+-//! [`LatmDecoder`]). A single program and layer, which is what broadcast uses
++//! [`LatmDecoder`](crate::latm::LatmDecoder)). A single program and layer, which is what broadcast uses
+ //! and what the reference decoder supports; multiple programs/layers are
+ //! refused rather than mis-parsed.
+ 
+diff --git a/src/prof.rs b/src/prof.rs
+index a80789a..f937179 100644
+--- a/src/prof.rs
++++ b/src/prof.rs
+@@ -141,6 +141,11 @@ mod imp {
+     /// Times its stage until dropped.
+     pub struct Scope(usize, Instant);
+ 
++    impl Scope {
++        /// Stops the clock before the block ends.
++        pub fn end(self) {}
++    }
++
+     impl Drop for Scope {
+         fn drop(&mut self) {
+             NS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+@@ -188,6 +193,11 @@ mod imp {
+ 
+     pub struct Scope;
+ 
++    impl Scope {
++        #[inline(always)]
++        pub fn end(self) {}
++    }
++
+     #[inline(always)]
+     pub fn bump(_: Counter, _: usize) {}
+ 
+diff --git a/src/sbr/dec.rs b/src/sbr/dec.rs
+index 9b414d8..ba41508 100644
+--- a/src/sbr/dec.rs
++++ b/src/sbr/dec.rs
+@@ -19,6 +19,7 @@ use crate::bits::BitReader;
+ use crate::decode::layout::{TYPE_CCE, TYPE_CPE, TYPE_SCE};
+ use crate::decode::{Decoder, Element};
+ use crate::Result;
++use std::cell::RefCell;
+ use std::sync::OnceLock;
+ 
+ /// A syntax-bounded count or position (envelope borders <= 38, band and
+@@ -276,11 +277,6 @@ pub struct SbrChannelState {
+     patch_start_subband: [usize; 6],
+     data: [SbrChannel; 2],
+     ps: Option<Box<super::ps::PsState>>,
+-    /// Processing scratch kept across frames: every read in a call hits a value
+-    /// written earlier in that call, so it never needs re-zeroing.
+-    wk: Option<Box<Work>>,
+-    /// The synthesis inputs X[38][64] per output channel, reused across frames.
+-    xs: Option<Box<[Vec<[Cpx; 64]>; 2]>>,
+ }
+ 
+ impl SbrChannelState {
+@@ -316,8 +312,6 @@ impl SbrChannelState {
+             patch_start_subband: [0; 6],
+             data: [SbrChannel::new(), SbrChannel::new()],
+             ps: None,
+-            wk: None,
+-            xs: None,
+         };
+         s.turnoff();
+         s
+@@ -412,9 +406,7 @@ impl SbrChannelState {
+                 return false;
+             }
+             let n_master = n_master as usize;
+-            for k in 1..=n_master {
+-                self.f_master[k] = dk;
+-            }
++            self.f_master[1..=n_master].fill(dk);
+             let k2diff = k2 - k0 - n_master as i32 * dk;
+             if k2diff < 0 {
+                 self.f_master[1] -= 1;
+@@ -449,7 +441,7 @@ impl SbrChannelState {
+             }
+             if two_regions {
+                 let invwarp = if sp.alter_scale != 0 {
+-                    0.769_230_77f32
++                    0.769_230_8_f32
+                 } else {
+                     1.0
+                 };
+@@ -872,8 +864,8 @@ impl SbrChannelState {
+         let n_q = self.n_q;
+         let d = &mut self.data[ch];
+         d.bs_invf_mode[1] = d.bs_invf_mode[0];
+-        for i in 0..n_q {
+-            d.bs_invf_mode[0][i] = r.read_u8(2)?;
++        for mode in &mut d.bs_invf_mode[0][..n_q] {
++            *mode = r.read_u8(2)?;
+         }
+         Ok(())
+     }
+@@ -981,8 +973,8 @@ impl SbrChannelState {
+         let d = &mut self.data[ch];
+         d.bs_add_harmonic_flag = r.read_bool()?;
+         if d.bs_add_harmonic_flag {
+-            for i in 0..n1 {
+-                d.bs_add_harmonic[i] = r.read_bool()?;
++            for add in &mut d.bs_add_harmonic[..n1] {
++                *add = r.read_bool()?;
+             }
+         }
+         Ok(())
+@@ -1088,9 +1080,7 @@ impl SbrChannelState {
+     #[allow(clippy::too_many_arguments)]
+     fn decode_extension(
+         &mut self,
+-        payload: &[u8],
+-        bits: usize,
+-        crc: bool,
++        Payload { mut r, end, crc }: Payload<'_>,
+         id_aac: u8,
+         nts: usize,
+         ps_allowed: bool,
+@@ -1099,7 +1089,6 @@ impl SbrChannelState {
+         if self.sample_rate == 0 {
+             self.sample_rate = rate;
+         }
+-        let mut r = BitReader::new(payload);
+         self.reset = false;
+         let res = (|| -> Result<bool> {
+             if crc {
+@@ -1120,7 +1109,7 @@ impl SbrChannelState {
+             Ok(true)
+         })();
+         match res {
+-            Ok(true) if r.position() <= bits => {}
++            Ok(true) if r.position() <= end => {}
+             _ => self.turnoff(),
+         }
+     }
+@@ -1203,8 +1192,22 @@ impl SbrChannelState {
+     }
+ }
+ 
++thread_local! {
++    /// Every read in a call hits a value written earlier in that call, so a
++    /// thread needs one for all the elements it decodes.
++    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch {
++        wk: Work::new(),
++        xs: [vec![[[0.0; 2]; 64]; 38], vec![[[0.0; 2]; 64]; 38]],
++    });
++}
++
++struct Scratch {
++    wk: Work,
++    /// The synthesis inputs X[38][64] per output channel.
++    xs: [Vec<[Cpx; 64]>; 2],
++}
++
+ /// Scratch shared by one element's processing.
+-#[derive(Clone)]
+ struct Work {
+     x_low: Vec<[Cpx; 40]>,
+     /// Rows of `x_low` at and above this are all zero (see `lf_gen`).
+@@ -1530,9 +1533,7 @@ impl SbrChannelState {
+         let kx = self.kx[1];
+         let d = &mut self.data[ch];
+         let e_a = d.e_a;
+-        for e in 1..8 {
+-            d.s_indexmapped[e] = [false; 48];
+-        }
++        d.s_indexmapped[1..].fill([false; 48]);
+         for e in 0..d.bs_num_env {
+             let res = d.bs_freq_res[e + 1] as usize;
+             let ilim = self.n[res];
+@@ -1595,8 +1596,8 @@ impl SbrChannelState {
+                 for p in 0..self.n[res] {
+                     let den = (env_size * (table[p + 1] - table[p])) as f32;
+                     let mut sum = 0f32;
+-                    for k in table[p]..table[p + 1] {
+-                        sum += sum_square(&wk.x_high[k], ilb, iub);
++                    for row in &wk.x_high[table[p]..table[p + 1]] {
++                        sum += sum_square(row, ilb, iub);
+                     }
+                     sum /= den;
+                     for k in table[p]..table[p + 1] {
+@@ -1821,18 +1822,63 @@ impl SbrChannelState {
+ /// core frame length; the element's outputs are replaced with the SBR rate
+ /// output (2n samples, or n when downsampled).
+ pub fn apply(dec: &Decoder, el: &mut Element, ty: u8, n: usize) {
+-    let nts = n / 64;
+-    let core_rate = dec.stream_config().sample_rate;
+-    let ext_rate = dec.sbr_ext_rate();
+-    let ps_on = dec.ps_on();
++    let shape = Shape {
++        ty,
++        n,
++        core_rate: dec.stream_config().sample_rate,
++        ext_rate: dec.sbr_ext_rate(),
++        ps_on: dec.ps_on(),
++    };
+     let sbr = el
+         .sbr
+         .get_or_insert_with(|| Box::new(SbrChannelState::new(ty)));
+-    if let Some((payload, bits, crc)) = el.sbr_payload.take() {
+-        sbr.decode_extension(&payload, bits, crc, ty, nts, ps_on, 2 * core_rate);
++    let payload = el.sbr_payload.take();
++    let payload = payload.as_ref().map(|(data, bits, crc)| Payload {
++        r: BitReader::new(data),
++        end: *bits,
++        crc: *crc,
++    });
++    let [left, right] = &mut el.ch;
++    reconstruct(sbr, payload, &shape, [&mut left.output, &mut right.output]);
++}
++
++/// `sbr_extension_data`: from where the reader is to the bit `end`.
++pub(super) struct Payload<'a> {
++    pub r: BitReader<'a>,
++    pub end: usize,
++    pub crc: bool,
++}
++
++/// What an element is and what is made of it.
++pub(super) struct Shape {
++    pub ty: u8,
++    /// The core frame length.
++    pub n: usize,
++    pub core_rate: u32,
++    pub ext_rate: u32,
++    pub ps_on: bool,
++}
++
++/// [`apply`] for a core decoder of any kind: `out` holds its `n` samples per
++/// channel and takes the output in their place.
++pub(super) fn reconstruct(
++    sbr: &mut SbrChannelState,
++    payload: Option<Payload<'_>>,
++    shape: &Shape,
++    mut out: [&mut [f32]; 2],
++) {
++    let &Shape {
++        ty,
++        n,
++        core_rate,
++        ext_rate,
++        ps_on,
++    } = shape;
++    let nts = n / 64;
++    if let Some(payload) = payload {
++        sbr.decode_extension(payload, ty, nts, ps_on, 2 * core_rate);
+     }
+     let downsampled = ext_rate < sbr.sample_rate;
+-    let nch = if ty == TYPE_CPE { 2 } else { 1 };
+     if ty != sbr.id_aac {
+         sbr.turnoff();
+     }
+@@ -1849,45 +1895,52 @@ pub fn apply(dec: &Decoder, el: &mut Element, ty: u8, n: usize) {
+         sbr.dequant(ty);
+         sbr.ready_for_dequant = false;
+     }
+-    let mut wk = sbr.wk.take().unwrap_or_else(|| Box::new(Work::new()));
+-    let mut xs = sbr
+-        .xs
+-        .take()
+-        .unwrap_or_else(|| Box::new([vec![[[0f32; 2]; 64]; 38], vec![[[0f32; 2]; 64]; 38]]));
++    SCRATCH.with_borrow_mut(|scratch| synthesize(sbr, shape, downsampled, &mut out, scratch));
++}
++
++fn synthesize(
++    sbr: &mut SbrChannelState,
++    shape: &Shape,
++    downsampled: bool,
++    out: &mut [&mut [f32]; 2],
++    Scratch { wk, xs }: &mut Scratch,
++) {
++    let &Shape { ty, n, ps_on, .. } = shape;
++    let nts = n / 64;
++    let nch = if ty == TYPE_CPE { 2 } else { 1 };
+     for ch in 0..nch {
+         let yp = sbr.data[ch].ypos;
+         {
+             let d = &mut sbr.data[ch];
+             let _prof = crate::prof::scope(crate::prof::Stage::DecSbrAnalysis);
+-            qmf_analysis(&el.ch[ch].output[..n], &mut d.ana_buf, &mut d.w[yp], nts);
++            qmf_analysis(&out[ch][..n], &mut d.ana_buf, &mut d.w[yp], nts);
+         }
+         let prof_hf = crate::prof::scope(crate::prof::Stage::DecSbrHf);
+-        sbr.lf_gen(&mut wk, ch, yp, nts);
++        sbr.lf_gen(wk, ch, yp, nts);
+         sbr.data[ch].ypos ^= 1;
+         if sbr.start {
+             hf_inverse_filter(&wk.x_low, sbr.k[0], &mut wk.alpha0, &mut wk.alpha1);
+             sbr.chirp(ch);
+-            if sbr.data[ch].bs_num_env > 0 && sbr.hf_gen(&mut wk, ch) {
+-                if sbr.mapping(&mut wk, ch) {
+-                    sbr.env_estimate(&mut wk, ch);
+-                    sbr.gain_calc(&mut wk, ch);
+-                    sbr.hf_assemble(&wk, ch);
++            if sbr.data[ch].bs_num_env > 0 && sbr.hf_gen(wk, ch) {
++                if sbr.mapping(wk, ch) {
++                    sbr.env_estimate(wk, ch);
++                    sbr.gain_calc(wk, ch);
++                    sbr.hf_assemble(wk, ch);
+                 } else {
+                     sbr.turnoff();
+                 }
+             }
+         }
+-        sbr.x_gen(&wk, ch, nts, &mut xs[ch]);
+-        drop(prof_hf);
++        sbr.x_gen(wk, ch, nts, &mut xs[ch]);
++        prof_hf.end();
+     }
+-    sbr.wk = Some(wk);
+     let mut out_ch = nch;
+     if ps_on {
+         // PS writes every band of every synthesized slot of the right channel
+         // without reading it, so it needs the left channel copied only when PS
+         // has not started.
+         let top = sbr.kx[1] + sbr.m[1];
+-        let [x0, x1] = &mut *xs;
++        let [x0, x1] = xs;
+         match sbr.ps.as_mut().filter(|p| p.started()) {
+             Some(ps) => {
+                 let _prof = crate::prof::scope(crate::prof::Stage::DecPs);
+@@ -1901,14 +1954,13 @@ pub fn apply(dec: &Decoder, el: &mut Element, ty: u8, n: usize) {
+     for (ch, x) in xs.iter().enumerate().take(out_ch) {
+         let _prof = crate::prof::scope(crate::prof::Stage::DecSbrSynthesis);
+         qmf_synthesis(
+-            &mut el.ch[ch].output[..outn],
++            &mut out[ch][..outn],
+             x,
+             &mut sbr.data[ch].syn_v,
+             nts,
+             downsampled,
+         );
+     }
+-    sbr.xs = Some(xs);
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/sbr/mod.rs b/src/sbr/mod.rs
+index 0365797..e796d90 100644
+--- a/src/sbr/mod.rs
++++ b/src/sbr/mod.rs
+@@ -20,7 +20,7 @@
+ //!
+ //! **Not reconstructed:** the *low-delay* SBR of ER AAC-ELD, which runs on a
+ //! different (complex low-delay) filterbank — the ELD core is decoded and
+-//! output at the core rate, and [`SbrSupport::CoreOnly`] says so.
++//! output at the core rate, and [`SbrSupport::CoreOnly`](crate::sbr::SbrSupport::CoreOnly) says so.
+ 
+ pub(crate) mod dec;
+ pub(crate) mod ps;
+@@ -28,6 +28,8 @@ mod qmf;
+ #[rustfmt::skip] // generated data
+ mod tables;
+ 
++use crate::bits::BitReader;
++use crate::decode::layout::{TYPE_CPE, TYPE_SCE};
+ use crate::Result;
+ 
+ /// `audioObjectType` values that name an SBR-bearing configuration.
+@@ -101,7 +103,7 @@ impl SbrConfig {
+ ///
+ /// # Errors
+ ///
+-/// Returns [`Error::InvalidData`] for a truncated or malformed config.
++/// Returns [`Error::InvalidData`](crate::Error::InvalidData) for a truncated or malformed config.
+ pub fn parse_sbr_config(data: &[u8]) -> Result<SbrConfig> {
+     let c = crate::config::parse(data)?;
+     Ok(SbrConfig {
+@@ -132,6 +134,80 @@ pub fn fil_payload_is_sbr(payload: &[u8]) -> bool {
+     ext == EXT_SBR_DATA || ext == EXT_SBR_DATA_CRC
+ }
+ 
++/// The SBR and PS stage alone, for one channel element of an AAC-LC decoder
++/// that brings its own core.
++pub struct HighBand {
++    state: Box<dec::SbrChannelState>,
++    shape: dec::Shape,
++}
++
++/// What a [`HighBand`] is for.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Channels {
++    /// One channel that stays one.
++    Single,
++    /// One channel that is put out as two, as its payload may carry PS.
++    Parametric,
++    /// Two channels.
++    Pair,
++}
++
++impl HighBand {
++    /// For a core of 1024 samples per frame at `core_rate`. `out_rate` is what the
++    /// configuration signals, twice as much if it is silent.
++    #[must_use]
++    pub fn new(channels: Channels, core_rate: u32, out_rate: u32) -> Self {
++        let ty = if channels == Channels::Pair {
++            TYPE_CPE
++        } else {
++            TYPE_SCE
++        };
++        Self {
++            state: Box::new(dec::SbrChannelState::new(ty)),
++            shape: dec::Shape {
++                ty,
++                n: 1024,
++                core_rate,
++                ext_rate: out_rate,
++                ps_on: channels == Channels::Parametric,
++            },
++        }
++    }
++
++    /// Samples per channel that come out of a frame: 1024 or 2048.
++    #[must_use]
++    pub fn frame_len(&self) -> usize {
++        if self.shape.ext_rate > self.shape.core_rate {
++            2 * self.shape.n
++        } else {
++            self.shape.n
++        }
++    }
++
++    /// Replaces the core output at the front of `left`, and for a pair of `right`,
++    /// with [`frame_len`](Self::frame_len) samples each. For
++    /// [`Channels::Parametric`] `right` is only written, and for
++    /// [`Channels::Single`] it may be empty.
++    /// `fill` is the payload of the fill element behind the channel element, if
++    /// there was one with SBR data (see [`fil_payload_is_sbr`]).
++    ///
++    /// # Panics
++    ///
++    /// If `left` or `right` has no room for what comes out.
++    pub fn process(&mut self, fill: Option<&[u8]>, left: &mut [f32], right: &mut [f32]) {
++        let payload = fill.filter(|fill| fil_payload_is_sbr(fill)).map(|fill| {
++            let mut r = BitReader::new(fill);
++            r.set_position(4);
++            dec::Payload {
++                r,
++                end: 8 * fill.len(),
++                crc: u32::from(fill[0] >> 4) == EXT_SBR_DATA_CRC,
++            }
++        });
++        dec::reconstruct(&mut self.state, payload, &self.shape, [left, right]);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/src/sbr/ps.rs b/src/sbr/ps.rs
+index 3b26b17..b48c882 100644
+--- a/src/sbr/ps.rs
++++ b/src/sbr/ps.rs
+@@ -449,62 +449,62 @@ fn tables() -> &'static PsTables {
+             }
+         }
+         let iid_par_dequant: [f32; 46] = [
+-            0.05623413251903,
+-            0.12589254117942,
+-            0.19952623149689,
+-            0.31622776601684,
+-            0.44668359215096,
+-            0.63095734448019,
+-            0.79432823472428,
++            0.056_234_132,
++            0.125_892_53,
++            0.199_526_24,
++            0.316_227_76,
++            0.446_683_6,
++            0.630_957_37,
++            0.794_328_2,
+             1.0,
+-            1.25892541179417,
+-            1.58489319246111,
+-            2.23872113856834,
+-            3.16227766016838,
+-            5.01187233627272,
+-            7.94328234724282,
+-            17.7827941003892,
+-            0.00316227766017,
+-            0.00562341325190,
++            1.258_925_4,
++            1.584_893_2,
++            2.238_721_1,
++            3.162_277_7,
++            5.011_872_3,
++            7.943_282,
++            17.782_795,
++            0.003_162_277_6,
++            0.005_623_413_2,
+             0.01,
+-            0.01778279410039,
+-            0.03162277660168,
+-            0.05623413251903,
+-            0.07943282347243,
+-            0.11220184543020,
+-            0.15848931924611,
+-            0.22387211385683,
+-            0.31622776601684,
+-            0.39810717055350,
+-            0.50118723362727,
+-            0.63095734448019,
+-            0.79432823472428,
++            0.017_782_794,
++            0.031_622_775,
++            0.056_234_132,
++            0.079_432_82,
++            0.112_201_85,
++            0.158_489_32,
++            0.223_872_11,
++            0.316_227_76,
++            0.398_107_17,
++            0.501_187_2,
++            0.630_957_37,
++            0.794_328_2,
+             1.0,
+-            1.25892541179417,
+-            1.58489319246111,
+-            1.99526231496888,
+-            2.51188643150958,
+-            3.16227766016838,
+-            4.46683592150963,
+-            6.30957344480193,
+-            8.91250938133745,
+-            12.5892541179417,
+-            17.7827941003892,
+-            31.6227766016838,
+-            56.2341325190349,
++            1.258_925_4,
++            1.584_893_2,
++            1.995_262_3,
++            2.511_886_4,
++            3.162_277_7,
++            4.466_836,
++            6.309_573_7,
++            8.912_509,
++            12.589_254,
++            17.782_795,
++            31.622_776,
++            56.234_13,
+             100.0,
+-            177.827941003892,
+-            316.227766016837,
++            177.827_94,
++            316.227_75,
+         ];
+         let icc_invq: [f32; 8] = [1.0, 0.937, 0.84118, 0.60092, 0.36764, 0.0, -0.589, -1.0];
+         let acos_icc_invq: [f32; 8] = [
+             0.0,
+             0.35685527,
+             0.57133466,
+-            0.92614472,
++            0.926_144_7,
+             1.1943263,
+             std::f32::consts::FRAC_PI_2,
+-            2.2006171,
++            2.200_617,
+             std::f32::consts::PI,
+         ];
+         let mut ha = vec![[[0f32; 4]; 8]; 46];
+@@ -580,48 +580,48 @@ fn tables() -> &'static PsTables {
+             hb,
+             f20_0_8: filters_from_proto(
+                 &[
+-                    0.00746082949812,
+-                    0.02270420949825,
+-                    0.04546865930473,
+-                    0.07266113929591,
+-                    0.09885108575264,
+-                    0.11793710567217,
++                    0.007_460_829_3,
++                    0.022_704_21,
++                    0.045_468_66,
++                    0.072_661_14,
++                    0.098_851_085,
++                    0.117_937_1,
+                     0.125,
+                 ],
+                 8,
+             ),
+             f34_0_12: filters_from_proto(
+                 &[
+-                    0.04081179924692,
+-                    0.03812810994926,
+-                    0.05144908135699,
+-                    0.06399831151592,
+-                    0.07428313801106,
+-                    0.08100347892914,
+-                    0.08333333333333,
++                    0.040_811_8,
++                    0.038_128_11,
++                    0.051_449_083,
++                    0.063_998_31,
++                    0.074_283_14,
++                    0.081_003_48,
++                    0.083_333_336,
+                 ],
+                 12,
+             ),
+             f34_1_8: filters_from_proto(
+                 &[
+-                    0.01565675600122,
+-                    0.03752716391991,
+-                    0.05417891378782,
+-                    0.08417044116767,
+-                    0.10307344158036,
+-                    0.12222452249753,
++                    0.015_656_756,
++                    0.037_527_163,
++                    0.054_178_912,
++                    0.084_170_44,
++                    0.103_073_44,
++                    0.122_224_525,
+                     0.125,
+                 ],
+                 8,
+             ),
+             f34_2_4: filters_from_proto(
+                 &[
+-                    -0.05908211155639,
+-                    -0.04871498374946,
++                    -0.059_082_113,
++                    -0.048_714_984,
+                     0.0,
+-                    0.07778723915851,
+-                    0.16486303567403,
+-                    0.23279856662996,
++                    0.077_787_24,
++                    0.164_863_04,
++                    0.232_798_56,
+                     0.25,
+                 ],
+                 4,
+@@ -635,11 +635,11 @@ fn tables() -> &'static PsTables {
+ /// Real 2-band split filter (center tap 0.5, odd taps only).
+ const G1_Q2: [f32; 7] = [
+     0.0,
+-    0.01899487526049,
++    0.018_994_875,
+     0.0,
+-    -0.07293139167538,
++    -0.072_931_394,
+     0.0,
+-    0.30596630545168,
++    0.305_966_32,
+     0.5,
+ ];
+ 
+@@ -1119,8 +1119,8 @@ fn hybrid_synthesis(out: &mut [[Cpx; 64]], inp: &[[Cpx; 32]], is34: bool, len: u
+             }
+         } else {
+             let mut s = inp[0][n];
+-            for i in 1..6 {
+-                s = add(s, inp[i][n]);
++            for row in &inp[1..6] {
++                s = add(s, row[n]);
+             }
+             o[0] = s;
+             o[1] = add(inp[6][n], inp[7][n]);
+@@ -1141,7 +1141,7 @@ impl PsState {
+         const TRANSIENT_IMPACT: f32 = 1.5;
+         const A_SMOOTH: f32 = 0.25;
+         const PEAK_DECAY: f32 = 0.765_928_3;
+-        const AP_A: [f32; 3] = [0.651_439_04, 0.564_718_1, 0.489_541_66];
++        const AP_A: [f32; 3] = [0.651_439, 0.564_718_1, 0.489_541_66];
+         let t = tables();
+         let len = self.slots;
+         let i34 = usize::from(is34);
+diff --git a/src/sbr/qmf.rs b/src/sbr/qmf.rs
+index 187c54b..ade9417 100644
+--- a/src/sbr/qmf.rs
++++ b/src/sbr/qmf.rs
+@@ -684,7 +684,7 @@ mod tests {
+         let total = 10 * vlen;
+         for (l, slot) in xs.iter().enumerate().take(2 * nts) {
+             v.copy_within(0..total - vlen, vlen);
+-            for n in 0..vlen {
++            for (n, v) in v.iter_mut().enumerate().take(vlen) {
+                 let mut acc = 0f64;
+                 for (k, x) in slot.iter().enumerate().take(bands) {
+                     let a = if ds {
+@@ -694,7 +694,7 @@ mod tests {
+                     };
+                     acc += (f64::from(x[0]) * a.cos() - f64::from(x[1]) * a.sin()) / 64.0;
+                 }
+-                v[n] = acc;
++                *v = acc;
+             }
+             let step = if ds { 2 } else { 1 };
+             for (j, o) in out[l * bands..(l + 1) * bands].iter_mut().enumerate() {

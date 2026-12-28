@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index e3bf0c2..b57ef01 100644
+index e3bf0c2..2e24fe8 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -13,7 +13,7 @@
@@ -368,6 +368,13 @@ index e3bf0c2..b57ef01 100644
  features = [
      "aac",
      "isomp4",
+@@ -374,3 +349,6 @@ features = [
+     "rt-multi-thread",
+     "test-util",
+ ]
++
++[target.'cfg(target_os = "linux")'.dependencies.libc]
++version = "0.2"
 diff --git b/LICENSE.md b/LICENSE.md
 new file mode 100644
 index 0000000..a64d792
@@ -1509,7 +1516,7 @@ index 54e4515..5fdc4ee 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..dfe9951 100644
+index 4efcd71..85b2dee 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -1,7 +1,7 @@
@@ -1778,7 +1785,17 @@ index 4efcd71..dfe9951 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -750,6 +860,312 @@ mod test {
+@@ -627,6 +737,9 @@ impl Live {
+     /// Spawn a new sync thread to manage `Mixer`s.
+     fn spawn(mut self) {
+         std::thread::spawn(move || {
++            if let Err(error) = super::slice::shorten() {
++                tracing::debug!("packets may leave a little later under load: {error}");
++            }
+             self.run();
+         });
+     }
+@@ -750,6 +863,312 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  
@@ -2092,10 +2109,18 @@ index 4efcd71..dfe9951 100644
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
 diff --git a/src/driver/scheduler/mod.rs b/src/driver/scheduler/mod.rs
-index 792922e..55f02d7 100644
+index 792922e..0e5345d 100644
 --- a/src/driver/scheduler/mod.rs
 +++ b/src/driver/scheduler/mod.rs
-@@ -104,6 +104,13 @@ impl Scheduler {
+@@ -13,6 +13,7 @@ use crate::{constants::TIMESTEP_LENGTH, Config as DriverConfig};
+ mod config;
+ mod idle;
+ mod live;
++mod slice;
+ mod stats;
+ mod task;
+ 
+@@ -104,6 +105,13 @@ impl Scheduler {
          self.inner.stats.worker_threads()
      }
  
@@ -2109,6 +2134,93 @@ index 792922e..55f02d7 100644
      /// Request a list of handles to statistics for currently live workers.
      pub async fn worker_thread_stats(&self) -> Result<Vec<Arc<LiveStatBlock>>, Error> {
          let (tx, rx) = flume::bounded(1);
+diff --git b/src/driver/scheduler/slice.rs b/src/driver/scheduler/slice.rs
+new file mode 100644
+index 0000000..fe52d0c
+--- /dev/null
++++ b/src/driver/scheduler/slice.rs
+@@ -0,0 +1,81 @@
++//! How long the sending threads run before others get their turn.
++
++/// Asks for turns of 0.1 ms, the shortest there are, for the calling thread.
++///
++/// A sender wakes every 20 ms to send for well under a millisecond. Which thread
++/// runs next is decided by when its turn would be over, so one that asks for
++/// short turns runs soon after it wakes, even while others want the processor.
++/// It gets no more time than before: its share and its priority stay the same.
++///
++/// Linux has this since 6.12. Older versions take the request and do nothing
++/// with it.
++#[cfg(target_os = "linux")]
++pub(super) fn shorten() -> std::io::Result<()> {
++    /// `struct sched_attr` as it first was, which every version understands.
++    #[derive(Default)]
++    #[repr(C)]
++    struct Attributes {
++        size: u32,
++        policy: u32,
++        flags: u64,
++        nice: i32,
++        priority: u32,
++        runtime: u64,
++        deadline: u64,
++        period: u64,
++    }
++    const SIZE: u32 = size_of::<Attributes>() as u32;
++    const SHORTEST_NS: u64 = 100_000;
++
++    let checked = |result: libc::c_long| match result {
++        -1 => Err(std::io::Error::last_os_error()),
++        _ => Ok(()),
++    };
++    let mut now = Attributes::default();
++    // SAFETY: the kernel writes at most `SIZE` bytes, which `now` has. Thread 0
++    // is the calling one.
++    checked(unsafe { libc::syscall(libc::SYS_sched_getattr, 0, &raw mut now, SIZE, 0) })?;
++    // With a realtime policy it has the processor at once already.
++    if now.policy != libc::SCHED_OTHER as u32 {
++        return Ok(());
++    }
++    now.size = SIZE;
++    now.runtime = SHORTEST_NS;
++    // SAFETY: the kernel only reads `now`, which is as long as it says.
++    checked(unsafe { libc::syscall(libc::SYS_sched_setattr, 0, &raw const now, 0) })
++}
++
++#[cfg(not(target_os = "linux"))]
++pub(super) fn shorten() -> std::io::Result<()> {
++    Ok(())
++}
++
++#[cfg(all(test, target_os = "linux"))]
++mod tests {
++    use super::*;
++
++    /// The nice value and the turn of the calling thread.
++    fn schedule() -> (i32, u64) {
++        let mut raw = [0_u64; 6];
++        // SAFETY: the kernel writes at most the 48 bytes of `raw`.
++        let done = unsafe { libc::syscall(libc::SYS_sched_getattr, 0, raw.as_mut_ptr(), 48, 0) };
++        assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
++        (raw[2] as u32 as i32, raw[3])
++    }
++
++    #[test]
++    fn the_priority_stays_and_the_turn_is_short() {
++        // On a thread of its own: it would stay with that of another test.
++        std::thread::spawn(|| {
++            // SAFETY: this only lowers the priority of the calling thread.
++            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 5) };
++            shorten().expect("a thread may change its own turns");
++            let (nice, turn) = schedule();
++            assert_eq!(nice, 5);
++            // Versions that do not know it say 0.
++            assert!(turn == 100_000 || turn == 0, "{turn}");
++        })
++        .join()
++        .expect("nothing above failed");
++    }
++}
 diff --git a/src/driver/scheduler/stats.rs b/src/driver/scheduler/stats.rs
 index fdcf949..18917af 100644
 --- a/src/driver/scheduler/stats.rs

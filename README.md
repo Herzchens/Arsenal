@@ -254,6 +254,11 @@ Scheduling: an overloaded worker sends the packets of the current tick before it
 gives a mixer away. It did so in between, and each packet then went out under
 the header of another mixer, or not at all.
 
+Pacing: on Linux 6.12 and newer, the threads that send ask for turns of 0.1 ms, so
+they run soon after they wake while others want the processor. With 100 calls
+on two processors that also encoded, 99 of 100 packets left within 0.2 ms of their
+20 ms instead of 1.2.
+
 Passthrough: the mixer interleaves the samples of a tick only when there are
 any. It copied its empty buffer for every frame of every call.
 

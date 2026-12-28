@@ -1,15 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/davey",
+    "crates/discortp",
     "crates/hax-lib-macros",
     "crates/serde-aux",
-    "crates/davey",
     "crates/serenity",
     "crates/songbird",
-    "crates/discortp",
     "crates/symphonia-bundle-flac",
     "crates/symphonia-bundle-mp3",
     "crates/symphonia-codec-aac",
+    "crates/symphonia-codec-alac",
     "crates/symphonia-core",
     "crates/symphonia-format-isomp4",
     "crates/symphonia-format-mkv",
@@ -17,24 +18,25 @@ members = [
 exclude = ["mirror"]
 
 [patch.crates-io]
-hax-lib-macros = { path = "crates/hax-lib-macros" }
-serde-aux = { path = "crates/serde-aux" }
 davey = { path = "crates/davey" }
-serenity = { path = "crates/serenity" }
-songbird = { path = "crates/songbird" }
-reqwest = { path = "crates/reqwest" }
 discortp = { path = "crates/discortp" }
+hax-lib-macros = { path = "crates/hax-lib-macros" }
 libopus_sys = { path = "crates/libopus_sys" }
 opus2 = { path = "crates/opus2" }
+reqwest = { path = "crates/reqwest" }
+serde-aux = { path = "crates/serde-aux" }
+serenity = { path = "crates/serenity" }
 serenity-voice-model = { path = "crates/serenity-voice-model" }
+songbird = { path = "crates/songbird" }
 symphonia-bundle-flac = { path = "crates/symphonia-bundle-flac" }
 symphonia-bundle-mp3 = { path = "crates/symphonia-bundle-mp3" }
 symphonia-codec-aac = { path = "crates/symphonia-codec-aac" }
+symphonia-codec-alac = { path = "crates/symphonia-codec-alac" }
 symphonia-core = { path = "crates/symphonia-core" }
 symphonia-format-isomp4 = { path = "crates/symphonia-format-isomp4" }
 symphonia-format-mkv = { path = "crates/symphonia-format-mkv" }
-tungstenite = { path = "crates/tungstenite" }
 tokio-tungstenite = { path = "crates/tokio-tungstenite" }
+tungstenite = { path = "crates/tungstenite" }
 
 # It asserts that whatever it reads is complete, which is not for a caller to
 # know: a release build answers with an error.

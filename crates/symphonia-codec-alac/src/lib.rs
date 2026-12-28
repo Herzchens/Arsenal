@@ -197,70 +197,65 @@ impl ElementChannel {
             out[i] = clip_msbs(out[i].wrapping_add(out[i - 1]), num_clip_bits);
         }
 
-        // Do the prediction.
-        //
-        // TODO: Orders for 4 and 8 are special-cased in the reference decoder. Consider using
-        // optimized versions for those cases like the FLAC decoder does.
-        for i in 1 + order..out.len() {
-            // Value of the output sample before prediction (the residual or difference).
-            let mut res = out[i];
-
-            // Value of the sample preceeding the first past sample.
-            let past0 = out[i - order - 1];
-
-            // Run the FIR filter.
-            let sum = self.lpc_coeffs[..order]
-                .iter()
-                .rev()
-                .zip(&out[i - order..i])
-                .map(|(&coeff, &s)| coeff.wrapping_mul(s - past0))
-                .fold(0i32, |sum, s| sum.wrapping_add(s));
-
-            // Rewrite `1 << (self.shift - 1)` as `(1 << self.shift) >> 1` to prevent overflowing
-            // when shift is 0.
-            let val = (sum.wrapping_add((1 << self.shift) >> 1)) >> self.shift;
-            out[i] = clip_msbs(out[i].wrapping_add(past0).wrapping_add(val), num_clip_bits);
-
-            // Adjust the coefficients if the initial value of the residual was not 0.
-            if res != 0 {
-                let iter =
-                    self.lpc_coeffs[..order].iter_mut().rev().zip(&out[i - order..i]).enumerate();
-
-                // Note the subtle change in operations and signs for the following two cases.
-                if res > 0 {
-                    // Positive residual case.
-                    for (j, (coeff, &sample)) in iter {
-                        let val = past0 - sample;
-                        let sign = val.signum();
-
-                        *coeff -= sign;
-
-                        res -= (1 + j as i32) * ((sign * val) >> self.shift);
-
-                        if res <= 0 {
-                            break;
-                        }
-                    }
-                }
-                else {
-                    // Negative residual case.
-                    for (j, (coeff, &sample)) in iter {
-                        let val = past0 - sample;
-                        let sign = val.signum();
-
-                        *coeff += sign;
-
-                        res -= (1 + j as i32) * ((-sign * val) >> self.shift);
-
-                        if res >= 0 {
-                            break;
-                        }
-                    }
-                }
+        // Do the prediction. Encoders use few orders, and one that is known when the predictor is
+        // compiled makes it a lot faster.
+        match order {
+            4 => self.predict_by::<4>(out, num_clip_bits),
+            5 => self.predict_by::<5>(out, num_clip_bits),
+            6 => self.predict_by::<6>(out, num_clip_bits),
+            8 => self.predict_by::<8>(out, num_clip_bits),
+            _ => {
+                let mut coeffs = self.lpc_coeffs;
+                coeffs[..order].reverse();
+                lpc_predict(&mut coeffs[..order], self.shift, out, num_clip_bits);
             }
         }
 
         Ok(())
+    }
+
+    fn predict_by<const N: usize>(&self, out: &mut [i32], num_clip_bits: u32) {
+        let mut coeffs: [i32; N] = std::array::from_fn(|i| self.lpc_coeffs[N - 1 - i]);
+        lpc_predict(&mut coeffs, self.shift, out, num_clip_bits);
+    }
+}
+
+/// Predicts all samples after the warm-up samples, and adapts the coefficients meanwhile. The
+/// coefficient of the oldest sample comes first.
+#[inline(always)]
+fn lpc_predict(coeffs: &mut [i32], shift: u32, out: &mut [i32], num_clip_bits: u32) {
+    let order = coeffs.len();
+    // Rewrite `1 << (shift - 1)` as `(1 << shift) >> 1` to prevent overflowing when shift is 0.
+    let half = (1 << shift) >> 1;
+
+    for i in 1 + order..out.len() {
+        // The sample preceeding the first past sample, the past samples, and the residual.
+        let Some((&mut [past0, ref past @ ..], [sample, ..])) =
+            out[i - order - 1..].split_at_mut_checked(1 + order)
+        else {
+            return;
+        };
+        let mut res = *sample;
+
+        // Run the FIR filter.
+        let sum = coeffs
+            .iter()
+            .zip(past)
+            .fold(0i32, |sum, (&coeff, &s)| sum.wrapping_add(coeff.wrapping_mul(s - past0)));
+
+        let val = sum.wrapping_add(half) >> shift;
+        *sample = clip_msbs(res.wrapping_add(past0).wrapping_add(val), num_clip_bits);
+
+        // Adjust the coefficients until the residual is used up.
+        let towards = res.signum();
+        for (j, (coeff, &s)) in (1..).zip(coeffs.iter_mut().zip(past)) {
+            if res.signum() != towards || res == 0 {
+                break;
+            }
+            let val = past0 - s;
+            *coeff -= towards * val.signum();
+            res -= j * ((towards * val.abs()) >> shift);
+        }
     }
 }
 
@@ -667,5 +662,76 @@ fn decorrelate_mid_side(out0: &mut [i32], out1: &mut [i32], weight: i32, shift: 
     for (s0, s1) in out0.iter_mut().zip(out1.iter_mut()) {
         *s0 = *s0 + *s1 - ((*s1 * weight) >> shift);
         *s1 = *s0 - *s1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The predictor as the reference decoder describes it.
+    fn reference(newest_first: &[i32], shift: u32, out: &mut [i32], num_clip_bits: u32) {
+        let mut coeffs = newest_first.to_vec();
+        let order = coeffs.len();
+        for i in 1 + order..out.len() {
+            let mut res = out[i];
+            let past0 = out[i - order - 1];
+            let mut sum = (1 << shift) >> 1;
+            for (j, &coeff) in coeffs.iter().enumerate() {
+                sum += coeff * (out[i - 1 - j] - past0);
+            }
+            out[i] = clip_msbs(res + past0 + (sum >> shift), num_clip_bits);
+            for j in (0..order).rev() {
+                let val = past0 - out[i - 1 - j];
+                let weight = (order - j) as i32;
+                if res > 0 {
+                    coeffs[j] -= val.signum();
+                    res -= weight * (val.abs() >> shift);
+                    if res <= 0 {
+                        break;
+                    }
+                }
+                else if res < 0 {
+                    coeffs[j] += val.signum();
+                    res -= weight * (-val.abs() >> shift);
+                    if res >= 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_order_predicts_like_the_reference() {
+        let mut seed = 1u32;
+        let mut random = |below: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as i32 % below - below / 2
+        };
+        for order in 1..=30 {
+            let mut coeffs = [0; 32];
+            coeffs[..order].fill_with(|| random(200));
+            let residuals: Vec<i32> = (0..500).map(|i| random(60) * (i % 7 - 3)).collect();
+            let mut channel = ElementChannel {
+                bps: 16,
+                kb: 0,
+                mb: 0,
+                mode: 0,
+                shift: 9,
+                pb_factor: 0,
+                lpc_order: order as u32,
+                lpc_coeffs: coeffs,
+            };
+            let mut expected = residuals.clone();
+            for i in 1..=order {
+                expected[i] = clip_msbs(expected[i] + expected[i - 1], 16);
+            }
+            reference(&coeffs[..order], 9, &mut expected, 16);
+
+            let mut actual = residuals;
+            channel.predict(&mut actual).expect("the mode is valid");
+            assert!(actual == expected, "order {order}");
+        }
     }
 }

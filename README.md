@@ -35,6 +35,7 @@ See [below](#the-mirror).
 | symphonia-format-isomp4 0.6.1+1 | symphonia-format-isomp4 0.6.1 | MPL-2.0 |
 | symphonia-bundle-mp3 0.6.1+1 | symphonia-bundle-mp3 0.6.1 | MPL-2.0 |
 | symphonia-codec-aac 0.6.1+1 | symphonia-codec-aac 0.6.1 | MPL-2.0 |
+| symphonia-codec-alac 0.6.1+1 | symphonia-codec-alac 0.6.1 | MPL-2.0 |
 | symphonia-core 0.6.1+1 | symphonia-core 0.6.1 | MPL-2.0 |
 | symphonia-format-mkv 0.6.1+1 | symphonia-format-mkv 0.6.1 | MPL-2.0 |
 | serenity-voice-model 0.3.0 | serenity-voice-model 0.3.0 | ISC |
@@ -419,6 +420,13 @@ MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
 - The windows are made once, and what the synthesis works with once per thread.
   Each decoder had its own, which was more than half of its memory and most of
   the time it took to make one. What is decoded is the same to the last bit.
+
+## symphonia-codec-alac 0.6.1+1
+
+MPL-2.0. [Upstream](https://github.com/pdeljanov/Symphonia).
+
+- The predictor is compiled for each of the orders that encoders use (4, 5, 6
+  and 8). A second of music takes a fifth less time to decode.
 
 ## symphonia-core 0.6.1+1
 

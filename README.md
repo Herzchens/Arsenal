@@ -209,6 +209,11 @@ longer name the hasher, `typemap_rev` 0.4 and `serenity-voice-model` 0.3.
 Also: unused imports, deprecated calls and clippy findings fixed. `examples/` is
 omitted.
 
+Start:
+
+- `ClientBuilder::signed_in` takes the gateway and the bot's own user from a
+  program that has asked for them, instead of asking again.
+
 ## songbird 0.7.0
 
 ISC. [Upstream](https://github.com/serenity-rs/songbird).

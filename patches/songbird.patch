@@ -1061,6 +1061,45 @@ index 5ceee0f..9426269 100644
          }
      }
  }
+diff --git a/src/driver/scheduler/config.rs b/src/driver/scheduler/config.rs
+index 3276258..0463316 100644
+--- a/src/driver/scheduler/config.rs
++++ b/src/driver/scheduler/config.rs
+@@ -34,6 +34,18 @@ impl Default for Config {
+ pub enum Mode {
+     /// Allows at most `n` tasks to run per thread.
+     MaxPerThread(NonZeroUsize),
++    /// Allows `least` tasks per thread whatever they cost, and up to `most`
++    /// while all of them together take little of a step.
++    ///
++    /// Tasks that only pass packets on are so cheap that waking a thread costs
++    /// more than what it does then. Those that encode stay on more threads. If
++    /// the tasks of a thread become too expensive, it gives some of them back.
++    ByCost {
++        /// Tasks that every thread takes.
++        least: NonZeroUsize,
++        /// Tasks that no thread exceeds.
++        most: NonZeroUsize,
++    },
+ }
+ 
+ impl Mode {
+@@ -42,6 +54,7 @@ impl Mode {
+     pub(crate) fn prealloc_size(&self) -> usize {
+         match self {
+             Self::MaxPerThread(n) => n.get(),
++            Self::ByCost { least, .. } => least.get(),
+         }
+     }
+ 
+@@ -53,6 +66,7 @@ impl Mode {
+     pub(crate) fn task_limit(&self) -> Option<usize> {
+         match self {
+             Self::MaxPerThread(n) => Some(n.get()),
++            Self::ByCost { most, .. } => Some(most.get()),
+         }
+     }
+ }
 diff --git a/src/driver/scheduler/idle.rs b/src/driver/scheduler/idle.rs
 index 54e4515..5fdc4ee 100644
 --- a/src/driver/scheduler/idle.rs
@@ -1516,7 +1555,7 @@ index 54e4515..5fdc4ee 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..168d0ed 100644
+index 4efcd71..b9ff1fe 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -1,7 +1,7 @@
@@ -1528,7 +1567,7 @@ index 4efcd71..168d0ed 100644
  use tokio::time::Instant as TokInstant;
  
  use crate::{
-@@ -114,6 +114,10 @@ impl Worker {
+@@ -114,6 +114,20 @@ impl Worker {
  
  const PACKETS_PER_BLOCK: usize = 16;
  const MEMORY_CULL_TIMER: Duration = Duration::from_secs(10);
@@ -1536,10 +1575,20 @@ index 4efcd71..168d0ed 100644
 +/// wakes late. Mixing is given several times what it cost lately on top, so a
 +/// thread with much to do starts right after the last packet.
 +const MIX_MARGIN: Duration = Duration::from_millis(2);
++
++/// A thread that runs so much later than it asked to shares its processor with
++/// others that keep it busy. Whoever wakes twice for a packet waits twice then,
++/// so for a while the packet is mixed right after the last one, and the thread
++/// only wakes to send it. Commands are heard up to a step later meanwhile.
++const CROWDED: Duration = Duration::from_millis(2);
++const CROWDED_FOR: Duration = Duration::from_secs(5);
++/// Steps in a row that have to be too expensive before a thread gives up a call:
++/// one second.
++const EXPENSIVE_STEPS: u32 = 50;
  
  /// A synchronous thread responsible for mixing, encoding, encrypting, and
  /// sending the audio output of many `Mixer`s.
-@@ -130,6 +134,10 @@ pub struct Live {
+@@ -130,6 +144,19 @@ pub struct Live {
  
      deadline: Instant,
      start_of_work: Option<Instant>,
@@ -1547,19 +1596,35 @@ index 4efcd71..168d0ed 100644
 +    mix_cost: Duration,
 +    /// Why the last step was late, if it was.
 +    late: Option<Late>,
++    crowded_until: Option<Instant>,
++    crowded_for: Duration,
++    /// The processor time of this thread at the last step.
++    #[cfg(target_os = "linux")]
++    thread_time: Option<Duration>,
++    #[cfg(target_os = "linux")]
++    turns: super::slice::Turns,
++    /// Steps in a row that cost too much for [`Mode::ByCost`].
++    expensive_steps: u32,
  
      id: WorkerId,
      config: Config,
-@@ -170,6 +178,8 @@ impl Live {
+@@ -170,6 +197,15 @@ impl Live {
  
              deadline: Instant::now(),
              start_of_work: None,
 +            mix_cost: Duration::ZERO,
 +            late: None,
++            crowded_until: None,
++            crowded_for: CROWDED_FOR,
++            #[cfg(target_os = "linux")]
++            thread_time: None,
++            #[cfg(target_os = "linux")]
++            turns: super::slice::Turns::default(),
++            expensive_steps: 0,
  
              id,
              config,
-@@ -184,13 +194,48 @@ impl Live {
+@@ -184,13 +220,48 @@ impl Live {
  
      #[inline]
      fn run(&mut self) {
@@ -1609,7 +1674,7 @@ index 4efcd71..168d0ed 100644
          // Check for new tasks.
          if self.handle_scheduler_msgs().is_err() {
              return false;
-@@ -203,7 +248,8 @@ impl Live {
+@@ -203,7 +274,8 @@ impl Live {
          self.demote_and_remove_mixers();
  
          // Take a clock measure before and after each packet.
@@ -1619,7 +1684,7 @@ index 4efcd71..168d0ed 100644
          let mut worst_task = (0, Duration::default());
  
          for (i, (packet_len, mixer)) in self
-@@ -230,17 +276,11 @@ impl Live {
+@@ -230,17 +302,13 @@ impl Live {
          }
  
          let end_of_work = pre_pkt_time;
@@ -1627,7 +1692,10 @@ index 4efcd71..168d0ed 100644
  
 -        if let Some(start_of_work) = self.start_of_work {
 -            let ns_cost = self.stats.store_compute_cost(end_of_work - start_of_work);
--
++        let overloaded = self.start_of_work.is_some_and(|start_of_work| {
++            self.stats.store_compute_cost(end_of_work - start_of_work) >= RESCHEDULE_THRESHOLD
++        });
+ 
 -            if self.config.move_expensive_tasks
 -                && ns_cost >= RESCHEDULE_THRESHOLD
 -                && self.ids.len() > 1
@@ -1635,13 +1703,11 @@ index 4efcd71..168d0ed 100644
 -                self.offload_mixer(worst_task.0, worst_task.1);
 -            }
 -        }
-+        let overloaded = self.start_of_work.is_some_and(|start_of_work| {
-+            self.stats.store_compute_cost(end_of_work - start_of_work) >= RESCHEDULE_THRESHOLD
-+        });
++        let too_expensive = self.count_step(end_of_work);
  
          self.timed_remove_excess_blocks(end_of_work);
  
-@@ -269,16 +309,26 @@ impl Live {
+@@ -269,16 +337,71 @@ impl Live {
              advance_rtp_counters(packet);
          }
  
@@ -1652,19 +1718,64 @@ index 4efcd71..168d0ed 100644
 -            rebuild_if_err(mixer, res, &mut self.to_cull, i);
 +        // Only now: a mixer takes the last one's place and its packet header,
 +        // but not its packet, so both must have been sent.
-+        if overloaded && self.config.move_expensive_tasks && self.ids.len() > 1 {
++        if (overloaded && self.config.move_expensive_tasks && self.ids.len() > 1) || too_expensive {
 +            self.offload_mixer(worst_task.0, worst_task.1);
          }
  
          true
      }
  
++    /// Tells the scheduler what this step cost. Returns whether one of the calls
++    /// has to go because all of them together have cost too much for a while.
++    fn count_step(&mut self, end_of_work: Instant) -> bool {
++        let passed = self.start_of_work.map(|start| end_of_work - start);
++        let cost = passed.unwrap_or_default();
++        #[cfg(target_os = "linux")]
++        let cost = self.own_cost().unwrap_or(cost);
++        let Mode::ByCost { least, .. } = self.config.strategy else {
++            return false;
++        };
++        self.stats.store_step(cost, self.tasks.len());
++        let expensive = cost > 2 * CHEAP && self.tasks.len() > least.get();
++        self.expensive_steps = if expensive { self.expensive_steps + 1 } else { 0 };
++        self.expensive_steps >= EXPENSIVE_STEPS
++    }
++
++    /// What the last step cost, without what others took of the processor.
++    #[cfg(target_os = "linux")]
++    fn own_cost(&mut self) -> Option<Duration> {
++        let now = super::slice::thread_time().ok();
++        let before = std::mem::replace(&mut self.thread_time, now);
++        let cost = now?.saturating_sub(before?);
++        self.turns.fit(cost);
++        Some(cost)
++    }
++
++    /// The thread ran `delay` later than it asked to.
++    #[inline]
++    fn ran_late(&mut self, delay: Duration) {
++        if delay >= CROWDED {
++            self.crowded_until = Some(Instant::now() + self.crowded_for);
++        }
++    }
++
 +    /// Waits until the step is due, and counts it if that was missed.
 +    #[inline]
 +    fn sleep_until_deadline(&mut self) {
 +        let ready = Instant::now();
-+        std::thread::sleep(self.deadline.saturating_duration_since(ready));
-+        self.late = Late::judge(self.deadline, ready, Instant::now(), self.late);
++        while self.crowded_until.is_some() {
++            // Mixed ahead, so this is most of a step.
++            let spare = self.deadline.saturating_duration_since(Instant::now());
++            match self.rx.recv_timeout(spare) {
++                Ok((id, task)) => self.let_in_mixed(task, id),
++                // Without a scheduler the next step ends this thread.
++                Err(_) => break,
++            }
++        }
++        std::thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
++        let sending = Instant::now();
++        self.ran_late(sending.saturating_duration_since(self.deadline.max(ready)));
++        self.late = Late::judge(self.deadline, ready, sending, self.late);
 +        if let Some(cause) = self.late {
 +            self.global_stats.add_late_step(cause);
 +        }
@@ -1673,7 +1784,7 @@ index 4efcd71..168d0ed 100644
      #[cfg(test)]
      fn _march_deadline(&mut self) {
          // For testing, assume all will have same tick style.
-@@ -290,7 +340,7 @@ impl Live {
+@@ -290,7 +413,7 @@ impl Live {
  
          match mixer {
              None | Some((_, TickStyle::Timed)) => {
@@ -1682,7 +1793,7 @@ index 4efcd71..168d0ed 100644
                  self.deadline += TIMESTEP_LENGTH;
              },
              Some((m, TickStyle::UntimedWithExecLimit(rx))) => {
-@@ -315,19 +365,79 @@ impl Live {
+@@ -315,19 +438,103 @@ impl Live {
      #[inline(always)]
      #[allow(clippy::inline_always)]
      fn _march_deadline(&mut self) {
@@ -1709,6 +1820,11 @@ index 4efcd71..168d0ed 100644
 +        if cfg!(feature = "internals") {
 +            return Ok(());
 +        }
++        let crowded = |until: Instant| Instant::now() < until;
++        if self.crowded_until.is_some_and(crowded) {
++            return Ok(());
++        }
++        self.crowded_until = None;
 +        loop {
 +            let lead = self.mix_cost * 4 + MIX_MARGIN;
 +            let now = Instant::now();
@@ -1725,7 +1841,10 @@ index 4efcd71..168d0ed 100644
 +            self.start_of_work = self.start_of_work.map(|start| start + slept);
 +            match arrived {
 +                Ok((id, task)) => self.let_in(task, id),
-+                Err(RecvTimeoutError::Timeout) => return Ok(()),
++                Err(RecvTimeoutError::Timeout) => {
++                    self.ran_late(slept.saturating_sub(spare));
++                    return Ok(());
++                },
 +                Err(RecvTimeoutError::Disconnected) => return Err(()),
 +            }
 +        }
@@ -1754,6 +1873,22 @@ index 4efcd71..168d0ed 100644
 +        rebuild_if_err(mixer, sent, &mut self.to_cull, i);
 +        advance_rtp_counters(packet);
 +    }
++
++    /// Takes a call in when the packets of this step are mixed already.
++    fn let_in_mixed(&mut self, task: ParkedMixer, id: TaskId) {
++        self.let_in(task, id);
++        let i = self.tasks.len() - 1;
++        let (block, inner) = get_memory_indices(i);
++        let packet = &mut self.packets[block][inner..][..VOICE_PACKET_MAX];
++        let mixer = &mut self.tasks[i];
++        let written = mixer
++            .audio_commands_events()
++            .and_then(|()| mixer.mix_and_build_packet(packet));
++        match written {
++            Ok(len) => self.packet_lens[i] = len,
++            failed => rebuild_if_err(mixer, failed, &mut self.to_cull, i),
++        }
++    }
  
 -        #[allow(clippy::used_underscore_items)]
 -        self._march_deadline();
@@ -1767,7 +1902,7 @@ index 4efcd71..168d0ed 100644
      }
  
      #[inline]
-@@ -401,7 +511,7 @@ impl Live {
+@@ -401,7 +608,7 @@ impl Live {
          self.to_cull[idx] = true;
      }
  
@@ -1776,7 +1911,7 @@ index 4efcd71..168d0ed 100644
      /// necessary silent frames (or remove dead tasks).
      ///
      /// This must occur *after* handling per-track events to prevent erroneously
-@@ -420,7 +530,7 @@ impl Live {
+@@ -420,7 +627,7 @@ impl Live {
              assert!(i < self.to_cull.len());
  
              if self.to_cull[i]
@@ -1785,18 +1920,18 @@ index 4efcd71..168d0ed 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -627,6 +737,10 @@ impl Live {
+@@ -627,6 +834,10 @@ impl Live {
      /// Spawn a new sync thread to manage `Mixer`s.
      fn spawn(mut self) {
          std::thread::spawn(move || {
 +            #[cfg(target_os = "linux")]
-+            if let Err(error) = super::slice::shorten() {
-+                tracing::debug!("packets may leave a little later under load: {error}");
++            if let Err(error) = super::slice::go_first() {
++                tracing::debug!("the sending threads have no higher priority: {error}");
 +            }
              self.run();
          });
      }
-@@ -750,6 +864,312 @@ mod test {
+@@ -750,6 +961,389 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  
@@ -1947,7 +2082,10 @@ index 4efcd71..168d0ed 100644
 +        conn.dave_protocol_version
 +            .store(0, std::sync::atomic::Ordering::Relaxed);
 +
-+        let MockScheduler { core, tx, rx, .. } = MockScheduler::new(None);
++        let MockScheduler {
++            mut core, tx, rx, ..
++        } = MockScheduler::new(None);
++        core.crowded_for = Duration::ZERO;
 +        let worker = running(core);
 +        let parked = ParkedMixer {
 +            mixer: Box::new(mixer.0),
@@ -2007,6 +2145,69 @@ index 4efcd71..168d0ed 100644
 +        assert_eq!(next(&still_heard), SEEN, "{still_heard:?}");
 +    }
 +
++    /// Waking twice for a packet doubled what a busy machine makes it late.
++    #[tokio::test]
++    async fn a_worker_that_wakes_late_mixes_ahead_for_a_while() {
++        let (mut mixer, _track) = Mixer::test_with_float_unending(Handle::current(), false);
++        mixer.0.config = Arc::new(crate::Config::default());
++        let (mut sched, _listeners) = MockScheduler::from_mixers(None, vec![mixer]);
++        let core = &mut sched.core;
++        let mut waited = || {
++            let start = Instant::now();
++            core.deadline = start + TIMESTEP_LENGTH;
++            core.wait_to_mix().unwrap();
++            let waited = start.elapsed();
++            // This machine may be a busy one.
++            let was_late = core.crowded_until.is_some();
++            core.crowded_until = None;
++            core.ran_late(CROWDED);
++            (waited, was_late)
++        };
++        assert!(waited().0 >= TIMESTEP_LENGTH / 2);
++        let at_once = (0..ATTEMPTS).any(|_| waited().0 < TIMESTEP_LENGTH / 4);
++        assert!(at_once, "waited though the machine is busy");
++
++        // Until it is not busy any more, which shorter delays do not say.
++        core.crowded_until = Some(Instant::now());
++        core.ran_late(CROWDED / 2);
++        let start = Instant::now();
++        core.deadline = start + TIMESTEP_LENGTH;
++        core.wait_to_mix().unwrap();
++        assert!(start.elapsed() >= TIMESTEP_LENGTH / 2);
++    }
++
++    #[tokio::test]
++    async fn a_worker_gives_up_calls_that_have_become_expensive() {
++        const LEAST: usize = 2;
++        let limit = |n: usize| NonZeroUsize::new(n).unwrap();
++        let (mut sched, _listeners) = MockScheduler::from_mixers(
++            Some(Mode::ByCost {
++                least: limit(LEAST),
++                most: limit(8),
++            }),
++            (0..4)
++                .map(|_| Mixer::test_with_float_unending(Handle::current(), false).0)
++                .collect(),
++        );
++        let core = &mut sched.core;
++        core.config.move_expensive_tasks = false;
++        for _ in 0..3 {
++            core.run_once();
++        }
++        assert_eq!(core.ids.len(), 4, "cheap ones stay");
++        // Others may take most of the processor meanwhile.
++        for _ in 0..4 * EXPENSIVE_STEPS {
++            let start = Instant::now();
++            while start.elapsed() < 6 * CHEAP {
++                std::hint::spin_loop();
++            }
++            core.run_once();
++        }
++        assert_eq!(core.ids.len(), LEAST);
++        let moved = |m: &SchedulerMessage| matches!(m, SchedulerMessage::Overspill(..));
++        assert_eq!(sched.rx.try_iter().filter(moved).count(), 2);
++    }
++
 +    /// Whatever step the worker is in: the call goes on, or it is given back with
 +    /// what tells the scheduler to let it go on. Otherwise it would be silent
 +    /// until somebody asks again.
@@ -2037,10 +2238,20 @@ index 4efcd71..168d0ed 100644
 +        assert!(stayed > 0 && returned > 0, "{stayed} stayed, {returned} returned");
 +    }
 +
-+    /// A call that starts to play next to others once waited for their step:
-+    /// 10 ms on average, though nobody hears it any earlier.
 +    #[tokio::test]
 +    async fn a_call_that_starts_is_heard_at_once() {
++        starts_at_once(Duration::ZERO, None);
++    }
++
++    #[tokio::test]
++    async fn a_call_that_starts_on_a_busy_machine_is_heard_at_once() {
++        let long = Duration::from_secs(600);
++        starts_at_once(long, Some(Instant::now() + long));
++    }
++
++    /// A call that starts to play next to others once waited for their step:
++    /// 10 ms on average, though nobody hears it any earlier.
++    fn starts_at_once(crowded_for: Duration, crowded_until: Option<Instant>) {
 +        let call = |ssrc| {
 +            let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
 +            listener
@@ -2067,6 +2278,7 @@ index 4efcd71..168d0ed 100644
 +        let MockScheduler { mut core, tx, .. } = MockScheduler::new(None);
 +        // There is no other worker that could take a call from a busy one.
 +        core.config.move_expensive_tasks = false;
++        (core.crowded_for, core.crowded_until) = (crowded_for, crowded_until);
 +        let worker = running(core);
 +        let (first, parked, _first_listeners) = call(1);
 +        assert!(tx.send((TaskId::new(), parked)).is_ok());
@@ -2110,10 +2322,18 @@ index 4efcd71..168d0ed 100644
      async fn deletion_moves_pkt_header() {
          let (mut sched, _listeners) = MockScheduler::from_mixers(
 diff --git a/src/driver/scheduler/mod.rs b/src/driver/scheduler/mod.rs
-index 792922e..df59d12 100644
+index 792922e..24c6f89 100644
 --- a/src/driver/scheduler/mod.rs
 +++ b/src/driver/scheduler/mod.rs
-@@ -13,6 +13,8 @@ use crate::{constants::TIMESTEP_LENGTH, Config as DriverConfig};
+@@ -3,6 +3,7 @@ use std::{
+     fmt::Display,
+     num::NonZeroUsize,
+     sync::{Arc, OnceLock},
++    time::Duration,
+ };
+ 
+ use flume::{Receiver, RecvError, Sender};
+@@ -13,6 +14,8 @@ use crate::{constants::TIMESTEP_LENGTH, Config as DriverConfig};
  mod config;
  mod idle;
  mod live;
@@ -2122,7 +2342,18 @@ index 792922e..df59d12 100644
  mod stats;
  mod task;
  
-@@ -104,6 +106,13 @@ impl Scheduler {
+@@ -25,6 +28,10 @@ pub use task::*;
+ /// A soft maximum of 90% of the 20ms budget to account for variance in execution time.
+ const RESCHEDULE_THRESHOLD: u64 = ((TIMESTEP_LENGTH.subsec_nanos() as u64) * 9) / 10;
+ 
++/// What the tasks of a thread may cost together when [`Mode::ByCost`] adds to
++/// them: a tenth of a step. Above twice of that it gives some back.
++const CHEAP: Duration = Duration::from_millis(2);
++
+ const DEFAULT_MIXERS_PER_THREAD: NonZeroUsize = match NonZeroUsize::new(16) {
+     Some(v) => v,
+     None => unreachable!(),
+@@ -104,6 +111,13 @@ impl Scheduler {
          self.inner.stats.worker_threads()
      }
  
@@ -2138,37 +2369,84 @@ index 792922e..df59d12 100644
          let (tx, rx) = flume::bounded(1);
 diff --git b/src/driver/scheduler/slice.rs b/src/driver/scheduler/slice.rs
 new file mode 100644
-index 0000000..e217828
+index 0000000..14439c5
 --- /dev/null
 +++ b/src/driver/scheduler/slice.rs
-@@ -0,0 +1,75 @@
-+//! How long the sending threads run before others get their turn.
+@@ -0,0 +1,168 @@
++//! How long the sending threads run, and before others get their turn.
 +
-+/// Asks for turns of 0.1 ms, the shortest there are, for the calling thread.
++use std::time::Duration;
++
++/// The shortest turn there is, and the usual one on most machines.
++const SHORTEST: Duration = Duration::from_micros(100);
++const USUAL: Duration = Duration::from_micros(2_800);
++
++/// The turns of a thread, which are as long as its work at a time.
++#[derive(Default)]
++pub(super) struct Turns {
++    asked: Option<Duration>,
++    refused: bool,
++}
++
++impl Turns {
++    /// Asks for turns in which `work` is done without a break. In a shorter one
++    /// it stops halfway, and all others have their turn before it goes on.
++    pub(super) fn fit(&mut self, work: Duration) {
++        let turn = (work + work / 4).clamp(SHORTEST, USUAL);
++        // The work is never quite the same.
++        let fits = |asked: Duration| turn <= asked && turn >= asked / 2;
++        if self.refused || self.asked.is_some_and(fits) {
++            return;
++        }
++        // Some room, so that a little more does not ask again.
++        let turn = (turn + turn / 4).min(USUAL);
++        self.asked = Some(turn);
++        if let Err(error) = ask_for(turn) {
++            tracing::debug!("packets may leave a little later under load: {error}");
++            self.refused = true;
++        }
++    }
++}
++
++/// Asks for turns of this length for the calling thread.
 +///
-+/// A sender wakes every 20 ms to send for well under a millisecond. Which thread
++/// A sender wakes every 20 ms to send for a millisecond or less. Which thread
 +/// runs next is decided by when its turn would be over, so one that asks for
 +/// short turns runs soon after it wakes, even while others want the processor.
 +/// It gets no more time than before: its share and its priority stay the same.
 +///
 +/// Linux has this since 6.12. Older versions take the request and do nothing
 +/// with it.
-+pub(super) fn shorten() -> std::io::Result<()> {
-+    /// `struct sched_attr` as it first was, which every version understands.
-+    #[derive(Default)]
-+    #[repr(C)]
-+    struct Attributes {
-+        size: u32,
-+        policy: u32,
-+        flags: u64,
-+        nice: i32,
-+        priority: u32,
-+        runtime: u64,
-+        deadline: u64,
-+        period: u64,
-+    }
++fn ask_for(turn: Duration) -> std::io::Result<()> {
++    change(|now| now.runtime = turn.as_nanos() as u64)
++}
++
++/// Asks for a higher priority than the rest of the process has, which only some
++/// may have: see `RLIMIT_NICE` and `CAP_SYS_NICE`.
++///
++/// Every thread gets the same share of a busy processor, however many calls it
++/// sends for. A few threads that send for all calls would get less than many.
++pub(super) fn go_first() -> std::io::Result<()> {
++    change(|now| now.nice = (now.nice - 10).max(-20))
++}
++
++/// `struct sched_attr` as it first was, which every version understands.
++#[derive(Default)]
++#[repr(C)]
++struct Attributes {
++    size: u32,
++    policy: u32,
++    flags: u64,
++    nice: i32,
++    priority: u32,
++    runtime: u64,
++    deadline: u64,
++    period: u64,
++}
++
++/// Changes how the calling thread is scheduled.
++fn change(what: impl FnOnce(&mut Attributes)) -> std::io::Result<()> {
 +    const SIZE: u32 = size_of::<Attributes>() as u32;
-+    const SHORTEST_NS: u64 = 100_000;
 +
 +    let checked = |result: libc::c_long| match result {
 +        -1 => Err(std::io::Error::last_os_error()),
@@ -2183,9 +2461,27 @@ index 0000000..e217828
 +        return Ok(());
 +    }
 +    now.size = SIZE;
-+    now.runtime = SHORTEST_NS;
++    // Not for the threads that this one starts, such as those that decode.
++    now.flags |= libc::SCHED_FLAG_RESET_ON_FORK as u64;
++    what(&mut now);
 +    // SAFETY: the kernel only reads `now`, which is as long as it says.
 +    checked(unsafe { libc::syscall(libc::SYS_sched_setattr, 0, &raw const now, 0) })
++}
++
++/// The processor time the calling thread has had.
++pub(super) fn thread_time() -> std::io::Result<Duration> {
++    let mut time = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    // SAFETY: the kernel writes one `timespec`, which `time` is.
++    match unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) } {
++        0 => Ok(Duration::new(
++            time.tv_sec as u64,
++            time.tv_nsec as u32,
++        )),
++        _ => Err(std::io::Error::last_os_error()),
++    }
 +}
 +
 +#[cfg(test)]
@@ -2202,23 +2498,51 @@ index 0000000..e217828
 +    }
 +
 +    #[test]
-+    fn the_priority_stays_and_the_turn_is_short() {
++    fn the_priority_stays_and_the_turn_fits_the_work() {
 +        // On a thread of its own: it would stay with that of another test.
 +        std::thread::spawn(|| {
 +            // SAFETY: this only lowers the priority of the calling thread.
 +            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 5) };
-+            shorten().expect("a thread may change its own turns");
-+            let (nice, turn) = schedule();
-+            assert_eq!(nice, 5);
++            let mut turns = Turns::default();
++            let mut after = |work: u64| {
++                turns.fit(Duration::from_micros(work));
++                assert!(!turns.refused, "a thread may change its own turns");
++                let (nice, turn) = schedule();
++                assert_eq!(nice, 5);
++                turn / 1_000
++            };
++            let found = [10, 400, 450, 100, 90_000].map(&mut after);
 +            // Versions that do not know it say 0.
-+            assert!(turn == 100_000 || turn == 0, "{turn}");
++            assert!(found == [125, 625, 625, 156, 2_800] || found == [0; 5], "{found:?}");
++        })
++        .join()
++        .expect("nothing above failed");
++    }
++
++    #[test]
++    fn a_thread_goes_first_if_it_may() {
++        std::thread::spawn(|| {
++            let (before, _) = schedule();
++            let allowed = go_first();
++            let (after, _) = schedule();
++            match allowed {
++                Ok(()) => {
++                    assert_eq!(after, (before - 10).max(-20));
++                    let (started, _) = std::thread::spawn(schedule).join().unwrap();
++                    assert_eq!(started, 0, "those it starts go first as well");
++                },
++                Err(error) => {
++                    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
++                    assert_eq!(after, before);
++                },
++            }
 +        })
 +        .join()
 +        .expect("nothing above failed");
 +    }
 +}
 diff --git a/src/driver/scheduler/stats.rs b/src/driver/scheduler/stats.rs
-index fdcf949..18917af 100644
+index fdcf949..376e87f 100644
 --- a/src/driver/scheduler/stats.rs
 +++ b/src/driver/scheduler/stats.rs
 @@ -1,9 +1,40 @@
@@ -2228,7 +2552,8 @@ index fdcf949..18917af 100644
 +    time::{Duration, Instant},
  };
  
- use super::{Mode, ParkedMixer, RESCHEDULE_THRESHOLD};
+-use super::{Mode, ParkedMixer, RESCHEDULE_THRESHOLD};
++use super::{Mode, ParkedMixer, CHEAP, RESCHEDULE_THRESHOLD};
 +use crate::constants::TIMESTEP_LENGTH;
 +
 +/// What made a worker late.
@@ -2305,14 +2630,81 @@ index fdcf949..18917af 100644
      #[inline]
      pub fn add_idle_mixer(&self) {
          self.total.fetch_add(1, Ordering::Relaxed);
-@@ -132,3 +191,21 @@ impl LiveStatBlock {
-         task_room && exec_room
-     }
+@@ -86,6 +145,9 @@ impl StatBlock {
+ pub struct LiveStatBlock {
+     live: AtomicU64,
+     last_ns: AtomicU64,
++    /// What the last step took of a processor, and for how many tasks.
++    step_ns: AtomicU64,
++    step_tasks: AtomicU64,
  }
+ 
+ impl LiveStatBlock {
+@@ -112,6 +174,25 @@ impl LiveStatBlock {
+         cost
+     }
+ 
++    #[inline]
++    pub(crate) fn store_step(&self, cost: Duration, tasks: usize) {
++        self.step_ns.store(cost.as_nanos() as u64, Ordering::Relaxed);
++        self.step_tasks.store(tasks as u64, Ordering::Relaxed);
++    }
++
++    /// Whether the tasks here are so cheap that `task` may join them, though
++    /// there are `least` already.
++    fn is_cheap(&self, least: u64, task: Option<Duration>) -> bool {
++        let known = self.step_tasks.load(Ordering::Relaxed);
++        let cost = self.step_ns.load(Ordering::Relaxed);
++        let live = self.live_mixers();
++        // What the newest cost is not known yet, so there may only be a few.
++        let usual = cost / known.max(1);
++        let new = task.map_or(usual, |cost| cost.as_nanos() as u64);
++        let unknown = live.saturating_sub(known);
++        unknown < least && cost + unknown * usual + new < CHEAP.as_nanos() as u64
++    }
++
+     /// Returns the number of nanoseconds required to process all worker threads'
+     /// packet transmission, mixing, encoding, and encryption in the last tick.
+     #[inline]
+@@ -129,6 +210,51 @@ impl LiveStatBlock {
+             cost.as_nanos() as u64 + self.last_compute_cost_ns() < RESCHEDULE_THRESHOLD
+         });
+ 
+-        task_room && exec_room
++        let cheap = match strategy {
++            Mode::MaxPerThread(_) => true,
++            Mode::ByCost { least, .. } => {
++                let least = least.get() as u64;
++                self.live_mixers() < least || self.is_cheap(least, task.last_cost)
++            },
++        };
++
++        task_room && exec_room && cheap
++    }
++}
 +
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn only_cheap_tasks_share_a_thread_with_many() {
++        let us = Duration::from_micros;
++        let worker = |live: u64, known: usize, step: Duration| {
++            let stats = LiveStatBlock::default();
++            (0..live).for_each(|_| stats.add_mixer());
++            stats.store_step(step, known);
++            stats
++        };
++        // Passed on for 10 us each, and encoded for 100.
++        assert!(worker(100, 100, us(1_000)).is_cheap(16, None));
++        assert!(!worker(100, 100, us(1_000)).is_cheap(16, Some(us(1_000))));
++        assert!(!worker(20, 20, us(2_000)).is_cheap(16, None));
++        // Many at once, of which nothing is known.
++        assert!(worker(15, 0, us(0)).is_cheap(16, None));
++        assert!(!worker(16, 0, us(0)).is_cheap(16, None));
++        assert!(!worker(50, 30, us(300)).is_cheap(16, None));
++    }
 +
 +    #[test]
 +    fn a_late_step_is_blamed_on_what_made_it_late() {
@@ -2325,8 +2717,8 @@ index fdcf949..18917af 100644
 +        let catching_up = Late::judge(due, at(40), at(40), Some(Late::Woken));
 +        assert_eq!(catching_up, Some(Late::Woken));
 +        assert_eq!(Late::judge(due, due, at(1), catching_up), None);
-+    }
-+}
+     }
+ }
 diff --git a/src/driver/scheduler/task.rs b/src/driver/scheduler/task.rs
 index 5460df3..cbeb01f 100644
 --- a/src/driver/scheduler/task.rs

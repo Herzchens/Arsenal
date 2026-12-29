@@ -115,7 +115,7 @@ impl Worker {
 const PACKETS_PER_BLOCK: usize = 16;
 const MEMORY_CULL_TIMER: Duration = Duration::from_secs(10);
 /// How long before a packet is due it is mixed at the latest, for a thread that
-/// wakes late. Mixing is given several times what it cost lately on top, so a
+/// wakes late. Mixing is given twice the most it cost lately on top, so a
 /// thread with much to do starts right after the last packet.
 const MIX_MARGIN: Duration = Duration::from_millis(2);
 
@@ -500,7 +500,7 @@ impl Live {
         }
         self.crowd.until = None;
         loop {
-            let lead = self.mix_cost * 4 + MIX_MARGIN;
+            let lead = self.mix_cost * 2 + MIX_MARGIN;
             let now = Instant::now();
             let spare = self
                 .deadline

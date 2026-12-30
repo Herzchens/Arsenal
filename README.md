@@ -336,8 +336,11 @@ MIT OR Apache-2.0. [Upstream](https://github.com/seanmonstar/reqwest).
   MiB for each connection otherwise. It is set for one response and not for the
   client, because the buffer cannot grow again and a far server needs it.
 - Clients that add no roots of their own and use the same crypto provider share
-  one platform verifier. It loads the system roots on its first handshake and
-  keeps them, so every client used to hold its own copy.
+  one verifier. It keeps the system roots, so every client used to hold its own
+  copy.
+- On Linux that verifier starts with the file that holds all roots of the system
+  and reads the directory with a file for each only when a certificate cannot be
+  verified without. Both used to be read whenever a client was built.
 - The type of an uploaded file comes from a short list of common extensions
   instead of `mime_guess`. Other files are sent as `application/octet-stream`.
 

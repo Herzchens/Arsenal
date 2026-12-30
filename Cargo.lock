@@ -2762,6 +2762,7 @@ dependencies = [
  "hyper-util",
  "log",
  "mime",
+ "openssl-probe",
  "percent-encoding",
  "pin-project-lite",
  "rustls",

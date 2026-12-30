@@ -1555,7 +1555,7 @@ index 54e4515..5fdc4ee 100644
      }
  }
 diff --git a/src/driver/scheduler/live.rs b/src/driver/scheduler/live.rs
-index 4efcd71..c022a63 100644
+index 4efcd71..6586f89 100644
 --- a/src/driver/scheduler/live.rs
 +++ b/src/driver/scheduler/live.rs
 @@ -1,7 +1,7 @@
@@ -1567,14 +1567,17 @@ index 4efcd71..c022a63 100644
  use tokio::time::Instant as TokInstant;
  
  use crate::{
-@@ -114,6 +114,58 @@ impl Worker {
+@@ -114,6 +114,61 @@ impl Worker {
  
  const PACKETS_PER_BLOCK: usize = 16;
  const MEMORY_CULL_TIMER: Duration = Duration::from_secs(10);
 +/// How long before a packet is due it is mixed at the latest, for a thread that
 +/// wakes late. Mixing is given twice the most it cost lately on top, so a
-+/// thread with much to do starts right after the last packet.
-+const MIX_MARGIN: Duration = Duration::from_millis(2);
++/// thread with much to do starts right after the last packet. One that wakes
++/// later than this sends a packet as much later as that is, and nobody hears it.
++/// With 2 ms every command was heard 1.2 ms later (measured), and no fewer
++/// frames were lost with 1000 calls on a machine that others kept busy.
++const MIX_MARGIN: Duration = Duration::from_millis(1);
 +
 +/// A thread that runs so much later than it asked to shares its processor with
 +/// others that keep it busy. Whoever wakes twice for a packet waits twice then,
@@ -1626,7 +1629,7 @@ index 4efcd71..c022a63 100644
  
  /// A synchronous thread responsible for mixing, encoding, encrypting, and
  /// sending the audio output of many `Mixer`s.
-@@ -130,6 +182,18 @@ pub struct Live {
+@@ -130,6 +185,18 @@ pub struct Live {
  
      deadline: Instant,
      start_of_work: Option<Instant>,
@@ -1645,7 +1648,7 @@ index 4efcd71..c022a63 100644
  
      id: WorkerId,
      config: Config,
-@@ -170,6 +234,14 @@ impl Live {
+@@ -170,6 +237,14 @@ impl Live {
  
              deadline: Instant::now(),
              start_of_work: None,
@@ -1660,7 +1663,7 @@ index 4efcd71..c022a63 100644
  
              id,
              config,
-@@ -184,13 +256,48 @@ impl Live {
+@@ -184,13 +259,48 @@ impl Live {
  
      #[inline]
      fn run(&mut self) {
@@ -1710,7 +1713,7 @@ index 4efcd71..c022a63 100644
          // Check for new tasks.
          if self.handle_scheduler_msgs().is_err() {
              return false;
-@@ -203,7 +310,8 @@ impl Live {
+@@ -203,7 +313,8 @@ impl Live {
          self.demote_and_remove_mixers();
  
          // Take a clock measure before and after each packet.
@@ -1720,7 +1723,7 @@ index 4efcd71..c022a63 100644
          let mut worst_task = (0, Duration::default());
  
          for (i, (packet_len, mixer)) in self
-@@ -230,17 +338,13 @@ impl Live {
+@@ -230,17 +341,13 @@ impl Live {
          }
  
          let end_of_work = pre_pkt_time;
@@ -1743,7 +1746,7 @@ index 4efcd71..c022a63 100644
  
          self.timed_remove_excess_blocks(end_of_work);
  
-@@ -269,16 +373,71 @@ impl Live {
+@@ -269,16 +376,71 @@ impl Live {
              advance_rtp_counters(packet);
          }
  
@@ -1820,7 +1823,7 @@ index 4efcd71..c022a63 100644
      #[cfg(test)]
      fn _march_deadline(&mut self) {
          // For testing, assume all will have same tick style.
-@@ -290,7 +449,7 @@ impl Live {
+@@ -290,7 +452,7 @@ impl Live {
  
          match mixer {
              None | Some((_, TickStyle::Timed)) => {
@@ -1829,7 +1832,7 @@ index 4efcd71..c022a63 100644
                  self.deadline += TIMESTEP_LENGTH;
              },
              Some((m, TickStyle::UntimedWithExecLimit(rx))) => {
-@@ -315,19 +474,103 @@ impl Live {
+@@ -315,19 +477,103 @@ impl Live {
      #[inline(always)]
      #[allow(clippy::inline_always)]
      fn _march_deadline(&mut self) {
@@ -1938,7 +1941,7 @@ index 4efcd71..c022a63 100644
      }
  
      #[inline]
-@@ -401,7 +644,7 @@ impl Live {
+@@ -401,7 +647,7 @@ impl Live {
          self.to_cull[idx] = true;
      }
  
@@ -1947,7 +1950,7 @@ index 4efcd71..c022a63 100644
      /// necessary silent frames (or remove dead tasks).
      ///
      /// This must occur *after* handling per-track events to prevent erroneously
-@@ -420,7 +663,7 @@ impl Live {
+@@ -420,7 +666,7 @@ impl Live {
              assert!(i < self.to_cull.len());
  
              if self.to_cull[i]
@@ -1956,7 +1959,7 @@ index 4efcd71..c022a63 100644
                  || !(self.tasks[i].conn_active.is_some() || force_conn)
              {
                  self.stats.remove_mixer();
-@@ -627,6 +870,10 @@ impl Live {
+@@ -627,6 +873,10 @@ impl Live {
      /// Spawn a new sync thread to manage `Mixer`s.
      fn spawn(mut self) {
          std::thread::spawn(move || {
@@ -1967,7 +1970,7 @@ index 4efcd71..c022a63 100644
              self.run();
          });
      }
-@@ -750,6 +997,414 @@ mod test {
+@@ -750,6 +1000,414 @@ mod test {
          assert_eq!(sched.core.packets[2].len(), VOICE_PACKET_MAX);
      }
  

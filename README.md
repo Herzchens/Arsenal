@@ -180,6 +180,8 @@ Memory:
   can turn the guild cache off and keep only what it reads.
 - A shard sleeps until its next heartbeat is due. It woke up twice a second to
   look whether one was.
+- The queue that starts shards sleeps while no shard waits. It woke up every five
+  seconds.
 - The gateway connection reads 8 KiB at a time instead of tungstenite's
   128 KiB, which stayed allocated, and was zeroed on every read, for the life
   of the connection.

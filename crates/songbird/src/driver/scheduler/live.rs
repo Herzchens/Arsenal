@@ -504,12 +504,8 @@ impl Live {
         }
         self.crowd.until = None;
         loop {
-            let lead = self.mix_cost * 2 + MIX_MARGIN;
             let now = Instant::now();
-            let spare = self
-                .deadline
-                .saturating_duration_since(now)
-                .saturating_sub(lead);
+            let spare = self.spare();
             if spare.is_zero() {
                 return Ok(());
             }
@@ -526,6 +522,14 @@ impl Live {
                 Err(RecvTimeoutError::Disconnected) => return Err(()),
             }
         }
+    }
+
+    /// How long the next packets need not be mixed yet.
+    fn spare(&self) -> Duration {
+        let lead = self.mix_cost * 2 + MIX_MARGIN;
+        self.deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(lead)
     }
 
     /// Takes a call in between two steps. If it was silent until now, there is
@@ -582,6 +586,10 @@ impl Live {
         let mut activation_time = None;
         loop {
             match self.rx.try_recv() {
+                // The next packets are mixed right after the last ones.
+                Ok((id, task)) if self.crowd.until.is_some() && !self.spare().is_zero() => {
+                    self.let_in(task, id);
+                },
                 Ok((id, task)) => {
                     self.add_task(
                         task,
@@ -1335,32 +1343,50 @@ mod test {
         starts_at_once(long, Some(Instant::now() + long));
     }
 
+    /// On a busy machine a call that came right after a packet was sent, and
+    /// before the next one was mixed, waited for the whole step.
+    #[tokio::test]
+    async fn a_call_that_comes_right_after_a_packet_is_heard_at_once() {
+        let MockScheduler { mut core, tx, .. } = MockScheduler::new(None);
+        let (_first, parked, _first_listeners) = starting_call(1);
+        core.add_task(parked, TaskId::new(), Instant::now());
+        core.crowd.until = Some(Instant::now() + Duration::from_secs(600));
+        core.deadline = Instant::now() + Duration::from_secs(1);
+        let (listener, parked, _listeners) = starting_call(2);
+        assert!(tx.send((TaskId::new(), parked)).is_ok());
+
+        assert!(core.run_once());
+        let mut buf = [0u8; VOICE_PACKET_MAX];
+        listener.recv(&mut buf).unwrap();
+        listener.recv(&mut buf).expect("one at once and one with the step");
+    }
+
+    fn starting_call(ssrc: u32) -> (std::net::UdpSocket, ParkedMixer, impl Sized) {
+        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut mixer, _track) = Mixer::test_with_float_unending(Handle::current(), false);
+        mixer.0.config = Arc::new(crate::Config::default());
+        let conn = mixer.0.conn_active.as_ref().unwrap();
+        conn.udp_tx.connect(listener.local_addr().unwrap()).unwrap();
+        conn.dave_protocol_version
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let parked = ParkedMixer {
+            mixer: Box::new(mixer.0),
+            ssrc,
+            rtp_sequence: 41,
+            rtp_timestamp: 9600,
+            park_time: Instant::now(),
+            last_cost: None,
+            cull_handle: None,
+        };
+        (listener, parked, mixer.1)
+    }
+
     /// A call that starts to play next to others once waited for their step:
     /// 10 ms on average, though nobody hears it any earlier.
     fn starts_at_once(crowded_for: Duration, crowded_until: Option<Instant>) {
-        let call = |ssrc| {
-            let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            listener
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let (mut mixer, _track) = Mixer::test_with_float_unending(Handle::current(), false);
-            mixer.0.config = Arc::new(crate::Config::default());
-            let conn = mixer.0.conn_active.as_ref().unwrap();
-            conn.udp_tx.connect(listener.local_addr().unwrap()).unwrap();
-            conn.dave_protocol_version
-                .store(0, std::sync::atomic::Ordering::Relaxed);
-            let parked = ParkedMixer {
-                mixer: Box::new(mixer.0),
-                ssrc,
-                rtp_sequence: 41,
-                rtp_timestamp: 9600,
-                park_time: Instant::now(),
-                last_cost: None,
-                cull_handle: None,
-            };
-            (listener, parked, mixer.1)
-        };
-
         let MockScheduler { mut core, tx, .. } = MockScheduler::new(None);
         // There is no other worker that could take a call from a busy one.
         core.config.move_expensive_tasks = false;
@@ -1371,7 +1397,7 @@ mod test {
             ..Crowd::default()
         };
         let worker = running(core);
-        let (first, parked, _first_listeners) = call(1);
+        let (first, parked, _first_listeners) = starting_call(1);
         assert!(tx.send((TaskId::new(), parked)).is_ok());
 
         let mut buf = [0u8; VOICE_PACKET_MAX];
@@ -1385,7 +1411,7 @@ mod test {
             if at_once(&ahead) && in_step(&together) {
                 break;
             }
-            let (listener, parked, _listeners) = call(ssrc);
+            let (listener, parked, _listeners) = starting_call(ssrc);
             // What the first steps cost must not count any more.
             for _ in 0..25 {
                 first.recv(&mut buf).unwrap();
